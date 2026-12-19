@@ -2,7 +2,7 @@ import { type Item, itemLabel } from "../board";
 import type { ItemDetail, ItemDetailResponse } from "../detail";
 import { historyRows, safeHref } from "../detail-view";
 import { renderMarkdown } from "../markdown";
-import { el, renderAvatar, setTime } from "./dom";
+import { el, renderAvatar, renderCopyButton, setTime } from "./dom";
 import { ARROW_ICON, CLOSE_ICON, PR_ICON } from "./icons";
 
 type Dialog = HTMLElement & { open: boolean; api: { open: () => unknown } };
@@ -64,7 +64,9 @@ function summary(
     el("span", { className: "owner" }, [owner]),
   ]);
   const label = itemLabel({ owner, number });
-  if (label) row.append(el("span", { className: "item-id" }, [label]));
+  if (label) {
+    row.append(el("span", { className: "item-id" }, [label]), renderCopyButton(label));
+  }
   if (assignee) {
     row.append(
       arrow(),

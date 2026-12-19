@@ -106,6 +106,11 @@ export function itemLabel(item: Pick<Item, "owner" | "number">): string | null {
   return item.number === null ? null : `${item.owner} #${item.number}`;
 }
 
+/** The card's short ID: just the number, like "#101", since the card already shows the bot name. */
+export function cardNumberLabel(item: Pick<Item, "number">): string | null {
+  return item.number === null ? null : `#${item.number}`;
+}
+
 export class ParseError extends Error {}
 
 /** Parses CLI JSON and returns `result` from a well-formed success envelope. */

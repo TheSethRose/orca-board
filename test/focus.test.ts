@@ -11,6 +11,15 @@ describe("focusTarget", () => {
     });
   });
 
+  test("returns to the copy button when it has focus", () => {
+    expect(
+      focusTarget(
+        { id: "a", control: "copy", column: "waiting" },
+        { column: "waiting", controls: ["open", "copy"] },
+      ),
+    ).toEqual({ card: "a", control: "copy" });
+  });
+
   test("uses the card's other control when the focused one is gone", () => {
     expect(focusTarget(spot, { column: "in_progress", controls: ["pr"] })).toEqual({
       card: "a",
