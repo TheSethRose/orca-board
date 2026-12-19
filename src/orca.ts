@@ -7,6 +7,7 @@ import {
   parsePage,
   readWarning,
 } from "./board";
+import { type ItemDetail, ItemNotFoundError, isValidUid, parseItemDetail } from "./detail";
 
 export interface RunResult {
   stdout: string;
@@ -72,6 +73,7 @@ async function call<T>(
       try {
         parse(stdout);
       } catch (error) {
+        if (error instanceof ItemNotFoundError) throw error;
         throw new CliError(`\`orca ${args.join(" ")}\` failed: ${(error as Error).message}`);
       }
     }
@@ -167,6 +169,38 @@ export async function fetchAllItems(
     const stopped = perBot.flatMap((read) => (read.stopped ? [read.stopped] : []));
     const pages = perBot.flatMap((read) => read.pages);
     return { items: mergePages(pages), warning: readWarning(countSkipped(pages), stopped) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Default budget for one item details read. */
+export const DETAIL_DEADLINE_MS = 10_000;
+
+/**
+ * Reads one item and its history with `orca bot item show --id <uid> --json`, a read-only
+ * command. The uid is checked before anything runs, so it can never reach the CLI as a flag.
+ */
+export async function fetchItemDetail(
+  run: Runner,
+  uid: string,
+  { deadlineMs = DETAIL_DEADLINE_MS }: { deadlineMs?: number } = {},
+): Promise<ItemDetail> {
+  if (!isValidUid(uid)) throw new CliError("That item id is not valid.");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), deadlineMs);
+  try {
+    return await call(
+      run,
+      ["bot", "item", "show", "--id", uid, "--json"],
+      parseItemDetail,
+      controller.signal,
+    );
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new CliError(`The Orca CLI item read did not finish within ${deadlineMs / 1000}s.`);
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
   }

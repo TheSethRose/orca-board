@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { focusTarget } from "../src/focus";
 
-const spot = { id: "a", control: "done-toggle", column: "in_progress" } as const;
+const spot = { id: "a", control: "open", column: "in_progress" } as const;
 
 describe("focusTarget", () => {
   test("returns to the same control on the same card, even in a new column", () => {
-    expect(focusTarget(spot, { column: "done", controls: ["pr", "done-toggle"] })).toEqual({
+    expect(focusTarget(spot, { column: "done", controls: ["pr", "open"] })).toEqual({
       card: "a",
-      control: "done-toggle",
+      control: "open",
     });
   });
 

@@ -43,6 +43,23 @@ describe("item dates", () => {
     expect(changedAt({ lastActivityAt: bad, updatedAt: 1_000 })).toBe(1_000);
   });
 
+  const closedAt = (dates: object) =>
+    parsePage(JSON.stringify({ ok: true, result: { items: [{ ...rawItem, ...dates }] } })).items[0]
+      ?.closedAt;
+
+  test("reads the finish time from closedAt", () => {
+    expect(closedAt({ closedAt: 1_500 })).toBe(1_500);
+  });
+
+  test.each([
+    ["missing", undefined],
+    ["null", null],
+    ["negative", -5],
+    ["not a number", "2026-01-01"],
+  ])("a %s closedAt reads as no finish time", (_, bad) => {
+    expect(closedAt({ closedAt: bad })).toBeNull();
+  });
+
   test("falls back to createdAt when the newer dates are bad", () => {
     expect(changedAt({ lastActivityAt: -1, updatedAt: 9e15, createdAt: 500 })).toBe(500);
   });
@@ -73,6 +90,7 @@ describe("parsePage", () => {
         assignee: null,
         doneMeans: "Login returns to the page you came from.",
         changedAt: 2_000,
+        closedAt: null,
         pr: { number: 12, url: "https://github.com/acme/web/pull/12" },
       },
     ]);
@@ -94,6 +112,7 @@ describe("parsePage edge cases", () => {
         assignee: null,
         doneMeans: null,
         changedAt: 0,
+        closedAt: null,
         pr: null,
       },
     ]);
@@ -192,6 +211,7 @@ const item = (over: Partial<Item>): Item => ({
   assignee: null,
   doneMeans: null,
   changedAt: 0,
+  closedAt: null,
   pr: null,
   ...over,
 });
@@ -231,12 +251,14 @@ describe("buildBoard", () => {
     ]);
   });
 
-  test("keeps Done items changed in the last 7 days only", () => {
+  test("keeps Done items changed in the last 24 hours only", () => {
+    const HOUR = 3_600_000;
     const board = buildBoard(
       [
-        item({ id: "fresh", status: "done", changedAt: now - 7 * DAY + 1 }),
-        item({ id: "edge", status: "done", changedAt: now - 7 * DAY }),
-        item({ id: "stale", status: "done", changedAt: now - 8 * DAY }),
+        item({ id: "fresh", status: "done", changedAt: now - 2 * HOUR }),
+        item({ id: "edge", status: "done", changedAt: now - 24 * HOUR }),
+        item({ id: "just-over", status: "done", changedAt: now - 24 * HOUR - 1 }),
+        item({ id: "two-days", status: "done", changedAt: now - 2 * DAY }),
         item({ id: "old-open", status: "planned", changedAt: now - 30 * DAY }),
       ],
       { now },
@@ -244,6 +266,23 @@ describe("buildBoard", () => {
     const ids = (key: string) => board.columns.find((c) => c.key === key)?.items.map((i) => i.id);
     expect(ids("done")).toEqual(["fresh", "edge"]);
     expect(ids("planned")).toEqual(["old-open"]);
+  });
+
+  test("uses the finish time, not later activity, for the Done cutoff", () => {
+    const HOUR = 3_600_000;
+    const board = buildBoard(
+      [
+        item({ id: "old-finish", status: "done", closedAt: now - 3 * DAY, changedAt: now - HOUR }),
+        item({ id: "new-finish", status: "done", closedAt: now - 2 * HOUR, changedAt: now - HOUR }),
+        item({ id: "no-finish", status: "done", closedAt: null, changedAt: now - HOUR }),
+        item({ id: "no-finish-old", status: "done", closedAt: null, changedAt: now - 2 * DAY }),
+      ],
+      { now },
+    );
+    expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual([
+      "new-finish",
+      "no-finish",
+    ]);
   });
 
   test("drops Done items dated in the future beyond a minute of clock skew", () => {
@@ -270,20 +309,43 @@ describe("buildBoard", () => {
     expect(board.columns[1]?.items.map((i) => i.id)).toEqual(["newer", "older"]);
   });
 
-  test("filters by owning bot and lists every bot for the picker", () => {
+  test("filters by the chosen bots and lists every bot for the picker", () => {
     const items = [
       item({ id: "a", owner: "atlas" }),
       item({ id: "b", owner: "nova" }),
       item({ id: "c", owner: "nova", status: "canceled" }),
+      item({ id: "d", owner: "quill" }),
     ];
-    const board = buildBoard(items, { now, bot: "nova" });
-    expect(board.columns.flatMap((c) => c.items).map((i) => i.id)).toEqual(["b"]);
-    expect(board.bots).toEqual(["atlas", "nova"]);
+    const board = buildBoard(items, { now, bots: ["nova", "quill"] });
+    expect(board.columns.flatMap((c) => c.items).map((i) => i.id)).toEqual(["b", "d"]);
+    expect(board.bots).toEqual(["atlas", "nova", "quill"]);
   });
 
-  test("an unknown bot filter shows nothing rather than everything", () => {
-    const board = buildBoard([item({ id: "a" })], { now, bot: "ghost" });
-    expect(board.columns.flatMap((c) => c.items)).toEqual([]);
+  test("an empty choice shows every bot", () => {
+    const items = [item({ id: "a", owner: "atlas" }), item({ id: "b", owner: "nova" })];
+    const board = buildBoard(items, { now, bots: [] });
+    expect(board.columns.flatMap((c) => c.items).map((i) => i.id)).toEqual(["a", "b"]);
+  });
+
+  test("column counts follow the filter", () => {
+    const items = [
+      item({ id: "a", owner: "atlas", status: "waiting" }),
+      item({ id: "b", owner: "nova", status: "waiting" }),
+      item({ id: "c", owner: "nova", status: "done", changedAt: now - 1 }),
+    ];
+    const board = buildBoard(items, { now, bots: ["nova"] });
+    const counts = Object.fromEntries(board.columns.map((c) => [c.key, c.items.length]));
+    expect(counts).toEqual({ needs_you: 0, in_progress: 0, waiting: 1, planned: 0, done: 1 });
+  });
+
+  test("ignores chosen bots that no longer own items", () => {
+    const items = [item({ id: "a", owner: "atlas" }), item({ id: "b", owner: "nova" })];
+    const some = buildBoard(items, { now, bots: ["ghost", "nova"] });
+    expect(some.columns.flatMap((c) => c.items).map((i) => i.id)).toEqual(["b"]);
+    expect(some.selected).toEqual(["nova"]);
+    const none = buildBoard(items, { now, bots: ["ghost"] });
+    expect(none.columns.flatMap((c) => c.items).map((i) => i.id)).toEqual(["a", "b"]);
+    expect(none.selected).toEqual([]);
   });
 });
 

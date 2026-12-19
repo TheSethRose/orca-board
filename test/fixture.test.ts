@@ -30,3 +30,18 @@ test("a fixture with unreadable rows reports how many were skipped", () => {
   expect(items.map((i) => i.id)).toEqual(["a"]);
   expect(warning).toBe("1 item could not be read.");
 });
+
+test("a fixture's finish times move with its other times", () => {
+  const raw = (uid: string, at: number, closedAt: number | null) => ({
+    uid,
+    status: "done",
+    lastActivityAt: at,
+    closedAt,
+  });
+  const pages = [{ ok: true, result: { items: [raw("a", 10_000, 9_000), raw("b", 8_000, null)] } }];
+  const { items } = readFixture(JSON.stringify(pages), 1_000_000);
+  expect(items.map((i) => [i.id, i.changedAt, i.closedAt])).toEqual([
+    ["a", 760_000, 759_000],
+    ["b", 758_000, null],
+  ]);
+});

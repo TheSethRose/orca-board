@@ -6,7 +6,7 @@ const NEWEST_AGE_MS = 4 * 60_000;
 
 /**
  * Reads a fixture file: a JSON array of `orca bot item list --json` pages. Times shift so the
- * newest change is a few minutes before `now`, which keeps the 7-day Done window meaningful.
+ * newest change is a few minutes before `now`, which keeps the 24-hour Done window meaningful.
  */
 export function readFixture(text: string, now: number): ReadResult {
   let pages: unknown;
@@ -21,7 +21,11 @@ export function readFixture(text: string, now: number): ReadResult {
   const newest = Math.max(0, ...items.map((item) => item.changedAt));
   const shift = now - NEWEST_AGE_MS - newest;
   return {
-    items: items.map((item) => ({ ...item, changedAt: item.changedAt + shift })),
+    items: items.map((item) => ({
+      ...item,
+      changedAt: item.changedAt + shift,
+      closedAt: item.closedAt === null ? null : item.closedAt + shift,
+    })),
     warning: readWarning(countSkipped(parsed)),
   };
 }
