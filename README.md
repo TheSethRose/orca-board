@@ -5,8 +5,8 @@
 A read-only kanban board of Orca bot items for your own machine. It shows what every bot is working on, in five columns: Needs you, In progress, Waiting, Planned and Done. It refreshes every 12 seconds.
 
 - Done shows items finished in the last 24 hours, by their close time, so a later comment does not bring an old item back. Canceled items are hidden. The button in the Done header collapses the column to its title and count, and the board remembers that choice in localStorage.
-- Each card shows the title, the owning bot's initials avatar and name, the assignee when it differs from the owner, the last change time, and the linked PR when there is one.
-- Click a card, or focus its title and press Enter or Space, to open its details: status, owner, assignee, done means, description, linked PRs and other links, and the history and comments, newest first. Close it with Esc, the close button or a click outside. The PR link on a card opens the PR instead.
+- Each card shows the title, the owning bot's initials avatar and name, the item's ID next to the bot's name (the bot's name plus its item number, for example `Eng-Lead #16`), the assignee when it differs from the owner, the last change time, and the linked PR when there is one.
+- Click a card, or focus its title and press Enter or Space, to open its details: status, owner and the item's ID, assignee, done means, description, linked PRs and other links, and the history and comments, newest first. Close it with Esc, the close button or a click outside. The PR link on a card opens the PR instead.
 - Filter by one or more bots, or pick All to see every bot. Column counts follow the filter. The choice is kept in the URL (`?bot=atlas,nova`) and in localStorage, so it stays after a reload. When both are set, the URL wins. Old `?bot=<name>` links still work, and names of bots that no longer have items are ignored.
 - The server runs the Orca CLI. The browser only calls `/api/items` and `/api/items/<id>`. Nothing on the board can change an item.
 
@@ -40,6 +40,28 @@ To run against the fake fixture instead of the CLI:
 ```sh
 ORCA_BOARD_FIXTURE=fixtures/items.json bun run dev
 ```
+
+### On this machine: the launchd service
+
+On this machine the board runs as a launchd service, so the commands above are only for development.
+
+- Label: `dev.sethrose.orca-board`
+- Plist: `~/Library/LaunchAgents/dev.sethrose.orca-board.plist`
+- It starts at login and, with KeepAlive, restarts if it exits.
+- Log: `/tmp/orca-board.log`
+
+To deploy a change, pull `main` in this repo, rebuild, restart the service, and check that it answers:
+
+```sh
+git pull origin main
+bun run build
+launchctl kickstart -k gui/$(id -u)/dev.sethrose.orca-board
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4317/
+```
+
+The last command should print `200`.
+
+Do not start the board with `nohup` or `bun run start` while the service is loaded. A second copy fights the service for port 4317. For development, run `bun run dev` on another port instead, for example `PORT=4318 bun run dev`.
 
 ## Environment variables
 

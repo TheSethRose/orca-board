@@ -3,6 +3,7 @@ import {
   buildBoard,
   columnFor,
   type Item,
+  itemLabel,
   mergePages,
   ParseError,
   parseBotList,
@@ -65,6 +66,37 @@ describe("item dates", () => {
   });
 });
 
+describe("item numbers", () => {
+  const numberOf = (value: unknown) =>
+    parsePage(JSON.stringify({ ok: true, result: { items: [{ ...rawItem, number: value }] } }))
+      .items[0]?.number;
+
+  test("reads the number from the CLI item", () => {
+    expect(numberOf(16)).toBe(16);
+  });
+
+  test.each([
+    ["missing", undefined],
+    ["null", null],
+    ["not a number", "16"],
+    ["zero", 0],
+    ["negative", -3],
+    ["not a whole number", 1.5],
+  ])("a %s number reads as no number", (_, bad) => {
+    expect(numberOf(bad)).toBeNull();
+  });
+});
+
+describe("itemLabel", () => {
+  test("joins the owning bot's name and the number", () => {
+    expect(itemLabel({ owner: "Eng-Lead", number: 16 })).toBe("Eng-Lead #16");
+  });
+
+  test("is null when the item has no number", () => {
+    expect(itemLabel({ owner: "atlas", number: null })).toBeNull();
+  });
+});
+
 describe("parsePage", () => {
   test("counts rows it cannot read", () => {
     const items = [rawItem, null, "junk", { uid: "x" }, { status: "done" }];
@@ -84,6 +116,7 @@ describe("parsePage", () => {
     expect(page.items).toEqual([
       {
         id: "itm_a1",
+        number: 1,
         title: "Fix login redirect",
         status: "in_progress",
         owner: "atlas",
@@ -106,6 +139,7 @@ describe("parsePage edge cases", () => {
     expect(page.items).toEqual([
       {
         id: "itm_b",
+        number: null,
         title: "Untitled",
         status: "planned",
         owner: "unknown",
@@ -205,6 +239,7 @@ describe("parseBotList", () => {
 
 const item = (over: Partial<Item>): Item => ({
   id: "itm",
+  number: null,
   title: "Write release notes",
   status: "in_progress",
   owner: "atlas",

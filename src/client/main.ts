@@ -2,7 +2,14 @@ import "@ui-sdk/web/avatar";
 import "@ui-sdk/web/collapsible";
 import "@ui-sdk/web/dialog";
 import "@ui-sdk/web/toggle";
-import { buildBoard, COLUMNS, type ColumnKey, type Item, type ItemsResponse } from "../board";
+import {
+  buildBoard,
+  COLUMNS,
+  type ColumnKey,
+  type Item,
+  type ItemsResponse,
+  itemLabel,
+} from "../board";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
@@ -45,13 +52,15 @@ function writeLocal(key: string, value: string) {
 
 /** Everything a card shows except its relative time, which the ticker updates in place. */
 const signature = (item: Item) =>
-  JSON.stringify([item.title, item.status, item.owner, item.assignee, item.pr]);
+  JSON.stringify([item.title, item.status, item.owner, item.number, item.assignee, item.pr]);
 
 function renderCard(item: Item): HTMLElement {
   const meta = el("div", { className: "card-meta" }, [
     renderAvatar(item.owner),
     el("span", { className: "owner" }, [item.owner]),
   ]);
+  const label = itemLabel(item);
+  if (label) meta.append(el("span", { className: "item-id" }, [label]));
   if (item.assignee) {
     meta.append(
       icon(ARROW_ICON, "assign-arrow"),
@@ -328,10 +337,11 @@ function setBots(next: string[]) {
   tick();
 }
 
-// A click anywhere on a card opens its details, except on the PR link.
+// A click anywhere on a card opens its details, except on the PR link or the item ID,
+// which stays selectable so it can be copied.
 boardEl.addEventListener("click", (event) => {
   const target = event.target as HTMLElement;
-  if (target.closest("a")) return;
+  if (target.closest("a, .item-id") || window.getSelection()?.toString()) return;
   const card = target.closest<HTMLElement>(".card");
   const id = card?.dataset.id;
   if (!card || !id) return;
