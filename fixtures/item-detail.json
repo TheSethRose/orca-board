@@ -15,8 +15,8 @@
           "name": "atlas"
         },
         "title": "Approve the pricing page copy",
-        "description": "Two headline options are drafted. <b>Pick one</b> and the page ships.",
-        "doneMeans": "You pick one of the two headline options.",
+        "description": "Two headline options are drafted. **Pick one** and the page ships.\n\n- Keep it under `eight` words\n- See [the draft PR](https://github.com/acme/web/pull/214)\n\n1. Choose a headline\n2. Tell atlas your pick",
+        "doneMeans": "**Pick one** of the two headline options.",
         "status": "needs_you",
         "chat": {
           "id": "fake-chat-1",
@@ -137,7 +137,7 @@
             "chatId": "fake-chat-1"
           },
           "data": {
-            "text": "Both drafts are ready.",
+            "text": "**Both drafts** are ready in `drafts.md`.",
             "ask": {
               "context": "Headline choice",
               "questions": [

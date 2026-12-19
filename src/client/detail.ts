@@ -1,6 +1,7 @@
 import type { Item } from "../board";
 import type { ItemDetail, ItemDetailResponse } from "../detail";
 import { historyRows, safeHref } from "../detail-view";
+import { renderMarkdown } from "../markdown";
 import { el, renderAvatar, setTime } from "./dom";
 import { ARROW_ICON, CLOSE_ICON, PR_ICON } from "./icons";
 
@@ -24,6 +25,12 @@ function arrow(): HTMLElement {
 function time(ms: number | null): HTMLElement {
   const node = document.createElement("time");
   setTime(node, ms);
+  return node;
+}
+
+function markdown(className: string, text: string): HTMLElement {
+  const node = el("div", { className: `${className} markdown` });
+  node.innerHTML = renderMarkdown(text);
   return node;
 }
 
@@ -73,10 +80,10 @@ function renderDetail(item: ItemDetail): Node[] {
     summary(item.statusLabel, item.status, item.owner, item.assignee, item.changedAt),
   ];
   if (item.doneMeans) {
-    parts.push(section("Done means", [el("p", { className: "detail-text" }, [item.doneMeans])]));
+    parts.push(section("Done means", [markdown("detail-text", item.doneMeans)]));
   }
   if (item.description) {
-    parts.push(section("Description", [el("p", { className: "detail-text" }, [item.description])]));
+    parts.push(section("Description", [markdown("detail-text", item.description)]));
   }
   if (item.prs.length) {
     const rows = item.prs.map((pr) => {
@@ -110,7 +117,7 @@ function renderDetail(item: ItemDetail): Node[] {
           el("span", { className: "event-who" }, [row.who]),
           time(row.at),
         ]),
-        el("p", { className: "event-text" }, [row.text]),
+        markdown("event-text", row.text),
       ]),
     );
     parts.push(section("History", [el("ol", { className: "history" }, rows)]));

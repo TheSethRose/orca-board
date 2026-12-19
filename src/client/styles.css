@@ -552,8 +552,65 @@ svg {
 .detail-text,
 .event-text {
   margin: 0;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.markdown p {
+  margin: 0 0 var(--space-2);
+}
+
+.markdown ul,
+.markdown ol {
+  margin: 0 0 var(--space-2);
+  padding-left: 1.5em;
+}
+
+.markdown li {
+  padding-left: var(--space-1);
+}
+
+.markdown li + li {
+  margin-top: var(--space-1);
+}
+
+.markdown code {
+  padding: 0.08em 0.32em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--column);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+
+.markdown pre {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-3);
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--column);
+}
+
+.markdown pre code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: var(--text-sm);
+  white-space: pre;
+}
+
+.markdown a {
+  color: var(--primary);
+  font-weight: 550;
+  text-underline-offset: 3px;
+}
+
+.markdown p:last-child,
+.markdown ul:last-child,
+.markdown ol:last-child,
+.markdown pre:last-child {
+  margin-bottom: 0;
 }
 
 .detail-loading {
@@ -603,6 +660,10 @@ svg {
 .detail-row a:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.markdown a:hover {
+  text-decoration-thickness: 2px;
 }
 
 .detail-row-text {

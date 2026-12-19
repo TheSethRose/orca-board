@@ -29,8 +29,9 @@ describe("parseItemDetail", () => {
       owner: "atlas",
       assignee: null,
       changedAt: 1799999760000,
-      doneMeans: "You pick one of the two headline options.",
-      description: "Two headline options are drafted. <b>Pick one</b> and the page ships.",
+      doneMeans: "**Pick one** of the two headline options.",
+      description:
+        "Two headline options are drafted. **Pick one** and the page ships.\n\n- Keep it under `eight` words\n- See [the draft PR](https://github.com/acme/web/pull/214)\n\n1. Choose a headline\n2. Tell atlas your pick",
       prs: [
         {
           number: 214,
@@ -83,7 +84,7 @@ describe("parseItemDetail", () => {
         author: "atlas",
         authorKind: "bot",
         at: 1799999700000,
-        text: "Both drafts are ready.\n\nWhich headline? (Option A / Option B)",
+        text: "**Both drafts** are ready in `drafts.md`.\n\nWhich headline? (Option A / Option B)",
       },
       {
         id: "e6",
