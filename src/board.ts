@@ -167,7 +167,7 @@ export const COLUMNS: { key: ColumnKey; title: string }[] = [
   { key: "done", title: "Done" },
 ];
 
-export const DONE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** How far in the future a Done date may be before it counts as wrong. */
 export const CLOCK_SKEW_MS = 60_000;
 
@@ -185,9 +185,14 @@ export interface Board {
   columns: Column[];
   /** Every bot that owns a visible item, for the filter picker. */
   bots: string[];
+  /** The chosen bots that own a visible item. Empty means every bot is shown. */
+  selected: string[];
 }
 
-export function buildBoard(items: Item[], options: { now: number; bot?: string | null }): Board {
+export function buildBoard(
+  items: Item[],
+  options: { now: number; bots?: readonly string[] },
+): Board {
   const visible = items.filter((item) => {
     const key = columnFor(item.status);
     if (!key) return false;
@@ -196,7 +201,8 @@ export function buildBoard(items: Item[], options: { now: number; bot?: string |
     return age <= DONE_WINDOW_MS && age >= -CLOCK_SKEW_MS;
   });
   const bots = [...new Set(visible.map((item) => item.owner))].sort((a, b) => a.localeCompare(b));
-  const shown = options.bot ? visible.filter((item) => item.owner === options.bot) : visible;
+  const selected = bots.filter((name) => options.bots?.includes(name));
+  const shown = selected.length ? visible.filter((item) => selected.includes(item.owner)) : visible;
   const columns = COLUMNS.map(({ key, title }) => ({
     key,
     title,
@@ -204,7 +210,7 @@ export function buildBoard(items: Item[], options: { now: number; bot?: string |
       .filter((item) => columnFor(item.status) === key)
       .sort((a, b) => b.changedAt - a.changedAt),
   }));
-  return { columns, bots };
+  return { columns, bots, selected };
 }
 
 /** Parses the stdout of `orca bot list --json` into bot names. Throws ParseError like parsePage. */

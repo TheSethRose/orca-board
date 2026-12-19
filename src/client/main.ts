@@ -1,31 +1,47 @@
 import "@ui-sdk/web/avatar";
 import "@ui-sdk/web/collapsible";
-import "@ui-sdk/web/select";
-import { buildBoard, type Item, type ItemsResponse } from "../board";
+import "@ui-sdk/web/toggle";
+import { buildBoard, type ColumnKey, type Item, type ItemsResponse } from "../board";
 import { botHue, botInitials } from "../bots";
+import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { ARROW_ICON, PR_ICON, STATUS_ICONS } from "./icons";
 
 const POLL_MS = 12_000;
-const ALL = "*";
 const EXPANDED_KEY = "orca-board:expanded";
+const BOTS_KEY = "orca-board:bots";
+const DONE_COLLAPSED_KEY = "orca-board:done-collapsed";
 
 const boardEl = document.getElementById("board") as HTMLElement;
 const alertEl = document.getElementById("alert") as HTMLElement;
 const noticeEl = document.getElementById("notice") as HTMLElement;
 const updatedEl = document.getElementById("updated") as HTMLElement;
-const filterEl = document.getElementById("bot-filter") as HTMLElement & {
-  value: string;
-  open: boolean;
-};
-const optionsEl = document.getElementById("bot-options") as HTMLElement;
+const filterEl = document.getElementById("bot-filter") as HTMLElement & { value: string[] };
 
 let items: Item[] = [];
 let loadedAt: number | null = null;
 let failedAt: number | null = null;
-let bot = new URLSearchParams(location.search).get("bot") || null;
+let bots = initialBots(location.search, readLocal(BOTS_KEY));
+/** The bots the chips show as chosen: `bots` minus names no item has. Empty means All. */
+let shownBots = bots;
 const expanded = new Set<string>(readExpanded());
+
+function readLocal(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeLocal(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Storage can be full or blocked; the URL still holds the filter.
+  }
+}
 
 function readExpanded(): string[] {
   try {
@@ -174,37 +190,72 @@ function restoreFocus(spot: FocusSpot | null, before: Element | null) {
       controls: (Object.keys(CONTROLS) as Control[]).filter((c) => card.querySelector(CONTROLS[c])),
     },
   );
+  const columnHead = (key: string) =>
+    boardEl.querySelector<HTMLElement>(`section[data-key="${key}"] .column-head`);
   const node =
     "card" in target
       ? card?.querySelector<HTMLElement>(CONTROLS[target.control])
-      : boardEl.querySelector<HTMLElement>(`section[data-key="${target.column}"] .column-head`);
+      : columnHead(target.column);
   node?.focus();
+  // A card inside the collapsed Done column can't take focus; use that column's heading.
+  if (node && document.activeElement !== node) {
+    columnHead(card?.closest<HTMLElement>("section.column")?.dataset.key ?? spot.column)?.focus();
+  }
+}
+
+/** Builds a column. Done gets a heading button that collapses its cards. */
+function renderSection(key: ColumnKey, title: string): HTMLElement {
+  const empty = el("div", { className: "empty" }, [
+    icon(STATUS_ICONS[key], "empty-icon"),
+    key === "needs_you" ? "All clear" : "None",
+  ]);
+  const headParts = [
+    icon(STATUS_ICONS[key], "status-icon"),
+    el("span", { className: "column-title" }, [title]),
+    el("span", { className: "count" }, [
+      el("span", { className: "count-value" }),
+      el("span", { className: "sr-only" }, [" items"]),
+    ]),
+  ];
+  const cards = el("div", { className: "cards" });
+  if (key !== "done") {
+    return el("section", { className: "column", dataset: { key } }, [
+      el("h2", { className: "column-head", tabIndex: -1 }, headParts),
+      cards,
+      empty,
+    ]);
+  }
+  const open = readLocal(DONE_COLLAPSED_KEY) !== "true";
+  const collapsible = el("ui-collapsible" as "div", { className: "column-collapse" });
+  if (open) collapsible.setAttribute("default-open", "");
+  const panel = el("ui-collapsible-panel" as "div", { className: "column-body" }, [cards, empty]);
+  panel.setAttribute("keep-mounted", "");
+  if (!open) panel.hidden = true;
+  collapsible.append(
+    el("h2", { className: "column-head", tabIndex: -1 }, [
+      el("ui-collapsible-trigger" as "div", {}, [
+        el("button", { type: "button", className: "column-toggle" }, headParts),
+      ]),
+    ]),
+    panel,
+  );
+  collapsible.addEventListener("openchange", (event) => {
+    if (event.target !== collapsible) return;
+    const isOpen = (event as CustomEvent<{ value: boolean }>).detail.value;
+    writeLocal(DONE_COLLAPSED_KEY, String(!isOpen));
+  });
+  return el("section", { className: "column", dataset: { key } }, [collapsible]);
 }
 
 function renderColumns() {
   const spot = focusSpot();
   const before = document.activeElement;
-  const board = buildBoard(items, { now: Date.now(), bot });
-  renderOptions(board.bots);
+  const board = buildBoard(items, { now: Date.now(), bots });
+  renderChips(board.bots, board.selected);
   for (const column of board.columns) {
     let section = boardEl.querySelector<HTMLElement>(`section[data-key="${column.key}"]`);
     if (!section) {
-      const empty = el("div", { className: "empty" }, [
-        icon(STATUS_ICONS[column.key], "empty-icon"),
-        column.key === "needs_you" ? "All clear" : "None",
-      ]);
-      section = el("section", { className: "column", dataset: { key: column.key } }, [
-        el("h2", { className: "column-head", tabIndex: -1 }, [
-          icon(STATUS_ICONS[column.key], "status-icon"),
-          el("span", { className: "column-title" }, [column.title]),
-          el("span", { className: "count" }, [
-            el("span", { className: "count-value" }),
-            el("span", { className: "sr-only" }, [" items"]),
-          ]),
-        ]),
-        el("div", { className: "cards" }),
-        empty,
-      ]);
+      section = renderSection(column.key, column.title);
       boardEl.append(section);
     }
     section.dataset.count = String(column.items.length);
@@ -238,30 +289,40 @@ function renderColumns() {
   restoreFocus(spot, before);
 }
 
-function renderOptions(bots: string[]) {
-  const names = bot && !bots.includes(bot) ? [...bots, bot].sort() : bots;
-  const nodes = [...optionsEl.querySelectorAll<HTMLElement>("ui-select-item")];
-  const current = nodes.map((n) => n.getAttribute("value") ?? "");
-  const wanted = [ALL, ...names];
-  if (current.join("\n") === wanted.join("\n")) return;
-  const active = document.activeElement as HTMLElement | null;
-  const focused = active && nodes.includes(active) ? active.getAttribute("value") : null;
-  optionsEl.replaceChildren(
-    ...wanted.map((name) => {
-      const option = document.createElement("ui-select-item");
-      option.setAttribute("value", name);
-      option.textContent = name === ALL ? "All bots" : name;
-      return option;
-    }),
-  );
-  filterEl.value = bot ?? ALL;
-  // The select keeps focus on an option that is still listed. When the focused one is gone,
-  // close the list and return focus to the filter button.
-  if (focused === null || wanted.includes(focused)) return;
-  requestAnimationFrame(() => {
-    filterEl.open = false;
-    filterEl.querySelector<HTMLElement>(".filter-trigger")?.focus();
-  });
+function renderChip(name: string): HTMLElement {
+  const toggle = document.createElement("ui-toggle");
+  toggle.setAttribute("value", name);
+  toggle.append(el("button", { type: "button", className: "chip" }, [renderAvatar(name), name]));
+  return toggle;
+}
+
+/** Shows one chip per bot after All, reusing chips so focus stays put, and presses the chosen ones. */
+function renderChips(names: string[], selected: string[]) {
+  shownBots = selected;
+  const allChip = filterEl.querySelector<HTMLElement>(`ui-toggle[value="${ALL_BOTS}"]`);
+  const chips = new Map<string, HTMLElement>();
+  for (const chip of filterEl.querySelectorAll<HTMLElement>("ui-toggle")) {
+    if (chip !== allChip) chips.set(chip.getAttribute("value") ?? "", chip);
+  }
+  let lostFocus = false;
+  for (const [name, chip] of chips) {
+    if (names.includes(name)) continue;
+    lostFocus ||= chip.contains(document.activeElement);
+    chip.remove();
+  }
+  let after: Element | null = allChip;
+  for (const name of names) {
+    const chip = chips.get(name) ?? renderChip(name);
+    if (after?.nextElementSibling !== chip) (after as Element).after(chip);
+    after = chip;
+  }
+  pressChips(selected);
+  if (lostFocus) allChip?.querySelector("button")?.focus();
+}
+
+function pressChips(selected: string[]) {
+  const value = selected.length ? selected : [ALL_BOTS];
+  if (filterEl.value?.join("\n") !== value.join("\n")) filterEl.value = value;
 }
 
 function tick() {
@@ -330,12 +391,12 @@ async function refresh() {
   timer = setTimeout(refresh, nextPollDelay(startedAt, Date.now(), POLL_MS));
 }
 
-function setBot(next: string | null) {
-  bot = next;
-  const url = new URL(location.href);
-  if (bot) url.searchParams.set("bot", bot);
-  else url.searchParams.delete("bot");
-  history.replaceState(null, "", url);
+function setBots(next: string[]) {
+  bots = next;
+  shownBots = next;
+  writeLocal(BOTS_KEY, JSON.stringify(next));
+  const search = withBotParam(location.search, next);
+  history.replaceState(null, "", `${location.pathname}${search}${location.hash}`);
   if (loadedAt !== null) renderColumns();
   tick();
 }
@@ -354,15 +415,18 @@ boardEl.addEventListener(
 );
 
 filterEl.addEventListener("valuechange", (event) => {
-  const value = (event as CustomEvent<{ value: string | null }>).detail.value;
-  setBot(!value || value === ALL ? null : value);
+  const pressed = (event as CustomEvent<{ value: string[] }>).detail.value ?? [];
+  event.preventDefault();
+  setBots(chipsToBots(shownBots, pressed));
+  // The group puts its old value back after a canceled change, so press the chips after that.
+  queueMicrotask(() => pressChips(shownBots));
 });
 
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") refresh();
 });
 
-await customElements.whenDefined("ui-select");
-filterEl.value = bot ?? ALL;
+await customElements.whenDefined("ui-toggle-group");
+filterEl.value = bots.length ? [] : [ALL_BOTS];
 setInterval(tick, 1000);
 refresh();

@@ -102,10 +102,31 @@ svg {
   letter-spacing: -0.01em;
 }
 
-.filter-trigger {
-  min-width: 11rem;
-  min-height: 36px;
-  justify-content: space-between;
+.filter[data-slot="toggle-group"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: 0;
+}
+
+.filter [data-slot="toggle"].chip {
+  margin: 0;
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  gap: 6px;
+  border-radius: 999px;
+  font-size: var(--text-sm);
+  font-weight: 550;
+}
+
+.filter [data-slot="toggle"].chip:has(.avatar) {
+  padding-inline-start: 5px;
+}
+
+.filter [data-slot="toggle"].chip[data-pressed] {
+  border-color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 16%, var(--surface));
+  color: var(--ink);
 }
 
 .updated {
@@ -181,6 +202,41 @@ svg {
   font-size: var(--text-sm);
   font-weight: 650;
   color: var(--ink);
+}
+
+.column-toggle {
+  all: unset;
+  box-sizing: border-box;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 24px;
+  border-radius: 6px;
+}
+
+.column-toggle::after {
+  content: "";
+  flex: none;
+  width: 1em;
+  height: 1em;
+  background: var(--ink-soft);
+  mask: var(--ui-icon-chevron) center / contain no-repeat;
+  transition: rotate 180ms var(--ease-out);
+}
+
+.column-toggle[aria-expanded="true"]::after {
+  rotate: 180deg;
+}
+
+.column-toggle:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.column-collapse:not([data-open]) .column-head {
+  margin-bottom: 0;
 }
 
 .status-icon,
@@ -433,7 +489,8 @@ svg {
 @media (pointer: coarse) {
   .pr,
   .done-toggle,
-  .filter-trigger {
+  .column-toggle,
+  .filter [data-slot="toggle"].chip {
     min-height: 44px;
   }
 }
@@ -441,6 +498,11 @@ svg {
 @media (max-width: 760px) {
   .bar {
     padding: var(--space-3) var(--space-4);
+  }
+
+  .filter {
+    flex-basis: 100%;
+    order: 2;
   }
 
   .updated {
@@ -467,7 +529,8 @@ svg {
     animation: none;
   }
 
-  .done-toggle::after {
+  .done-toggle::after,
+  .column-toggle::after {
     transition: none;
   }
 }

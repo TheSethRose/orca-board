@@ -231,12 +231,14 @@ describe("buildBoard", () => {
     ]);
   });
 
-  test("keeps Done items changed in the last 7 days only", () => {
+  test("keeps Done items changed in the last 24 hours only", () => {
+    const HOUR = 3_600_000;
     const board = buildBoard(
       [
-        item({ id: "fresh", status: "done", changedAt: now - 7 * DAY + 1 }),
-        item({ id: "edge", status: "done", changedAt: now - 7 * DAY }),
-        item({ id: "stale", status: "done", changedAt: now - 8 * DAY }),
+        item({ id: "fresh", status: "done", changedAt: now - 2 * HOUR }),
+        item({ id: "edge", status: "done", changedAt: now - 24 * HOUR }),
+        item({ id: "just-over", status: "done", changedAt: now - 24 * HOUR - 1 }),
+        item({ id: "two-days", status: "done", changedAt: now - 2 * DAY }),
         item({ id: "old-open", status: "planned", changedAt: now - 30 * DAY }),
       ],
       { now },
@@ -270,20 +272,43 @@ describe("buildBoard", () => {
     expect(board.columns[1]?.items.map((i) => i.id)).toEqual(["newer", "older"]);
   });
 
-  test("filters by owning bot and lists every bot for the picker", () => {
+  test("filters by the chosen bots and lists every bot for the picker", () => {
     const items = [
       item({ id: "a", owner: "atlas" }),
       item({ id: "b", owner: "nova" }),
       item({ id: "c", owner: "nova", status: "canceled" }),
+      item({ id: "d", owner: "quill" }),
     ];
-    const board = buildBoard(items, { now, bot: "nova" });
-    expect(board.columns.flatMap((c) => c.items).map((i) => i.id)).toEqual(["b"]);
-    expect(board.bots).toEqual(["atlas", "nova"]);
+    const board = buildBoard(items, { now, bots: ["nova", "quill"] });
+    expect(board.columns.flatMap((c) => c.items).map((i) => i.id)).toEqual(["b", "d"]);
+    expect(board.bots).toEqual(["atlas", "nova", "quill"]);
   });
 
-  test("an unknown bot filter shows nothing rather than everything", () => {
-    const board = buildBoard([item({ id: "a" })], { now, bot: "ghost" });
-    expect(board.columns.flatMap((c) => c.items)).toEqual([]);
+  test("an empty choice shows every bot", () => {
+    const items = [item({ id: "a", owner: "atlas" }), item({ id: "b", owner: "nova" })];
+    const board = buildBoard(items, { now, bots: [] });
+    expect(board.columns.flatMap((c) => c.items).map((i) => i.id)).toEqual(["a", "b"]);
+  });
+
+  test("column counts follow the filter", () => {
+    const items = [
+      item({ id: "a", owner: "atlas", status: "waiting" }),
+      item({ id: "b", owner: "nova", status: "waiting" }),
+      item({ id: "c", owner: "nova", status: "done", changedAt: now - 1 }),
+    ];
+    const board = buildBoard(items, { now, bots: ["nova"] });
+    const counts = Object.fromEntries(board.columns.map((c) => [c.key, c.items.length]));
+    expect(counts).toEqual({ needs_you: 0, in_progress: 0, waiting: 1, planned: 0, done: 1 });
+  });
+
+  test("ignores chosen bots that no longer own items", () => {
+    const items = [item({ id: "a", owner: "atlas" }), item({ id: "b", owner: "nova" })];
+    const some = buildBoard(items, { now, bots: ["ghost", "nova"] });
+    expect(some.columns.flatMap((c) => c.items).map((i) => i.id)).toEqual(["b"]);
+    expect(some.selected).toEqual(["nova"]);
+    const none = buildBoard(items, { now, bots: ["ghost"] });
+    expect(none.columns.flatMap((c) => c.items).map((i) => i.id)).toEqual(["a", "b"]);
+    expect(none.selected).toEqual([]);
   });
 });
 

@@ -4,9 +4,9 @@
 
 A read-only kanban board of Orca bot items for your own machine. It shows what every bot is working on, in five columns: Needs you, In progress, Waiting, Planned and Done. It refreshes every 12 seconds.
 
-- Done shows items changed in the last 7 days. Canceled items are hidden.
+- Done shows items changed in the last 24 hours. Canceled items are hidden. The button in the Done header collapses the column to its title and count, and the board remembers that choice in localStorage.
 - Each card shows the title, the owning bot's initials avatar and name, the assignee when it differs from the owner, and the last change time. The linked PR, when there is one, sits on the same row as the "Done means" toggle; its panel opens under that row.
-- Filter by bot. The choice is kept in the URL (`?bot=<name>`).
+- Filter by one or more bots, or pick All to see every bot. Column counts follow the filter. The choice is kept in the URL (`?bot=atlas,nova`) and in localStorage, so it stays after a reload. When both are set, the URL wins. Old `?bot=<name>` links still work, and names of bots that no longer have items are ignored.
 - The server runs the Orca CLI. The browser only calls `/api/items`. Nothing on the board can change an item.
 
 The screenshot uses the fake data in `fixtures/items.json`.

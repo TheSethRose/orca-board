@@ -11,17 +11,9 @@
   <body>
     <header class="bar">
       <h1>Orca board</h1>
-      <ui-select id="bot-filter" class="filter" default-value="*">
-        <ui-select-label class="sr-only">Bot</ui-select-label>
-        <ui-select-trigger>
-          <button type="button" class="filter-trigger">
-            <ui-select-value></ui-select-value>
-          </button>
-        </ui-select-trigger>
-        <ui-select-content id="bot-options">
-          <ui-select-item value="*">All bots</ui-select-item>
-        </ui-select-content>
-      </ui-select>
+      <ui-toggle-group id="bot-filter" class="filter" multiple aria-label="Bots">
+        <ui-toggle value="*"><button type="button" class="chip">All</button></ui-toggle>
+      </ui-toggle-group>
       <p class="updated" id="updated" aria-live="off"></p>
     </header>
     <div class="alert" id="alert" role="alert" hidden></div>

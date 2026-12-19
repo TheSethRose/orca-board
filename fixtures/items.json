@@ -142,12 +142,12 @@
                 "checks": "passing",
                 "review": null,
                 "title": "Upgrade the image pipeline",
-                "checkedAt": 1799740800000
+                "checkedAt": 1799964000000
               }
             }
           ],
-          "updatedAt": 1799740800000,
-          "lastActivityAt": 1799740800000,
+          "updatedAt": 1799964000000,
+          "lastActivityAt": 1799964000000,
           "createdAt": 1799654400000,
           "closedAt": null
         },
