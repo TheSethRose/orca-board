@@ -1,2 +1,69 @@
+![orca-board showing fake items in five columns](docs/screenshot.png)
+
 # orca-board
-Live kanban board of Orca bot items.
+
+A read-only kanban board of Orca bot items for your own machine. It shows what every bot is working on, in five columns: Needs you, In progress, Waiting, Planned and Done. It refreshes every 12 seconds.
+
+- Done shows items changed in the last 7 days. Canceled items are hidden.
+- Each card shows the title, the owning bot, the assignee when it differs from the owner, the last change time, and the linked PR. "Done means" opens under the card.
+- Filter by bot. The choice is kept in the URL (`?bot=<name>`).
+- The server runs the Orca CLI. The browser only calls `/api/items`. Nothing on the board can change an item.
+
+The screenshot uses the fake data in `fixtures/items.json`.
+
+## Requirements
+
+- [Bun](https://bun.sh) 1.3 or newer
+- The Orca CLI on this machine (not needed for tests or the fixture)
+
+## Run it
+
+```sh
+bun install
+bun run dev
+```
+
+Open http://127.0.0.1:4317. The server listens on 127.0.0.1 only.
+
+For a production build:
+
+```sh
+bun run build
+bun run start
+```
+
+`start` runs from `dist/`, because the built server finds its client files from the working directory. Give `ORCA_BOARD_FIXTURE` as an absolute path there.
+
+To run against the fake fixture instead of the CLI:
+
+```sh
+ORCA_BOARD_FIXTURE=fixtures/items.json bun run dev
+```
+
+## Environment variables
+
+| Name                  | Default                          | What it does                                                              |
+| --------------------- | -------------------------------- | ------------------------------------------------------------------------- |
+| `ORCA_CLI`            | `$ORCA_CLI_COMMAND`, then `orca` | Path or name of the Orca CLI.                                             |
+| `ORCA_CLI_TIMEOUT_MS` | `20000`                          | How long one CLI call may take before the board shows an error.           |
+| `ORCA_BOARD_FIXTURE`  | unset                            | Path to a JSON array of `orca bot item list --json` pages. Skips the CLI. |
+| `PORT`                | `4317`                           | Port to listen on.                                                        |
+
+## How it reads items
+
+`orca bot item list --everyone` still needs `--bot`, so the server runs `orca bot list --json` and then, for each bot:
+
+```sh
+orca bot item list --bot <name> --everyone --all --json --limit 100 [--cursor <c>]
+```
+
+It follows `--cursor` until there are no more pages. Results are cached for 5 seconds so several open tabs share one read. If the CLI fails or times out, the board keeps the last good data and shows the error.
+
+## Tests
+
+```sh
+bun test
+bun run lint
+```
+
+The tests use only the fake fixture and a fake CLI runner, so they do not need Orca. Parsing, grouping and filtering live in `src/board.ts`, apart from the server (`src/server.ts`) and the UI (`src/client/`).
