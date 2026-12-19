@@ -49,11 +49,18 @@ describe("item dates", () => {
 });
 
 describe("parsePage", () => {
+  test("counts rows it cannot read", () => {
+    const items = [rawItem, null, "junk", { uid: "x" }, { status: "done" }];
+    const page = parsePage(JSON.stringify({ ok: true, result: { items } }));
+    expect(page.items.map((i) => i.id)).toEqual(["itm_a1"]);
+    expect(page.skipped).toBe(4);
+  });
+
   test("reads items and the next cursor from a CLI page", () => {
     const page = parsePage(
       JSON.stringify({
         ok: true,
-        result: { botName: "atlas", items: [rawItem], nextCursor: "c2" },
+        result: { botName: "atlas", items: [rawItem], nextCursor: "c2", skipped: 0 },
       }),
     );
     expect(page.nextCursor).toBe("c2");
@@ -192,8 +199,8 @@ const item = (over: Partial<Item>): Item => ({
 describe("mergePages", () => {
   test("joins pages in order and drops repeated ids", () => {
     const merged = mergePages([
-      { items: [item({ id: "a" }), item({ id: "b" })], nextCursor: "c2" },
-      { items: [item({ id: "b" }), item({ id: "c" })], nextCursor: null },
+      { items: [item({ id: "a" }), item({ id: "b" })], nextCursor: "c2", skipped: 0 },
+      { items: [item({ id: "b" }), item({ id: "c" })], nextCursor: null, skipped: 0 },
     ]);
     expect(merged.map((i) => i.id)).toEqual(["a", "b", "c"]);
   });

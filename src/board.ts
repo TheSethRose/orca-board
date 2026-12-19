@@ -15,6 +15,8 @@ export interface Item {
 export interface Page {
   items: Item[];
   nextCursor: string | null;
+  /** Rows on the page that could not be read as items. */
+  skipped: number;
 }
 
 type Raw = Record<string, unknown>;
@@ -120,12 +122,26 @@ export function parsePage(stdout: string): Page {
     throw new ParseError("The Orca CLI returned an invalid page cursor.");
   }
   const items: Item[] = [];
+  let skipped = 0;
   for (const raw of result.items) {
     const item = normalizeItem(raw);
     if (item) items.push(item);
+    else skipped++;
   }
-  return { items, nextCursor: str(cursor) };
+  return { items, nextCursor: str(cursor), skipped };
 }
+
+/** Builds the read warning from the unreadable-row count and any early stops, or null. */
+export function readWarning(skipped: number, stopped: string[] = []): string | null {
+  const parts: string[] = [];
+  if (skipped > 0) parts.push(`${skipped} ${skipped === 1 ? "item" : "items"} could not be read.`);
+  if (stopped.length) parts.push(`Some items may be missing (${stopped.join("; ")}).`);
+  return parts.length ? parts.join(" ") : null;
+}
+
+/** Total unreadable rows across pages. */
+export const countSkipped = (pages: Page[]): number =>
+  pages.reduce((sum, page) => sum + page.skipped, 0);
 
 /** Joins pages in order; the first copy of an id wins. */
 export function mergePages(pages: Page[]): Item[] {

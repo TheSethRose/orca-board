@@ -1,4 +1,5 @@
-import { type Item, mergePages, ParseError, parsePage } from "./board";
+import { countSkipped, mergePages, ParseError, parsePage, readWarning } from "./board";
+import type { ReadResult } from "./orca";
 
 /** Anchor for the fixture's timestamps: the newest change in the file reads as this long ago. */
 const NEWEST_AGE_MS = 4 * 60_000;
@@ -7,7 +8,7 @@ const NEWEST_AGE_MS = 4 * 60_000;
  * Reads a fixture file: a JSON array of `orca bot item list --json` pages. Times shift so the
  * newest change is a few minutes before `now`, which keeps the 7-day Done window meaningful.
  */
-export function readFixture(text: string, now: number): Item[] {
+export function readFixture(text: string, now: number): ReadResult {
   let pages: unknown;
   try {
     pages = JSON.parse(text);
@@ -15,8 +16,12 @@ export function readFixture(text: string, now: number): Item[] {
     throw new ParseError("The fixture file is not JSON.");
   }
   if (!Array.isArray(pages)) throw new ParseError("The fixture must be an array of CLI pages.");
-  const items = mergePages(pages.map((page) => parsePage(JSON.stringify(page))));
+  const parsed = pages.map((page) => parsePage(JSON.stringify(page)));
+  const items = mergePages(parsed);
   const newest = Math.max(0, ...items.map((item) => item.changedAt));
   const shift = now - NEWEST_AGE_MS - newest;
-  return items.map((item) => ({ ...item, changedAt: item.changedAt + shift }));
+  return {
+    items: items.map((item) => ({ ...item, changedAt: item.changedAt + shift })),
+    warning: readWarning(countSkipped(parsed)),
+  };
 }

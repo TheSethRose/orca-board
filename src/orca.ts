@@ -1,4 +1,12 @@
-import { type Item, mergePages, type Page, parseBotList, parsePage } from "./board";
+import {
+  countSkipped,
+  type Item,
+  mergePages,
+  type Page,
+  parseBotList,
+  parsePage,
+  readWarning,
+} from "./board";
 
 export interface RunResult {
   stdout: string;
@@ -111,7 +119,7 @@ async function fetchBotItems(run: Runner, bot: string, signal: AbortSignal): Pro
 
 export interface ReadResult {
   items: Item[];
-  /** Set when some bot could not be read to the end, so `items` is partial. */
+  /** Set when rows could not be read or some bot was not read to the end, so `items` is partial. */
   warning: string | null;
 }
 
@@ -138,8 +146,6 @@ export async function fetchAllItems(run: Runner): Promise<ReadResult> {
   if (controller.signal.aborted) throw failure;
   const perBot = settled.flatMap((s) => (s.status === "fulfilled" ? [s.value] : []));
   const stopped = perBot.flatMap((read) => (read.stopped ? [read.stopped] : []));
-  return {
-    items: mergePages(perBot.flatMap((read) => read.pages)),
-    warning: stopped.length ? `Some items may be missing (${stopped.join("; ")}).` : null,
-  };
+  const pages = perBot.flatMap((read) => read.pages);
+  return { items: mergePages(pages), warning: readWarning(countSkipped(pages), stopped) };
 }

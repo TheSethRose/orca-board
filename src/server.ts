@@ -17,7 +17,7 @@ const run = spawnRunner(CLI, TIMEOUT_MS);
 
 async function load(): Promise<ReadResult> {
   if (FIXTURE) {
-    return { items: readFixture(await Bun.file(FIXTURE).text(), Date.now()), warning: null };
+    return readFixture(await Bun.file(FIXTURE).text(), Date.now());
   }
   return fetchAllItems(run);
 }

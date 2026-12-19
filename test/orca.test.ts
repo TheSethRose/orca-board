@@ -68,6 +68,36 @@ describe("fetchAllItems", () => {
     expect(warning).toMatch(/repeated a page cursor/);
   });
 
+  test("reports unreadable rows together with an early stop", async () => {
+    const bad = (botName: string, nextCursor?: string) =>
+      JSON.stringify({
+        ok: true,
+        result: {
+          items: [{ uid: `${botName}1`, status: "planned" }, { uid: "no-status" }, null],
+          ...(nextCursor ? { nextCursor } : {}),
+        },
+      });
+    const { run } = fakeRunner({
+      "bot list --json": botList,
+      [`${list} atlas`]: bad("atlas", "same"),
+      [`${list} atlas --cursor same`]: page("atlas", ["a2"], "same"),
+      [`${list} nova`]: bad("nova"),
+    });
+    const { items, warning } = await fetchAllItems(run);
+    expect(items.map((i) => i.id).sort()).toEqual(["a2", "atlas1", "nova1"]);
+    expect(warning).toBe(
+      "4 items could not be read. Some items may be missing (atlas: the CLI repeated a page cursor).",
+    );
+  });
+
+  test("reports a single unreadable row in the singular", async () => {
+    const { run } = fakeRunner({
+      "bot list --json": JSON.stringify({ ok: true, result: { bots: [{ name: "atlas" }] } }),
+      [`${list} atlas`]: JSON.stringify({ ok: true, result: { items: [{ uid: "x" }] } }),
+    });
+    expect((await fetchAllItems(run)).warning).toBe("1 item could not be read.");
+  });
+
   test("stops at the page cap and reports the read as incomplete", async () => {
     const calls: string[][] = [];
     const run: Runner = async (args) => {
