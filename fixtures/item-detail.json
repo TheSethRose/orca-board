@@ -1,0 +1,237 @@
+{
+  "itm_101": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_101",
+        "number": 101,
+        "owner": {
+          "botId": "bot_atlas",
+          "name": "atlas"
+        },
+        "assignee": {
+          "kind": "bot",
+          "botId": "bot_atlas",
+          "name": "atlas"
+        },
+        "title": "Approve the pricing page copy",
+        "description": "Two headline options are drafted. <b>Pick one</b> and the page ships.",
+        "doneMeans": "You pick one of the two headline options.",
+        "status": "needs_you",
+        "chat": {
+          "id": "fake-chat-1",
+          "kind": "home",
+          "title": "atlas"
+        },
+        "madeBy": null,
+        "question": null,
+        "closeNote": null,
+        "wait": null,
+        "links": [
+          {
+            "kind": "pr",
+            "ref": "pr:acme/web#214",
+            "pr": {
+              "shown": true,
+              "ref": "acme/web#214",
+              "number": 214,
+              "url": "https://github.com/acme/web/pull/214",
+              "state": "open",
+              "checks": "passing",
+              "review": null,
+              "title": "Pricing page copy",
+              "checkedAt": 1799999760000
+            }
+          },
+          {
+            "kind": "dispatch",
+            "ref": "dispatch:fake-1",
+            "latest": null,
+            "title": "Draft headline options",
+            "state": "completed",
+            "agent": "claude",
+            "host": null,
+            "startedAt": 1799920000000,
+            "settledAt": 1799930000000,
+            "report": null,
+            "reason": null,
+            "pr": null
+          },
+          {
+            "kind": "automation",
+            "ref": "automation:fake-2",
+            "name": "Daily copy check",
+            "active": true,
+            "wakesAt": 1800050000000
+          }
+        ],
+        "version": 6,
+        "lastEventId": "e6",
+        "othersLastEventId": "e6",
+        "snoozedUntil": null,
+        "lastActivityAt": 1799999760000,
+        "createdAt": 1799913360000,
+        "updatedAt": 1799999760000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "chatId": "fake-chat-1"
+          },
+          "data": {
+            "title": "Approve the pricing page copy",
+            "status": "planned",
+            "doneMeans": "You pick one of the two headline options."
+          },
+          "at": 1799913360000
+        },
+        {
+          "id": "e2",
+          "kind": "status",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "chatId": "fake-chat-1"
+          },
+          "data": {
+            "from": "planned",
+            "to": "in_progress"
+          },
+          "at": 1799920000000
+        },
+        {
+          "id": "e3",
+          "kind": "linked",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "chatId": "fake-chat-1"
+          },
+          "data": {
+            "links": ["pr:acme/web#214"]
+          },
+          "at": 1799930000000
+        },
+        {
+          "id": "e4",
+          "kind": "commented",
+          "actor": {
+            "kind": "owner"
+          },
+          "data": {
+            "text": "Keep it under eight words."
+          },
+          "at": 1799940000000
+        },
+        {
+          "id": "e5",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "chatId": "fake-chat-1"
+          },
+          "data": {
+            "text": "Both drafts are ready.",
+            "ask": {
+              "context": "Headline choice",
+              "questions": [
+                {
+                  "prompt": "Which headline?",
+                  "options": [
+                    {
+                      "label": "Option A"
+                    },
+                    {
+                      "label": "Option B"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          "at": 1799999700000
+        },
+        {
+          "id": "e6",
+          "kind": "status",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "chatId": "fake-chat-1"
+          },
+          "data": {
+            "from": "in_progress",
+            "to": "needs_you",
+            "note": "Waiting on your pick."
+          },
+          "at": 1799999760000
+        }
+      ]
+    }
+  },
+  "itm_102": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_102",
+        "number": 102,
+        "owner": {
+          "botId": "bot_atlas",
+          "name": "atlas"
+        },
+        "assignee": {
+          "kind": "owner"
+        },
+        "title": "Fix login redirect",
+        "description": null,
+        "doneMeans": "Signing in returns you to the page you came from.",
+        "status": "in_progress",
+        "links": [],
+        "lastActivityAt": 1799999000000,
+        "createdAt": 1799990000000,
+        "updatedAt": 1799999000000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "owner"
+          },
+          "data": {
+            "title": "Fix login redirect",
+            "status": "in_progress"
+          },
+          "at": 1799990000000
+        },
+        {
+          "id": "e2",
+          "kind": "reassigned",
+          "actor": {
+            "kind": "orca",
+            "why": "fake reason"
+          },
+          "data": {
+            "from": {
+              "kind": "bot",
+              "botId": "bot_atlas",
+              "name": "atlas"
+            },
+            "to": {
+              "kind": "owner"
+            },
+            "note": "Needs a decision."
+          },
+          "at": 1799999000000
+        }
+      ]
+    }
+  }
+}

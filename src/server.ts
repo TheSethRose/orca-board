@@ -1,17 +1,37 @@
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import type { BunRequest } from "bun";
 import type { ItemsResponse } from "./board";
 import index from "./client/index.html";
+import {
+  type ItemDetail,
+  type ItemDetailResponse,
+  ItemNotFoundError,
+  isValidUid,
+  readDetailFixture,
+} from "./detail";
 import { readFixture } from "./fixture";
-import { fetchAllItems, READ_DEADLINE_MS, type ReadResult, spawnRunner } from "./orca";
+import {
+  fetchAllItems,
+  fetchItemDetail,
+  READ_DEADLINE_MS,
+  type ReadResult,
+  spawnRunner,
+} from "./orca";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.PORT ?? 4317);
 const CLI = process.env.ORCA_CLI || process.env.ORCA_CLI_COMMAND || "orca";
 const FIXTURE = process.env.ORCA_BOARD_FIXTURE && resolve(process.env.ORCA_BOARD_FIXTURE);
+/** Fake details for fixture mode; defaults to item-detail.json next to the list fixture. */
+const DETAIL_FIXTURE =
+  FIXTURE &&
+  resolve(process.env.ORCA_BOARD_DETAIL_FIXTURE || join(dirname(FIXTURE), "item-detail.json"));
 const TIMEOUT_MS = Number(process.env.ORCA_CLI_TIMEOUT_MS ?? 20_000);
 const READ_TIMEOUT_MS = Number(process.env.ORCA_READ_TIMEOUT_MS ?? READ_DEADLINE_MS);
 /** Several open tabs share one CLI read inside this window. */
 const CACHE_MS = 5_000;
+/** Repeat opens of the same card share one CLI read inside this window. */
+const DETAIL_CACHE_MS = 3_000;
 
 const PRODUCTION = process.env.NODE_ENV === "production";
 const run = spawnRunner(CLI, TIMEOUT_MS);
@@ -48,6 +68,53 @@ async function items(): Promise<ItemsResponse> {
       return body;
     });
   return inFlight;
+}
+
+async function loadDetail(uid: string): Promise<ItemDetail> {
+  if (FIXTURE && DETAIL_FIXTURE) {
+    // The cached list read gives the card's shifted time, so the details match the card.
+    const [list, details] = await Promise.all([items(), Bun.file(DETAIL_FIXTURE).text()]);
+    const card = list.ok ? list.items.find((item) => item.id === uid) : undefined;
+    return readDetailFixture(details, uid, card?.changedAt ?? null);
+  }
+  return fetchItemDetail(run, uid, { deadlineMs: TIMEOUT_MS });
+}
+
+interface DetailReply {
+  status: number;
+  body: ItemDetailResponse;
+}
+
+const detailCache = new Map<string, { at: number; reply: DetailReply }>();
+const detailInFlight = new Map<string, Promise<DetailReply>>();
+
+async function itemDetail(uid: string): Promise<DetailReply> {
+  const now = Date.now();
+  for (const [key, entry] of detailCache) {
+    if (now - entry.at >= DETAIL_CACHE_MS) detailCache.delete(key);
+  }
+  const hit = detailCache.get(uid);
+  if (hit) return hit.reply;
+  let pending = detailInFlight.get(uid);
+  if (!pending) {
+    pending = loadDetail(uid)
+      .then((item): DetailReply => ({ status: 200, body: { ok: true, item } }))
+      .catch((error: unknown): DetailReply => {
+        const message = error instanceof Error ? error.message : String(error);
+        if (error instanceof ItemNotFoundError) {
+          return { status: 404, body: { ok: false, error: message } };
+        }
+        console.error(`[orca-board] ${message}`);
+        return { status: 502, body: { ok: false, error: message } };
+      })
+      .then((reply) => {
+        detailCache.set(uid, { at: Date.now(), reply });
+        detailInFlight.delete(uid);
+        return reply;
+      });
+    detailInFlight.set(uid, pending);
+  }
+  return pending;
 }
 
 /**
@@ -93,6 +160,20 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
           status: body.ok ? 200 : 502,
           headers: { "cache-control": "no-store" },
         });
+      },
+    },
+    "/api/items/:uid": {
+      // The computed page route widens every route's params to a string record.
+      GET: async (req: BunRequest<string>) => {
+        if (!isLoopbackHost(req)) return forbidden();
+        const headers = { "cache-control": "no-store" };
+        const uid = req.params.uid ?? "";
+        if (!isValidUid(uid)) {
+          const body: ItemDetailResponse = { ok: false, error: "That item id is not valid." };
+          return Response.json(body, { status: 400, headers });
+        }
+        const { status, body } = await itemDetail(uid);
+        return Response.json(body, { status, headers });
       },
     },
   },
