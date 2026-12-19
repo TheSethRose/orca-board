@@ -1,0 +1,220 @@
+import { describe, expect, test } from "bun:test";
+import {
+  buildBoard,
+  columnFor,
+  type Item,
+  mergePages,
+  ParseError,
+  parsePage,
+  relativeTime,
+} from "../src/board";
+
+const rawItem = {
+  uid: "itm_a1",
+  number: 1,
+  owner: { botId: "bot_1", name: "atlas" },
+  assignee: { kind: "bot", botId: "bot_1", name: "atlas" },
+  title: "Fix login redirect",
+  doneMeans: "Login returns to the page you came from.",
+  status: "in_progress",
+  links: [
+    {
+      kind: "pr",
+      ref: "pr:acme/web#12",
+      pr: { number: 12, url: "https://github.com/acme/web/pull/12", state: "open" },
+    },
+  ],
+  updatedAt: 1_000,
+  lastActivityAt: 2_000,
+};
+
+describe("parsePage", () => {
+  test("reads items and the next cursor from a CLI page", () => {
+    const page = parsePage(
+      JSON.stringify({
+        ok: true,
+        result: { botName: "atlas", items: [rawItem], nextCursor: "c2" },
+      }),
+    );
+    expect(page.nextCursor).toBe("c2");
+    expect(page.items).toEqual([
+      {
+        id: "itm_a1",
+        title: "Fix login redirect",
+        status: "in_progress",
+        owner: "atlas",
+        assignee: null,
+        doneMeans: "Login returns to the page you came from.",
+        changedAt: 2_000,
+        pr: { number: 12, url: "https://github.com/acme/web/pull/12" },
+      },
+    ]);
+  });
+});
+
+describe("parsePage edge cases", () => {
+  test("fills defaults for missing optional fields", () => {
+    const page = parsePage(
+      JSON.stringify({ ok: true, result: { items: [{ uid: "itm_b", status: "planned" }] } }),
+    );
+    expect(page.nextCursor).toBeNull();
+    expect(page.items).toEqual([
+      {
+        id: "itm_b",
+        title: "Untitled",
+        status: "planned",
+        owner: "unknown",
+        assignee: null,
+        doneMeans: null,
+        changedAt: 0,
+        pr: null,
+      },
+    ]);
+  });
+
+  test("skips items with no id or an unknown status", () => {
+    const page = parsePage(
+      JSON.stringify({
+        ok: true,
+        result: { items: [{ status: "done" }, { uid: "x", status: "mystery" }, null, "nope"] },
+      }),
+    );
+    expect(page.items).toEqual([]);
+  });
+
+  test("accepts dashed status names and shows an owner-held item as You", () => {
+    const page = parsePage(
+      JSON.stringify({
+        ok: true,
+        result: {
+          items: [
+            {
+              uid: "itm_c",
+              status: "needs-you",
+              owner: { name: "atlas" },
+              assignee: { kind: "owner" },
+            },
+          ],
+        },
+      }),
+    );
+    expect(page.items[0]?.status).toBe("needs_you");
+    expect(page.items[0]?.assignee).toBe("You");
+  });
+
+  test("throws a ParseError on bad JSON", () => {
+    expect(() => parsePage("not json {")).toThrow(ParseError);
+  });
+
+  test("throws the CLI's own message when ok is false", () => {
+    const stdout = JSON.stringify({ ok: false, error: { code: "x", message: "Bot not found." } });
+    expect(() => parsePage(stdout)).toThrow("Bot not found.");
+  });
+});
+
+const item = (over: Partial<Item>): Item => ({
+  id: "itm",
+  title: "Write release notes",
+  status: "in_progress",
+  owner: "atlas",
+  assignee: null,
+  doneMeans: null,
+  changedAt: 0,
+  pr: null,
+  ...over,
+});
+
+describe("mergePages", () => {
+  test("joins pages in order and drops repeated ids", () => {
+    const merged = mergePages([
+      { items: [item({ id: "a" }), item({ id: "b" })], nextCursor: "c2" },
+      { items: [item({ id: "b" }), item({ id: "c" })], nextCursor: null },
+    ]);
+    expect(merged.map((i) => i.id)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("columnFor", () => {
+  test("maps each status to its column and hides canceled", () => {
+    expect(columnFor("needs_you")).toBe("needs_you");
+    expect(columnFor("in_progress")).toBe("in_progress");
+    expect(columnFor("waiting")).toBe("waiting");
+    expect(columnFor("planned")).toBe("planned");
+    expect(columnFor("done")).toBe("done");
+    expect(columnFor("canceled")).toBeNull();
+  });
+});
+
+describe("buildBoard", () => {
+  const DAY = 86_400_000;
+  const now = 100 * DAY;
+
+  test("returns the five columns in board order", () => {
+    expect(buildBoard([], { now }).columns.map((c) => c.title)).toEqual([
+      "Needs you",
+      "In progress",
+      "Waiting",
+      "Planned",
+      "Done",
+    ]);
+  });
+
+  test("keeps Done items changed in the last 7 days only", () => {
+    const board = buildBoard(
+      [
+        item({ id: "fresh", status: "done", changedAt: now - 7 * DAY + 1 }),
+        item({ id: "edge", status: "done", changedAt: now - 7 * DAY }),
+        item({ id: "stale", status: "done", changedAt: now - 8 * DAY }),
+        item({ id: "old-open", status: "planned", changedAt: now - 30 * DAY }),
+      ],
+      { now },
+    );
+    const ids = (key: string) => board.columns.find((c) => c.key === key)?.items.map((i) => i.id);
+    expect(ids("done")).toEqual(["fresh", "edge"]);
+    expect(ids("planned")).toEqual(["old-open"]);
+  });
+
+  test("hides canceled items", () => {
+    const board = buildBoard([item({ id: "gone", status: "canceled", changedAt: now })], { now });
+    expect(board.columns.flatMap((c) => c.items)).toEqual([]);
+  });
+
+  test("sorts each column newest change first", () => {
+    const board = buildBoard(
+      [item({ id: "older", changedAt: now - 10 }), item({ id: "newer", changedAt: now - 1 })],
+      { now },
+    );
+    expect(board.columns[1]?.items.map((i) => i.id)).toEqual(["newer", "older"]);
+  });
+
+  test("filters by owning bot and lists every bot for the picker", () => {
+    const items = [
+      item({ id: "a", owner: "atlas" }),
+      item({ id: "b", owner: "nova" }),
+      item({ id: "c", owner: "nova", status: "canceled" }),
+    ];
+    const board = buildBoard(items, { now, bot: "nova" });
+    expect(board.columns.flatMap((c) => c.items).map((i) => i.id)).toEqual(["b"]);
+    expect(board.bots).toEqual(["atlas", "nova"]);
+  });
+
+  test("an unknown bot filter shows nothing rather than everything", () => {
+    const board = buildBoard([item({ id: "a" })], { now, bot: "ghost" });
+    expect(board.columns.flatMap((c) => c.items)).toEqual([]);
+  });
+});
+
+describe("relativeTime", () => {
+  const now = 1_000_000_000;
+  test.each([
+    [now, "just now"],
+    [now - 4_000, "just now"],
+    [now - 12_000, "12s ago"],
+    [now - 5 * 60_000, "5m ago"],
+    [now - 3 * 3_600_000, "3h ago"],
+    [now - 2 * 86_400_000, "2d ago"],
+    [now + 60_000, "just now"],
+  ])("%p reads as %p", (then, expected) => {
+    expect(relativeTime(then, now)).toBe(expected);
+  });
+});

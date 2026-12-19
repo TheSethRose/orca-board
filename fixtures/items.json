@@ -1,0 +1,488 @@
+[
+  {
+    "ok": true,
+    "result": {
+      "botId": "bot_atlas",
+      "botName": "atlas",
+      "nextCursor": "fake-cursor-2",
+      "items": [
+        {
+          "uid": "itm_101",
+          "number": 101,
+          "owner": {
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "title": "Approve the pricing page copy",
+          "description": null,
+          "doneMeans": "You pick one of the two headline options.",
+          "status": "needs_you",
+          "links": [
+            {
+              "kind": "pr",
+              "ref": "pr:acme/web#214",
+              "pr": {
+                "shown": true,
+                "ref": "acme/web#214",
+                "number": 214,
+                "url": "https://github.com/acme/web/pull/214",
+                "state": "open",
+                "checks": "passing",
+                "review": null,
+                "title": "Approve the pricing page copy",
+                "checkedAt": 1799999760000
+              }
+            }
+          ],
+          "updatedAt": 1799999760000,
+          "lastActivityAt": 1799999760000,
+          "createdAt": 1799913360000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_102",
+          "number": 102,
+          "owner": {
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "title": "Fix login redirect",
+          "description": null,
+          "doneMeans": "Signing in returns you to the page you came from.",
+          "status": "in_progress",
+          "links": [
+            {
+              "kind": "pr",
+              "ref": "pr:acme/web#216",
+              "pr": {
+                "shown": true,
+                "ref": "acme/web#216",
+                "number": 216,
+                "url": "https://github.com/acme/web/pull/216",
+                "state": "open",
+                "checks": "passing",
+                "review": null,
+                "title": "Fix login redirect",
+                "checkedAt": 1799999280000
+              }
+            }
+          ],
+          "updatedAt": 1799999280000,
+          "lastActivityAt": 1799999280000,
+          "createdAt": 1799912880000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_103",
+          "number": 103,
+          "owner": {
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "title": "Add dark mode to settings",
+          "description": null,
+          "doneMeans": "Settings follows the system theme and has a manual toggle.",
+          "status": "planned",
+          "links": [],
+          "updatedAt": 1799827200000,
+          "lastActivityAt": 1799827200000,
+          "createdAt": 1799740800000,
+          "closedAt": null
+        }
+      ]
+    }
+  },
+  {
+    "ok": true,
+    "result": {
+      "botId": "bot_atlas",
+      "botName": "atlas",
+      "items": [
+        {
+          "uid": "itm_104",
+          "number": 104,
+          "owner": {
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "title": "Upgrade the image pipeline",
+          "description": null,
+          "doneMeans": "All thumbnails build with the new resizer.",
+          "status": "done",
+          "links": [
+            {
+              "kind": "pr",
+              "ref": "pr:acme/web#201",
+              "pr": {
+                "shown": true,
+                "ref": "acme/web#201",
+                "number": 201,
+                "url": "https://github.com/acme/web/pull/201",
+                "state": "open",
+                "checks": "passing",
+                "review": null,
+                "title": "Upgrade the image pipeline",
+                "checkedAt": 1799740800000
+              }
+            }
+          ],
+          "updatedAt": 1799740800000,
+          "lastActivityAt": 1799740800000,
+          "createdAt": 1799654400000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_105",
+          "number": 105,
+          "owner": {
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "title": "Rename the beta flag",
+          "description": null,
+          "doneMeans": null,
+          "status": "canceled",
+          "links": [],
+          "updatedAt": 1799913600000,
+          "lastActivityAt": 1799913600000,
+          "createdAt": 1799827200000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_106",
+          "number": 106,
+          "owner": {
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "title": "Migrate old analytics",
+          "description": null,
+          "doneMeans": "Old events are in the new store.",
+          "status": "done",
+          "links": [],
+          "updatedAt": 1798963200000,
+          "lastActivityAt": 1798963200000,
+          "createdAt": 1798876800000,
+          "closedAt": null
+        }
+      ]
+    }
+  },
+  {
+    "ok": true,
+    "result": {
+      "botId": "bot_nova",
+      "botName": "nova",
+      "items": [
+        {
+          "uid": "itm_201",
+          "number": 201,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "owner"
+          },
+          "title": "Choose a host for the docs site",
+          "description": null,
+          "doneMeans": "You confirm the host and the monthly budget.",
+          "status": "needs_you",
+          "links": [],
+          "updatedAt": 1799997600000,
+          "lastActivityAt": 1799997600000,
+          "createdAt": 1799911200000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_202",
+          "number": 202,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "title": "Write the v2 changelog",
+          "description": null,
+          "doneMeans": "Changelog is merged and linked from the release.",
+          "status": "waiting",
+          "links": [
+            {
+              "kind": "pr",
+              "ref": "pr:acme/docs#88",
+              "pr": {
+                "shown": true,
+                "ref": "acme/docs#88",
+                "number": 88,
+                "url": "https://github.com/acme/docs/pull/88",
+                "state": "open",
+                "checks": "passing",
+                "review": null,
+                "title": "Write the v2 changelog",
+                "checkedAt": 1799989200000
+              }
+            }
+          ],
+          "updatedAt": 1799989200000,
+          "lastActivityAt": 1799989200000,
+          "createdAt": 1799902800000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_203",
+          "number": 203,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "title": "Draft onboarding emails",
+          "description": null,
+          "doneMeans": "Three emails are written and scheduled.",
+          "status": "in_progress",
+          "links": [],
+          "updatedAt": 1799998500000,
+          "lastActivityAt": 1799998500000,
+          "createdAt": 1799912100000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_204",
+          "number": 204,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "title": "Plan Q1 content calendar",
+          "description": null,
+          "doneMeans": null,
+          "status": "planned",
+          "links": [],
+          "updatedAt": 1799568000000,
+          "lastActivityAt": 1799568000000,
+          "createdAt": 1799481600000,
+          "closedAt": null
+        }
+      ]
+    }
+  },
+  {
+    "ok": true,
+    "result": {
+      "botId": "bot_quill",
+      "botName": "quill",
+      "items": [
+        {
+          "uid": "itm_301",
+          "number": 301,
+          "owner": {
+            "botId": "bot_quill",
+            "name": "quill"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_ember",
+            "name": "ember"
+          },
+          "title": "Review the search index PR",
+          "description": null,
+          "doneMeans": "Review is posted with blocking issues marked.",
+          "status": "in_progress",
+          "links": [
+            {
+              "kind": "pr",
+              "ref": "pr:acme/api#512",
+              "pr": {
+                "shown": true,
+                "ref": "acme/api#512",
+                "number": 512,
+                "url": "https://github.com/acme/api/pull/512",
+                "state": "open",
+                "checks": "passing",
+                "review": null,
+                "title": "Review the search index PR",
+                "checkedAt": 1799999580000
+              }
+            }
+          ],
+          "updatedAt": 1799999580000,
+          "lastActivityAt": 1799999580000,
+          "createdAt": 1799913180000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_302",
+          "number": 302,
+          "owner": {
+            "botId": "bot_quill",
+            "name": "quill"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_quill",
+            "name": "quill"
+          },
+          "title": "Wait for CI on the cache fix",
+          "description": null,
+          "doneMeans": "CI is green on the cache fix.",
+          "status": "waiting",
+          "links": [
+            {
+              "kind": "pr",
+              "ref": "pr:acme/api#509",
+              "pr": {
+                "shown": true,
+                "ref": "acme/api#509",
+                "number": 509,
+                "url": "https://github.com/acme/api/pull/509",
+                "state": "open",
+                "checks": "passing",
+                "review": null,
+                "title": "Wait for CI on the cache fix",
+                "checkedAt": 1799996700000
+              }
+            }
+          ],
+          "updatedAt": 1799996700000,
+          "lastActivityAt": 1799996700000,
+          "createdAt": 1799910300000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_303",
+          "number": 303,
+          "owner": {
+            "botId": "bot_quill",
+            "name": "quill"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_quill",
+            "name": "quill"
+          },
+          "title": "Clean up stale feature flags",
+          "description": null,
+          "doneMeans": "No flag older than 90 days remains.",
+          "status": "done",
+          "links": [],
+          "updatedAt": 1799928000000,
+          "lastActivityAt": 1799928000000,
+          "createdAt": 1799841600000,
+          "closedAt": null
+        }
+      ]
+    }
+  },
+  {
+    "ok": true,
+    "result": {
+      "botId": "bot_ember",
+      "botName": "ember",
+      "items": [
+        {
+          "uid": "itm_401",
+          "number": 401,
+          "owner": {
+            "botId": "bot_ember",
+            "name": "ember"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_ember",
+            "name": "ember"
+          },
+          "title": "Patch the uploader timeout",
+          "description": null,
+          "doneMeans": "Large uploads finish without a timeout.",
+          "status": "done",
+          "links": [
+            {
+              "kind": "pr",
+              "ref": "pr:acme/api#507",
+              "pr": {
+                "shown": true,
+                "ref": "acme/api#507",
+                "number": 507,
+                "url": "https://github.com/acme/api/pull/507",
+                "state": "open",
+                "checks": "passing",
+                "review": null,
+                "title": "Patch the uploader timeout",
+                "checkedAt": 1799992800000
+              }
+            }
+          ],
+          "updatedAt": 1799992800000,
+          "lastActivityAt": 1799992800000,
+          "createdAt": 1799906400000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_402",
+          "number": 402,
+          "owner": {
+            "botId": "bot_ember",
+            "name": "ember"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_ember",
+            "name": "ember"
+          },
+          "title": "Benchmark the new queue",
+          "description": null,
+          "doneMeans": "A short report compares p95 latency before and after.",
+          "status": "planned",
+          "links": [],
+          "updatedAt": 1799913600000,
+          "lastActivityAt": 1799913600000,
+          "createdAt": 1799827200000,
+          "closedAt": null
+        }
+      ]
+    }
+  }
+]
