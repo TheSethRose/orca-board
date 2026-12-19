@@ -1,0 +1,244 @@
+export type Status = "needs_you" | "in_progress" | "waiting" | "planned" | "done" | "canceled";
+
+export interface Item {
+  id: string;
+  title: string;
+  status: Status;
+  owner: string;
+  /** Set only when someone other than the owner holds the item. */
+  assignee: string | null;
+  doneMeans: string | null;
+  changedAt: number;
+  pr: { number: number; url: string } | null;
+}
+
+export interface Page {
+  items: Item[];
+  nextCursor: string | null;
+  /** Rows on the page that could not be read as items. */
+  skipped: number;
+}
+
+type Raw = Record<string, unknown>;
+
+const isObject = (value: unknown): value is Raw =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const str = (value: unknown): string | null =>
+  typeof value === "string" && value.trim() !== "" ? value : null;
+
+const num = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+
+/** Largest time a JS Date can hold, in ms. */
+const MAX_DATE_MS = 8.64e15;
+
+/** Returns the time as ms when it is a real, positive date; otherwise null. */
+export function validTime(value: unknown): number | null {
+  const ms = num(value);
+  return ms === null || ms <= 0 || ms > MAX_DATE_MS ? null : ms;
+}
+
+function toStatus(value: unknown): Status | null {
+  const s = str(value)?.toLowerCase().replaceAll("-", "_");
+  if (s === "cancelled") return "canceled";
+  switch (s) {
+    case "needs_you":
+    case "in_progress":
+    case "waiting":
+    case "planned":
+    case "done":
+    case "canceled":
+      return s;
+    default:
+      return null;
+  }
+}
+
+function toPr(links: unknown): Item["pr"] {
+  if (!Array.isArray(links)) return null;
+  for (const link of links) {
+    if (!isObject(link) || link.kind !== "pr" || !isObject(link.pr)) continue;
+    const url = str(link.pr.url);
+    if (url && /^https?:\/\//.test(url)) return { number: num(link.pr.number) ?? 0, url };
+  }
+  return null;
+}
+
+/** Normalizes one raw CLI item, or returns null when it lacks an id or a known status. */
+export function normalizeItem(raw: unknown): Item | null {
+  if (!isObject(raw)) return null;
+  const id = str(raw.uid) ?? str(raw.id);
+  const status = toStatus(raw.status);
+  if (!id || !status) return null;
+  const owner = (isObject(raw.owner) && str(raw.owner.name)) || "unknown";
+  let assignee: string | null = null;
+  if (isObject(raw.assignee)) {
+    const name = raw.assignee.kind === "owner" ? "You" : str(raw.assignee.name);
+    if (name && name !== owner) assignee = name;
+  }
+  return {
+    id,
+    title: str(raw.title) ?? "Untitled",
+    status,
+    owner,
+    assignee,
+    doneMeans: str(raw.doneMeans),
+    changedAt:
+      validTime(raw.lastActivityAt) ?? validTime(raw.updatedAt) ?? validTime(raw.createdAt) ?? 0,
+    pr: toPr(raw.links),
+  };
+}
+
+export class ParseError extends Error {}
+
+/** Parses CLI JSON and returns `result` from a well-formed success envelope. */
+function successResult(stdout: string, fallback: string): Raw {
+  let data: unknown;
+  try {
+    data = JSON.parse(stdout);
+  } catch {
+    throw new ParseError("The Orca CLI returned output that is not JSON.");
+  }
+  if (!isObject(data)) throw new ParseError("The Orca CLI returned an unexpected shape.");
+  if (data.ok === false) {
+    const message = isObject(data.error) ? str(data.error.message) : null;
+    throw new ParseError(message ?? fallback);
+  }
+  if (data.ok !== true || !isObject(data.result)) {
+    throw new ParseError("The Orca CLI returned a reply without a result.");
+  }
+  return data.result;
+}
+
+/** Parses the stdout of `orca bot item list --json`. Throws ParseError on bad JSON or a CLI error. */
+export function parsePage(stdout: string): Page {
+  const result = successResult(stdout, "The Orca CLI reported an error.");
+  if (!Array.isArray(result.items)) {
+    throw new ParseError("The Orca CLI returned a page without an item list.");
+  }
+  const cursor = result.nextCursor;
+  if (cursor !== undefined && cursor !== null && str(cursor) === null) {
+    throw new ParseError("The Orca CLI returned an invalid page cursor.");
+  }
+  const items: Item[] = [];
+  let skipped = 0;
+  for (const raw of result.items) {
+    const item = normalizeItem(raw);
+    if (item) items.push(item);
+    else skipped++;
+  }
+  return { items, nextCursor: str(cursor), skipped };
+}
+
+/** Builds the read warning from the unreadable-row count and any early stops, or null. */
+export function readWarning(skipped: number, stopped: string[] = []): string | null {
+  const parts: string[] = [];
+  if (skipped > 0) parts.push(`${skipped} ${skipped === 1 ? "item" : "items"} could not be read.`);
+  if (stopped.length) parts.push(`Some items may be missing (${stopped.join("; ")}).`);
+  return parts.length ? parts.join(" ") : null;
+}
+
+/** Total unreadable rows across pages. */
+export const countSkipped = (pages: Page[]): number =>
+  pages.reduce((sum, page) => sum + page.skipped, 0);
+
+/** Joins pages in order; the first copy of an id wins. */
+export function mergePages(pages: Page[]): Item[] {
+  const seen = new Set<string>();
+  const out: Item[] = [];
+  for (const page of pages) {
+    for (const item of page.items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+export type ColumnKey = Exclude<Status, "canceled">;
+
+export const COLUMNS: { key: ColumnKey; title: string }[] = [
+  { key: "needs_you", title: "Needs you" },
+  { key: "in_progress", title: "In progress" },
+  { key: "waiting", title: "Waiting" },
+  { key: "planned", title: "Planned" },
+  { key: "done", title: "Done" },
+];
+
+export const DONE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+/** How far in the future a Done date may be before it counts as wrong. */
+export const CLOCK_SKEW_MS = 60_000;
+
+export function columnFor(status: Status): ColumnKey | null {
+  return status === "canceled" ? null : status;
+}
+
+export interface Column {
+  key: ColumnKey;
+  title: string;
+  items: Item[];
+}
+
+export interface Board {
+  columns: Column[];
+  /** Every bot that owns a visible item, for the filter picker. */
+  bots: string[];
+}
+
+export function buildBoard(items: Item[], options: { now: number; bot?: string | null }): Board {
+  const visible = items.filter((item) => {
+    const key = columnFor(item.status);
+    if (!key) return false;
+    if (key !== "done") return true;
+    const age = options.now - item.changedAt;
+    return age <= DONE_WINDOW_MS && age >= -CLOCK_SKEW_MS;
+  });
+  const bots = [...new Set(visible.map((item) => item.owner))].sort((a, b) => a.localeCompare(b));
+  const shown = options.bot ? visible.filter((item) => item.owner === options.bot) : visible;
+  const columns = COLUMNS.map(({ key, title }) => ({
+    key,
+    title,
+    items: shown
+      .filter((item) => columnFor(item.status) === key)
+      .sort((a, b) => b.changedAt - a.changedAt),
+  }));
+  return { columns, bots };
+}
+
+/** Parses the stdout of `orca bot list --json` into bot names. Throws ParseError like parsePage. */
+export function parseBotList(stdout: string): string[] {
+  const result = successResult(stdout, "The Orca CLI could not list bots.");
+  if (!Array.isArray(result.bots)) {
+    throw new ParseError("The Orca CLI returned a bot list without bots.");
+  }
+  return result.bots.map((bot) => {
+    const name = isObject(bot) ? str(bot.name) : null;
+    if (!name) throw new ParseError("The Orca CLI listed a bot without a name.");
+    return name;
+  });
+}
+
+/** Short relative time like "5m ago". Future times read as "just now". */
+export function relativeTime(then: number, now: number): string {
+  const seconds = Math.floor((now - then) / 1000);
+  if (seconds < 5) return "just now";
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
+/** Body of GET /api/items. */
+export type ItemsResponse =
+  | {
+      ok: true;
+      items: Item[];
+      fetchedAt: number;
+      /** Set when the read stopped early, so `items` may be missing some cards. */
+      warning?: string;
+    }
+  | { ok: false; error: string; fetchedAt: number };

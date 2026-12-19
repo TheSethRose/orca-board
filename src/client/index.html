@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Orca board</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./main.ts"></script>
+  </head>
+  <body>
+    <header class="bar">
+      <h1>Orca board</h1>
+      <ui-select id="bot-filter" class="filter" default-value="*">
+        <ui-select-label class="sr-only">Bot</ui-select-label>
+        <ui-select-trigger>
+          <button type="button" class="filter-trigger">
+            <ui-select-value></ui-select-value>
+          </button>
+        </ui-select-trigger>
+        <ui-select-content id="bot-options">
+          <ui-select-item value="*">All bots</ui-select-item>
+        </ui-select-content>
+      </ui-select>
+      <p class="updated" id="updated" aria-live="off"></p>
+    </header>
+    <div class="alert" id="alert" role="alert" hidden></div>
+    <p class="notice" id="notice" role="status" hidden></p>
+    <main class="board" id="board" aria-busy="true"></main>
+  </body>
+</html>

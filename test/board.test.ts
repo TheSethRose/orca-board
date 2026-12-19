@@ -1,0 +1,303 @@
+import { describe, expect, test } from "bun:test";
+import {
+  buildBoard,
+  columnFor,
+  type Item,
+  mergePages,
+  ParseError,
+  parseBotList,
+  parsePage,
+  relativeTime,
+} from "../src/board";
+
+const rawItem = {
+  uid: "itm_a1",
+  number: 1,
+  owner: { botId: "bot_1", name: "atlas" },
+  assignee: { kind: "bot", botId: "bot_1", name: "atlas" },
+  title: "Fix login redirect",
+  doneMeans: "Login returns to the page you came from.",
+  status: "in_progress",
+  links: [
+    {
+      kind: "pr",
+      ref: "pr:acme/web#12",
+      pr: { number: 12, url: "https://github.com/acme/web/pull/12", state: "open" },
+    },
+  ],
+  updatedAt: 1_000,
+  lastActivityAt: 2_000,
+};
+
+describe("item dates", () => {
+  const changedAt = (dates: object) =>
+    parsePage(JSON.stringify({ ok: true, result: { items: [{ ...rawItem, ...dates }] } })).items[0]
+      ?.changedAt;
+
+  test.each([
+    ["negative", -5],
+    ["zero", 0],
+    ["past the max date", 9e15],
+    ["not a number", "2026-01-01"],
+  ])("skips a %s lastActivityAt and uses updatedAt", (_, bad) => {
+    expect(changedAt({ lastActivityAt: bad, updatedAt: 1_000 })).toBe(1_000);
+  });
+
+  test("falls back to createdAt when the newer dates are bad", () => {
+    expect(changedAt({ lastActivityAt: -1, updatedAt: 9e15, createdAt: 500 })).toBe(500);
+  });
+});
+
+describe("parsePage", () => {
+  test("counts rows it cannot read", () => {
+    const items = [rawItem, null, "junk", { uid: "x" }, { status: "done" }];
+    const page = parsePage(JSON.stringify({ ok: true, result: { items } }));
+    expect(page.items.map((i) => i.id)).toEqual(["itm_a1"]);
+    expect(page.skipped).toBe(4);
+  });
+
+  test("reads items and the next cursor from a CLI page", () => {
+    const page = parsePage(
+      JSON.stringify({
+        ok: true,
+        result: { botName: "atlas", items: [rawItem], nextCursor: "c2", skipped: 0 },
+      }),
+    );
+    expect(page.nextCursor).toBe("c2");
+    expect(page.items).toEqual([
+      {
+        id: "itm_a1",
+        title: "Fix login redirect",
+        status: "in_progress",
+        owner: "atlas",
+        assignee: null,
+        doneMeans: "Login returns to the page you came from.",
+        changedAt: 2_000,
+        pr: { number: 12, url: "https://github.com/acme/web/pull/12" },
+      },
+    ]);
+  });
+});
+
+describe("parsePage edge cases", () => {
+  test("fills defaults for missing optional fields", () => {
+    const page = parsePage(
+      JSON.stringify({ ok: true, result: { items: [{ uid: "itm_b", status: "planned" }] } }),
+    );
+    expect(page.nextCursor).toBeNull();
+    expect(page.items).toEqual([
+      {
+        id: "itm_b",
+        title: "Untitled",
+        status: "planned",
+        owner: "unknown",
+        assignee: null,
+        doneMeans: null,
+        changedAt: 0,
+        pr: null,
+      },
+    ]);
+  });
+
+  test("skips items with no id or an unknown status", () => {
+    const page = parsePage(
+      JSON.stringify({
+        ok: true,
+        result: { items: [{ status: "done" }, { uid: "x", status: "mystery" }, null, "nope"] },
+      }),
+    );
+    expect(page.items).toEqual([]);
+  });
+
+  test("accepts dashed status names and shows an owner-held item as You", () => {
+    const page = parsePage(
+      JSON.stringify({
+        ok: true,
+        result: {
+          items: [
+            {
+              uid: "itm_c",
+              status: "needs-you",
+              owner: { name: "atlas" },
+              assignee: { kind: "owner" },
+            },
+          ],
+        },
+      }),
+    );
+    expect(page.items[0]?.status).toBe("needs_you");
+    expect(page.items[0]?.assignee).toBe("You");
+  });
+
+  test("throws a ParseError on bad JSON", () => {
+    expect(() => parsePage("not json {")).toThrow(ParseError);
+  });
+
+  test("throws the CLI's own message when ok is false", () => {
+    const stdout = JSON.stringify({ ok: false, error: { code: "x", message: "Bot not found." } });
+    expect(() => parsePage(stdout)).toThrow("Bot not found.");
+  });
+
+  test.each([
+    ["ok missing", { result: { items: [] } }],
+    ["result missing", { ok: true }],
+    ["result not an object", { ok: true, result: [] }],
+    ["items missing", { ok: true, result: { nextCursor: null } }],
+    ["items not a list", { ok: true, result: { items: { uid: "itm_x" } } }],
+  ])("rejects a success envelope with %s", (_, body) => {
+    expect(() => parsePage(JSON.stringify(body))).toThrow(ParseError);
+  });
+
+  test.each([
+    ["a number", 7],
+    ["an empty string", ""],
+    ["an object", { next: "c2" }],
+  ])("rejects a next cursor that is %s", (_, nextCursor) => {
+    const stdout = JSON.stringify({ ok: true, result: { items: [], nextCursor } });
+    expect(() => parsePage(stdout)).toThrow(/cursor/);
+  });
+
+  test("treats a null or missing next cursor as the last page", () => {
+    const last = (result: object) => parsePage(JSON.stringify({ ok: true, result })).nextCursor;
+    expect(last({ items: [], nextCursor: null })).toBeNull();
+    expect(last({ items: [] })).toBeNull();
+  });
+});
+
+describe("parseBotList", () => {
+  test("reads bot names", () => {
+    const stdout = JSON.stringify({
+      ok: true,
+      result: { bots: [{ name: "atlas" }, { name: "nova" }] },
+    });
+    expect(parseBotList(stdout)).toEqual(["atlas", "nova"]);
+  });
+
+  test.each([
+    ["ok missing", { result: { bots: [] } }],
+    ["result missing", { ok: true }],
+    ["bots missing", { ok: true, result: {} }],
+    ["bots not a list", { ok: true, result: { bots: "atlas" } }],
+    ["a bot with no name", { ok: true, result: { bots: [{ name: "atlas" }, { id: "bot_2" }] } }],
+  ])("rejects a success envelope with %s", (_, body) => {
+    expect(() => parseBotList(JSON.stringify(body))).toThrow(ParseError);
+  });
+});
+
+const item = (over: Partial<Item>): Item => ({
+  id: "itm",
+  title: "Write release notes",
+  status: "in_progress",
+  owner: "atlas",
+  assignee: null,
+  doneMeans: null,
+  changedAt: 0,
+  pr: null,
+  ...over,
+});
+
+describe("mergePages", () => {
+  test("joins pages in order and drops repeated ids", () => {
+    const merged = mergePages([
+      { items: [item({ id: "a" }), item({ id: "b" })], nextCursor: "c2", skipped: 0 },
+      { items: [item({ id: "b" }), item({ id: "c" })], nextCursor: null, skipped: 0 },
+    ]);
+    expect(merged.map((i) => i.id)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("columnFor", () => {
+  test("maps each status to its column and hides canceled", () => {
+    expect(columnFor("needs_you")).toBe("needs_you");
+    expect(columnFor("in_progress")).toBe("in_progress");
+    expect(columnFor("waiting")).toBe("waiting");
+    expect(columnFor("planned")).toBe("planned");
+    expect(columnFor("done")).toBe("done");
+    expect(columnFor("canceled")).toBeNull();
+  });
+});
+
+describe("buildBoard", () => {
+  const DAY = 86_400_000;
+  const now = 100 * DAY;
+
+  test("returns the five columns in board order", () => {
+    expect(buildBoard([], { now }).columns.map((c) => c.title)).toEqual([
+      "Needs you",
+      "In progress",
+      "Waiting",
+      "Planned",
+      "Done",
+    ]);
+  });
+
+  test("keeps Done items changed in the last 7 days only", () => {
+    const board = buildBoard(
+      [
+        item({ id: "fresh", status: "done", changedAt: now - 7 * DAY + 1 }),
+        item({ id: "edge", status: "done", changedAt: now - 7 * DAY }),
+        item({ id: "stale", status: "done", changedAt: now - 8 * DAY }),
+        item({ id: "old-open", status: "planned", changedAt: now - 30 * DAY }),
+      ],
+      { now },
+    );
+    const ids = (key: string) => board.columns.find((c) => c.key === key)?.items.map((i) => i.id);
+    expect(ids("done")).toEqual(["fresh", "edge"]);
+    expect(ids("planned")).toEqual(["old-open"]);
+  });
+
+  test("drops Done items dated in the future beyond a minute of clock skew", () => {
+    const board = buildBoard(
+      [
+        item({ id: "skew", status: "done", changedAt: now + 30_000 }),
+        item({ id: "future", status: "done", changedAt: now + 2 * 60_000 }),
+      ],
+      { now },
+    );
+    expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual(["skew"]);
+  });
+
+  test("hides canceled items", () => {
+    const board = buildBoard([item({ id: "gone", status: "canceled", changedAt: now })], { now });
+    expect(board.columns.flatMap((c) => c.items)).toEqual([]);
+  });
+
+  test("sorts each column newest change first", () => {
+    const board = buildBoard(
+      [item({ id: "older", changedAt: now - 10 }), item({ id: "newer", changedAt: now - 1 })],
+      { now },
+    );
+    expect(board.columns[1]?.items.map((i) => i.id)).toEqual(["newer", "older"]);
+  });
+
+  test("filters by owning bot and lists every bot for the picker", () => {
+    const items = [
+      item({ id: "a", owner: "atlas" }),
+      item({ id: "b", owner: "nova" }),
+      item({ id: "c", owner: "nova", status: "canceled" }),
+    ];
+    const board = buildBoard(items, { now, bot: "nova" });
+    expect(board.columns.flatMap((c) => c.items).map((i) => i.id)).toEqual(["b"]);
+    expect(board.bots).toEqual(["atlas", "nova"]);
+  });
+
+  test("an unknown bot filter shows nothing rather than everything", () => {
+    const board = buildBoard([item({ id: "a" })], { now, bot: "ghost" });
+    expect(board.columns.flatMap((c) => c.items)).toEqual([]);
+  });
+});
+
+describe("relativeTime", () => {
+  const now = 1_000_000_000;
+  test.each([
+    [now, "just now"],
+    [now - 4_000, "just now"],
+    [now - 12_000, "12s ago"],
+    [now - 5 * 60_000, "5m ago"],
+    [now - 3 * 3_600_000, "3h ago"],
+    [now - 2 * 86_400_000, "2d ago"],
+    [now + 60_000, "just now"],
+  ])("%p reads as %p", (then, expected) => {
+    expect(relativeTime(then, now)).toBe(expected);
+  });
+});

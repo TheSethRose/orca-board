@@ -1,0 +1,21 @@
+import type { ColumnKey } from "../board";
+
+const svg = (body: string) =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
+
+/** One icon per status column. Decorative: the column title says the same thing. */
+export const STATUS_ICONS: Record<ColumnKey, string> = {
+  needs_you: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5"/><path d="M12 16.5h.01"/>'),
+  in_progress: svg(
+    '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/>',
+  ),
+  waiting: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+  planned: svg('<circle cx="12" cy="12" r="9" stroke-dasharray="2.6 3.1"/>'),
+  done: svg('<circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.8-5"/>'),
+};
+
+export const PR_ICON = svg(
+  '<circle cx="6" cy="6" r="2.25"/><circle cx="6" cy="18" r="2.25"/><circle cx="18" cy="18" r="2.25"/><path d="M6 8.25v7.5"/><path d="M18 15.75V9a3 3 0 0 0-3-3h-4.5"/><path d="m12.5 3.75-2.25 2.25 2.25 2.25"/>',
+);
+
+export const ARROW_ICON = svg('<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>');
