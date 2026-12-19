@@ -15,7 +15,10 @@ const boardEl = document.getElementById("board") as HTMLElement;
 const alertEl = document.getElementById("alert") as HTMLElement;
 const noticeEl = document.getElementById("notice") as HTMLElement;
 const updatedEl = document.getElementById("updated") as HTMLElement;
-const filterEl = document.getElementById("bot-filter") as HTMLElement & { value: string };
+const filterEl = document.getElementById("bot-filter") as HTMLElement & {
+  value: string;
+  open: boolean;
+};
 const optionsEl = document.getElementById("bot-options") as HTMLElement;
 
 let items: Item[] = [];
@@ -237,11 +240,12 @@ function renderColumns() {
 
 function renderOptions(bots: string[]) {
   const names = bot && !bots.includes(bot) ? [...bots, bot].sort() : bots;
-  const current = [...optionsEl.querySelectorAll("ui-select-item")].map((n) =>
-    n.getAttribute("value"),
-  );
+  const nodes = [...optionsEl.querySelectorAll<HTMLElement>("ui-select-item")];
+  const current = nodes.map((n) => n.getAttribute("value") ?? "");
   const wanted = [ALL, ...names];
   if (current.join("\n") === wanted.join("\n")) return;
+  const active = document.activeElement as HTMLElement | null;
+  const focused = active && nodes.includes(active) ? active.getAttribute("value") : null;
   optionsEl.replaceChildren(
     ...wanted.map((name) => {
       const option = document.createElement("ui-select-item");
@@ -251,6 +255,13 @@ function renderOptions(bots: string[]) {
     }),
   );
   filterEl.value = bot ?? ALL;
+  // The select keeps focus on an option that is still listed. When the focused one is gone,
+  // close the list and return focus to the filter button.
+  if (focused === null || wanted.includes(focused)) return;
+  requestAnimationFrame(() => {
+    filterEl.open = false;
+    filterEl.querySelector<HTMLElement>(".filter-trigger")?.focus();
+  });
 }
 
 function tick() {
