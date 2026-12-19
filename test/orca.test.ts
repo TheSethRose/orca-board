@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fetchAllItems, type Runner } from "../src/orca";
+import { fetchAllItems, type Runner, spawnRunner } from "../src/orca";
 
 const page = (botName: string, ids: string[], nextCursor?: string) =>
   JSON.stringify({
@@ -37,8 +37,9 @@ describe("fetchAllItems", () => {
       [`${list} atlas --cursor c2`]: page("atlas", ["a3"]),
       [`${list} nova`]: page("nova", ["n1"]),
     });
-    const items = await fetchAllItems(run);
+    const { items, warning } = await fetchAllItems(run);
     expect(items.map((i) => i.id).sort()).toEqual(["a1", "a2", "a3", "n1"]);
+    expect(warning).toBeNull();
     expect(
       calls.every(
         (args) => !args.some((a) => /^(add|set|done|cancel|link|reassign|comment)$/.test(a)),
@@ -54,14 +55,75 @@ describe("fetchAllItems", () => {
     await expect(fetchAllItems(run)).rejects.toThrow(/nova/);
   });
 
-  test("stops when a cursor repeats instead of looping forever", async () => {
+  test("stops when a cursor repeats and reports the read as incomplete", async () => {
     const { run, calls } = fakeRunner({
       "bot list --json": JSON.stringify({ ok: true, result: { bots: [{ name: "atlas" }] } }),
       [`${list} atlas`]: page("atlas", ["a1"], "same"),
       [`${list} atlas --cursor same`]: page("atlas", ["a2"], "same"),
     });
-    const items = await fetchAllItems(run);
+    const { items, warning } = await fetchAllItems(run);
     expect(items.map((i) => i.id)).toEqual(["a1", "a2"]);
     expect(calls).toHaveLength(3);
+    expect(warning).toMatch(/atlas/);
+    expect(warning).toMatch(/repeated a page cursor/);
+  });
+
+  test("stops at the page cap and reports the read as incomplete", async () => {
+    const calls: string[][] = [];
+    const run: Runner = async (args) => {
+      calls.push(args);
+      if (args[1] === "list") {
+        return {
+          stdout: JSON.stringify({ ok: true, result: { bots: [{ name: "atlas" }] } }),
+          stderr: "",
+          code: 0,
+        };
+      }
+      const n = calls.length;
+      return { stdout: page("atlas", [`a${n}`], `c${n}`), stderr: "", code: 0 };
+    };
+    const { items, warning } = await fetchAllItems(run);
+    expect(items).toHaveLength(50);
+    expect(warning).toMatch(/atlas/);
+    expect(warning).toMatch(/50 pages/);
+  });
+});
+
+describe("when one bot's read fails", () => {
+  test("aborts the other reads and waits for them before failing", async () => {
+    let atlasSignal: AbortSignal | undefined;
+    let atlasSettled = false;
+    const run: Runner = async (args, signal) => {
+      if (args[1] === "list") return { stdout: botList, stderr: "", code: 0 };
+      if (args.at(-1) === "nova") return { stdout: "", stderr: "nova broke", code: 1 };
+      atlasSignal = signal;
+      // A slow read that only ends when it is aborted.
+      await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve()));
+      await Bun.sleep(20);
+      atlasSettled = true;
+      throw new Error("aborted");
+    };
+    await expect(fetchAllItems(run)).rejects.toThrow(/nova broke/);
+    expect(atlasSignal?.aborted).toBe(true);
+    expect(atlasSettled).toBe(true);
+  });
+});
+
+describe("spawnRunner", () => {
+  test("kills the CLI process when the read is aborted", async () => {
+    const run = spawnRunner("sleep", 10_000);
+    const controller = new AbortController();
+    const started = Date.now();
+    const pending = run(["29.71"], controller.signal);
+    setTimeout(() => controller.abort(), 50);
+    await expect(pending).rejects.toThrow(/canceled/);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    const leftover = Bun.spawnSync(["pgrep", "-f", "^sleep 29.71$"]).stdout.toString().trim();
+    expect(leftover).toBe("");
+  });
+
+  test("does not start the CLI when the read was already aborted", async () => {
+    const run = spawnRunner("sleep", 10_000);
+    await expect(run(["30"], AbortSignal.abort())).rejects.toThrow(/canceled/);
   });
 });
