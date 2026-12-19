@@ -190,8 +190,11 @@ function showError(message: string | null) {
 }
 
 let timer: ReturnType<typeof setTimeout> | undefined;
+let refreshing = false;
 
 async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
   clearTimeout(timer);
   try {
     const response = await fetch("/api/items", { cache: "no-store" });
@@ -212,6 +215,8 @@ async function refresh() {
     const message =
       error instanceof TypeError ? "The board server is not reachable." : (error as Error).message;
     showError(message);
+  } finally {
+    refreshing = false;
   }
   tick();
   timer = setTimeout(refresh, POLL_MS);
@@ -223,7 +228,7 @@ function setBot(next: string | null) {
   if (bot) url.searchParams.set("bot", bot);
   else url.searchParams.delete("bot");
   history.replaceState(null, "", url);
-  renderColumns();
+  if (loadedAt !== null) renderColumns();
   tick();
 }
 

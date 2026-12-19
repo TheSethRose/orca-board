@@ -43,8 +43,8 @@ async function items(): Promise<ItemsResponse> {
 const server = Bun.serve({
   hostname: HOST,
   port: PORT,
-  // Keep the connection open while a slow CLI read finishes or times out.
-  idleTimeout: Math.min(255, Math.ceil(TIMEOUT_MS / 1000) + 10),
+  // A full read can chain several CLI calls; keep the request open as long as Bun allows.
+  idleTimeout: 255,
   development: !PRODUCTION,
   routes: {
     "/": index,
