@@ -404,6 +404,15 @@ svg {
   font-weight: 550;
 }
 
+.item-id {
+  color: var(--ink-soft);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: text;
+  user-select: text;
+}
+
 .assign-arrow {
   width: 14px;
   height: 14px;

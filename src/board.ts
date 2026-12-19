@@ -2,6 +2,8 @@ export type Status = "needs_you" | "in_progress" | "waiting" | "planned" | "done
 
 export interface Item {
   id: string;
+  /** The owning bot's own number for the item, or null when the CLI gives none. Numbers repeat across bots. */
+  number: number | null;
   title: string;
   status: Status;
   owner: string;
@@ -31,6 +33,11 @@ const str = (value: unknown): string | null =>
 
 const num = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
+
+const itemNumber = (value: unknown): number | null => {
+  const n = num(value);
+  return n !== null && Number.isInteger(n) && n > 0 ? n : null;
+};
 
 /** Largest time a JS Date can hold, in ms. */
 const MAX_DATE_MS = 8.64e15;
@@ -81,6 +88,7 @@ export function normalizeItem(raw: unknown): Item | null {
   }
   return {
     id,
+    number: itemNumber(raw.number),
     title: str(raw.title) ?? "Untitled",
     status,
     owner,
@@ -91,6 +99,11 @@ export function normalizeItem(raw: unknown): Item | null {
     closedAt: validTime(raw.closedAt),
     pr: toPr(raw.links),
   };
+}
+
+/** The item's ID as shown to people: the owning bot's name plus its number, like "Eng-Lead #16". */
+export function itemLabel(item: Pick<Item, "owner" | "number">): string | null {
+  return item.number === null ? null : `${item.owner} #${item.number}`;
 }
 
 export class ParseError extends Error {}

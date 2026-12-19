@@ -39,6 +39,8 @@ export interface ItemDetail {
   status: Status;
   /** The board column title for `status`, or "Canceled". */
   statusLabel: string;
+  /** The owning bot's own number for the item, or null when the CLI gives none. */
+  number: number | null;
   owner: string;
   /** Set only when someone other than the owner holds the item. */
   assignee: string | null;
@@ -274,6 +276,7 @@ export function parseItemDetail(stdout: string): ItemDetail {
     title: item.title,
     status: item.status,
     statusLabel: statusLabel(item.status),
+    number: item.number,
     owner: item.owner,
     assignee: item.assignee,
     changedAt: item.changedAt || null,

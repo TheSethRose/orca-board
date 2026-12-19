@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fixture from "../fixtures/item-detail.json";
-import { ParseError } from "../src/board";
+import { itemLabel, ParseError } from "../src/board";
 import { ItemNotFoundError, isValidUid, parseItemDetail, readDetailFixture } from "../src/detail";
 
 const stdout = (uid: keyof typeof fixture) => JSON.stringify(fixture[uid]);
@@ -26,6 +26,7 @@ describe("parseItemDetail", () => {
       title: "Approve the pricing page copy",
       status: "needs_you",
       statusLabel: "Needs you",
+      number: 101,
       owner: "atlas",
       assignee: null,
       changedAt: 1799999760000,
@@ -117,6 +118,7 @@ describe("parseItemDetail with partial data", () => {
       title: "Untitled",
       status: "planned",
       statusLabel: "Planned",
+      number: null,
       owner: "unknown",
       assignee: null,
       changedAt: null,
@@ -164,6 +166,28 @@ describe("parseItemDetail with partial data", () => {
       ["other", "Bot", "snoozed"],
       ["edited", "You", "Edited done means"],
     ]);
+  });
+});
+
+describe("item numbers in the details", () => {
+  const numberOf = (value: unknown) => parseItemDetail(envelope({ number: value })).number;
+
+  test("reads the number from the CLI item", () => {
+    expect(numberOf(42)).toBe(42);
+    expect(itemLabel(parseItemDetail(stdout("itm_101")))).toBe("atlas #101");
+  });
+
+  test("a missing number reads as no number and shows no label", () => {
+    const item = parseItemDetail(envelope({}));
+    expect(item.number).toBeNull();
+    expect(itemLabel(item)).toBeNull();
+  });
+
+  test.each([
+    ["null", null],
+    ["not a number", "42"],
+  ])("a %s number reads as no number", (_, bad) => {
+    expect(numberOf(bad)).toBeNull();
   });
 });
 

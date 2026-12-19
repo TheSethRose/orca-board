@@ -1,4 +1,4 @@
-import type { Item } from "../board";
+import { type Item, itemLabel } from "../board";
 import type { ItemDetail, ItemDetailResponse } from "../detail";
 import { historyRows, safeHref } from "../detail-view";
 import { renderMarkdown } from "../markdown";
@@ -54,6 +54,7 @@ function summary(
   status: string,
   key: string,
   owner: string,
+  number: number | null,
   assignee: string | null,
   at: number | null,
 ) {
@@ -62,6 +63,8 @@ function summary(
     renderAvatar(owner),
     el("span", { className: "owner" }, [owner]),
   ]);
+  const label = itemLabel({ owner, number });
+  if (label) row.append(el("span", { className: "item-id" }, [label]));
   if (assignee) {
     row.append(
       arrow(),
@@ -77,7 +80,7 @@ function summary(
 
 function renderDetail(item: ItemDetail): Node[] {
   const parts: Node[] = [
-    summary(item.statusLabel, item.status, item.owner, item.assignee, item.changedAt),
+    summary(item.statusLabel, item.status, item.owner, item.number, item.assignee, item.changedAt),
   ];
   if (item.doneMeans) {
     parts.push(section("Done means", [markdown("detail-text", item.doneMeans)]));
@@ -158,7 +161,7 @@ export function openDetail(item: Item, columnTitle: string) {
   titleEl.textContent = item.title;
   bodyEl.setAttribute("aria-busy", "true");
   bodyEl.replaceChildren(
-    summary(columnTitle, item.status, item.owner, item.assignee, item.changedAt),
+    summary(columnTitle, item.status, item.owner, item.number, item.assignee, item.changedAt),
     el("p", { className: "detail-loading" }, ["Loading"]),
   );
   if (!dialogEl.open) dialogEl.api.open();
