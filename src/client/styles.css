@@ -137,6 +137,20 @@ svg {
   display: none;
 }
 
+.notice {
+  margin: var(--space-4) var(--space-5) 0;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--column);
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.notice[hidden] {
+  display: none;
+}
+
 /* Board and columns */
 
 .board {
@@ -436,7 +450,8 @@ svg {
     min-width: 0;
   }
 
-  .alert {
+  .alert,
+  .notice {
     margin: var(--space-3) var(--space-4) 0;
   }
 

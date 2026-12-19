@@ -1,8 +1,9 @@
 import "@ui-sdk/web/avatar";
 import "@ui-sdk/web/collapsible";
 import "@ui-sdk/web/select";
-import { buildBoard, type Item, type ItemsResponse, relativeTime } from "../board";
+import { buildBoard, type Item, type ItemsResponse } from "../board";
 import { botHue, botInitials } from "../bots";
+import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { ARROW_ICON, PR_ICON, STATUS_ICONS } from "./icons";
 
 const POLL_MS = 12_000;
@@ -11,6 +12,7 @@ const EXPANDED_KEY = "orca-board:expanded";
 
 const boardEl = document.getElementById("board") as HTMLElement;
 const alertEl = document.getElementById("alert") as HTMLElement;
+const noticeEl = document.getElementById("notice") as HTMLElement;
 const updatedEl = document.getElementById("updated") as HTMLElement;
 const filterEl = document.getElementById("bot-filter") as HTMLElement & { value: string };
 const optionsEl = document.getElementById("bot-options") as HTMLElement;
@@ -68,6 +70,21 @@ function renderAvatar(name: string): HTMLElement {
   return avatar;
 }
 
+/** Writes a card time, or a dash with no machine-readable date when the time is unusable. */
+function setTime(time: HTMLElement, changedAt: unknown) {
+  const ms = validTime(changedAt);
+  time.dataset.ts = ms === null ? "" : String(ms);
+  if (ms === null) {
+    time.removeAttribute("datetime");
+    time.title = "Time unknown";
+  } else {
+    const date = new Date(ms);
+    time.setAttribute("datetime", date.toISOString());
+    time.title = date.toLocaleString();
+  }
+  time.textContent = timeLabel(ms, Date.now());
+}
+
 function renderCard(item: Item): HTMLElement {
   const meta = el("div", { className: "card-meta" }, [
     renderAvatar(item.owner),
@@ -82,17 +99,9 @@ function renderCard(item: Item): HTMLElement {
       ]),
     );
   }
-  meta.append(
-    el(
-      "time",
-      {
-        dateTime: new Date(item.changedAt).toISOString(),
-        title: new Date(item.changedAt).toLocaleString(),
-        dataset: { ts: String(item.changedAt) },
-      },
-      [relativeTime(item.changedAt, Date.now())],
-    ),
-  );
+  const time = document.createElement("time");
+  setTime(time, item.changedAt);
+  meta.append(time);
 
   const card = el(
     "article",
@@ -174,7 +183,13 @@ function renderColumns() {
     }
     const next = column.items.map((item) => {
       const old = existing.get(item.id);
-      if (old && old.dataset.sig === signature(item)) return old;
+      if (old && old.dataset.sig === signature(item)) {
+        const time = old.querySelector<HTMLElement>("time");
+        if (time && time.dataset.ts !== String(validTime(item.changedAt) ?? "")) {
+          setTime(time, item.changedAt);
+        }
+        return old;
+      }
       return renderCard(item);
     });
     // Reuse unchanged nodes so focus and open panels survive a refresh.
@@ -208,7 +223,7 @@ function renderOptions(bots: string[]) {
 function tick() {
   const now = Date.now();
   for (const time of boardEl.querySelectorAll<HTMLElement>("time[data-ts]")) {
-    time.textContent = relativeTime(Number(time.dataset.ts), now);
+    time.textContent = timeLabel(Number(time.dataset.ts), now);
   }
   if (loadedAt === null) {
     updatedEl.textContent = failedAt ? "Not loaded" : "Loading";
@@ -230,6 +245,12 @@ function showError(message: string | null) {
   );
 }
 
+function showWarning(message: unknown) {
+  const text = typeof message === "string" ? message.trim() : "";
+  noticeEl.hidden = text === "";
+  noticeEl.textContent = text;
+}
+
 let timer: ReturnType<typeof setTimeout> | undefined;
 let refreshing = false;
 
@@ -237,6 +258,7 @@ async function refresh() {
   if (refreshing) return;
   refreshing = true;
   clearTimeout(timer);
+  const startedAt = Date.now();
   try {
     const response = await fetch("/api/items", { cache: "no-store" });
     let body: ItemsResponse;
@@ -250,6 +272,7 @@ async function refresh() {
     loadedAt = body.fetchedAt;
     failedAt = null;
     showError(null);
+    showWarning(body.warning);
     renderColumns();
   } catch (error) {
     failedAt = Date.now();
@@ -260,7 +283,7 @@ async function refresh() {
     refreshing = false;
   }
   tick();
-  timer = setTimeout(refresh, POLL_MS);
+  timer = setTimeout(refresh, nextPollDelay(startedAt, Date.now(), POLL_MS));
 }
 
 function setBot(next: string | null) {
