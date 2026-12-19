@@ -9,12 +9,13 @@ import {
   cardNumberLabel,
   type Item,
   type ItemsResponse,
+  itemLabel,
 } from "../board";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { openDetail } from "./detail";
-import { el, icon, renderAvatar, setTime } from "./dom";
+import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
 import { ARROW_ICON, PR_ICON, STATUS_ICONS } from "./icons";
 
 const POLL_MS = 12_000;
@@ -61,6 +62,8 @@ function renderCard(item: Item): HTMLElement {
   ]);
   const label = cardNumberLabel(item);
   if (label) meta.append(el("span", { className: "item-id" }, [label]));
+  const fullLabel = itemLabel(item);
+  if (fullLabel) meta.append(renderCopyButton(fullLabel));
   if (item.assignee) {
     meta.append(
       icon(ARROW_ICON, "assign-arrow"),
@@ -104,7 +107,11 @@ function renderCard(item: Item): HTMLElement {
   return card;
 }
 
-const CONTROLS: Record<Control, string> = { pr: "a.pr", open: "button.card-open" };
+const CONTROLS: Record<Control, string> = {
+  pr: "a.pr",
+  open: "button.card-open",
+  copy: "button.copy-id",
+};
 
 /** Notes which card control has focus, so a re-render can put it back. */
 function focusSpot(): FocusSpot | null {
@@ -337,11 +344,11 @@ function setBots(next: string[]) {
   tick();
 }
 
-// A click anywhere on a card opens its details, except on the PR link or the item ID,
-// which stays selectable so it can be copied.
+// A click anywhere on a card opens its details, except on the PR link, the item ID (which
+// stays selectable so it can be copied), or its copy button.
 boardEl.addEventListener("click", (event) => {
   const target = event.target as HTMLElement;
-  if (target.closest("a, .item-id") || window.getSelection()?.toString()) return;
+  if (target.closest("a, .item-id, .copy-id") || window.getSelection()?.toString()) return;
   const card = target.closest<HTMLElement>(".card");
   const id = card?.dataset.id;
   if (!card || !id) return;

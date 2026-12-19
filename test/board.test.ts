@@ -108,6 +108,18 @@ describe("cardNumberLabel", () => {
   });
 });
 
+describe("copied item ID", () => {
+  test("copies the full ID, like atlas #101, while the card shows just #101", () => {
+    expect(itemLabel({ owner: "atlas", number: 101 })).toBe("atlas #101");
+    expect(cardNumberLabel({ number: 101 })).toBe("#101");
+  });
+
+  test("has nothing to copy when the item has no number", () => {
+    expect(itemLabel({ owner: "atlas", number: null })).toBeNull();
+    expect(cardNumberLabel({ number: null })).toBeNull();
+  });
+});
+
 describe("parsePage", () => {
   test("counts rows it cannot read", () => {
     const items = [rawItem, null, "junk", { uid: "x" }, { status: "done" }];

@@ -1,5 +1,6 @@
 import { botHue, botInitials } from "../bots";
 import { timeLabel, validTime } from "../timing";
+import { CHECK_ICON, COPY_ICON } from "./icons";
 
 export function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -29,6 +30,37 @@ export function renderAvatar(name: string): HTMLElement {
   fallback.textContent = botInitials(name);
   avatar.append(fallback);
   return avatar;
+}
+
+/**
+ * A copy button next to an item ID: copies the full ID, shows a check for a moment, then reverts.
+ * The click stops here so a card never opens its details or takes focus for it.
+ */
+export function renderCopyButton(text: string): HTMLElement {
+  const glyph = icon(COPY_ICON, "copy-icon");
+  const live = el("span", { className: "sr-only" });
+  live.setAttribute("aria-live", "polite");
+  const button = el("button", { type: "button", className: "copy-id" }, [glyph]);
+  button.setAttribute("aria-label", "Copy item ID");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  button.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      return;
+    }
+    glyph.innerHTML = CHECK_ICON;
+    live.textContent = "Copied";
+    button.classList.add("is-copied");
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      glyph.innerHTML = COPY_ICON;
+      live.textContent = "";
+      button.classList.remove("is-copied");
+    }, 1_500);
+  });
+  return el("span", { className: "copy-control" }, [button, live]);
 }
 
 /** Writes a card time, or a dash with no machine-readable date when the time is unusable. */

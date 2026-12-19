@@ -413,6 +413,43 @@ svg {
   user-select: text;
 }
 
+.copy-control {
+  display: inline-flex;
+  flex: none;
+}
+
+.copy-id {
+  all: unset;
+  box-sizing: border-box;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--ink-soft);
+}
+
+.copy-id:hover {
+  color: var(--ink);
+  background: color-mix(in oklch, var(--ink-soft) 14%, transparent);
+}
+
+.copy-id:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.copy-id.is-copied {
+  color: var(--primary);
+}
+
+.copy-icon {
+  width: 16px;
+  height: 16px;
+}
+
 .assign-arrow {
   width: 14px;
   height: 14px;
@@ -728,6 +765,13 @@ svg {
   .pr,
   .column-toggle,
   .filter [data-slot="toggle"].chip {
+    min-height: 44px;
+  }
+
+  .copy-id {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
     min-height: 44px;
   }
 }
