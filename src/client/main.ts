@@ -1,15 +1,16 @@
 import "@ui-sdk/web/avatar";
 import "@ui-sdk/web/collapsible";
+import "@ui-sdk/web/dialog";
 import "@ui-sdk/web/toggle";
-import { buildBoard, type ColumnKey, type Item, type ItemsResponse } from "../board";
-import { botHue, botInitials } from "../bots";
+import { buildBoard, COLUMNS, type ColumnKey, type Item, type ItemsResponse } from "../board";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
+import { openDetail } from "./detail";
+import { el, icon, renderAvatar, setTime } from "./dom";
 import { ARROW_ICON, PR_ICON, STATUS_ICONS } from "./icons";
 
 const POLL_MS = 12_000;
-const EXPANDED_KEY = "orca-board:expanded";
 const BOTS_KEY = "orca-board:bots";
 const DONE_COLLAPSED_KEY = "orca-board:done-collapsed";
 
@@ -25,7 +26,6 @@ let failedAt: number | null = null;
 let bots = initialBots(location.search, readLocal(BOTS_KEY));
 /** The bots the chips show as chosen: `bots` minus names no item has. Empty means All. */
 let shownBots = bots;
-const expanded = new Set<string>(readExpanded());
 
 function readLocal(key: string): string | null {
   try {
@@ -43,67 +43,9 @@ function writeLocal(key: string, value: string) {
   }
 }
 
-function readExpanded(): string[] {
-  try {
-    const value = JSON.parse(sessionStorage.getItem(EXPANDED_KEY) ?? "[]");
-    return Array.isArray(value) ? value.filter((v) => typeof v === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveExpanded() {
-  sessionStorage.setItem(EXPANDED_KEY, JSON.stringify([...expanded]));
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  props: Partial<HTMLElementTagNameMap[K]> & { dataset?: Record<string, string> } = {},
-  children: (Node | string)[] = [],
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  const { dataset, ...rest } = props;
-  Object.assign(node, rest);
-  if (dataset) Object.assign(node.dataset, dataset);
-  node.append(...children);
-  return node;
-}
-
 /** Everything a card shows except its relative time, which the ticker updates in place. */
 const signature = (item: Item) =>
-  JSON.stringify([item.title, item.status, item.owner, item.assignee, item.doneMeans, item.pr]);
-
-function icon(markup: string, className: string): HTMLElement {
-  const span = el("span", { className });
-  span.innerHTML = markup;
-  return span;
-}
-
-function renderAvatar(name: string): HTMLElement {
-  const avatar = document.createElement("ui-avatar");
-  avatar.className = "avatar";
-  avatar.setAttribute("aria-hidden", "true");
-  avatar.style.setProperty("--bot-hue", String(botHue(name)));
-  const fallback = document.createElement("ui-avatar-fallback");
-  fallback.textContent = botInitials(name);
-  avatar.append(fallback);
-  return avatar;
-}
-
-/** Writes a card time, or a dash with no machine-readable date when the time is unusable. */
-function setTime(time: HTMLElement, changedAt: unknown) {
-  const ms = validTime(changedAt);
-  time.dataset.ts = ms === null ? "" : String(ms);
-  if (ms === null) {
-    time.removeAttribute("datetime");
-    time.title = "Time unknown";
-  } else {
-    const date = new Date(ms);
-    time.setAttribute("datetime", date.toISOString());
-    time.title = date.toLocaleString();
-  }
-  time.textContent = timeLabel(ms, Date.now());
-}
+  JSON.stringify([item.title, item.status, item.owner, item.assignee, item.pr]);
 
 function renderCard(item: Item): HTMLElement {
   const meta = el("div", { className: "card-meta" }, [
@@ -126,49 +68,34 @@ function renderCard(item: Item): HTMLElement {
   const card = el(
     "article",
     { className: "card", dataset: { id: item.id, sig: signature(item) } },
-    [el("h3", { className: "card-title" }, [item.title]), meta],
+    [
+      el("h3", { className: "card-title" }, [
+        el("button", { type: "button", className: "card-open", ariaHasPopup: "dialog" }, [
+          item.title,
+        ]),
+      ]),
+      meta,
+    ],
   );
-
-  if (!item.pr && !item.doneMeans) return card;
-
-  const foot = el("div", { className: "card-foot" });
   if (item.pr) {
-    foot.append(
-      el(
-        "a",
-        { className: "pr", href: item.pr.url, target: "_blank", rel: "noopener noreferrer" },
-        [
-          icon(PR_ICON, "pr-icon"),
-          item.pr.number ? `PR #${item.pr.number}` : "Pull request",
-          el("span", { className: "sr-only" }, [" (opens in a new tab)"]),
-        ],
-      ),
+    card.append(
+      el("div", { className: "card-foot" }, [
+        el(
+          "a",
+          { className: "pr", href: item.pr.url, target: "_blank", rel: "noopener noreferrer" },
+          [
+            icon(PR_ICON, "pr-icon"),
+            item.pr.number ? `PR #${item.pr.number}` : "Pull request",
+            el("span", { className: "sr-only" }, [" (opens in a new tab)"]),
+          ],
+        ),
+      ]),
     );
   }
-  if (!item.doneMeans) {
-    card.append(foot);
-    return card;
-  }
-
-  const collapsible = el("ui-collapsible" as "div", { className: "done-means" });
-  collapsible.dataset.id = item.id;
-  if (expanded.has(item.id)) collapsible.setAttribute("default-open", "");
-  foot.append(
-    el("ui-collapsible-trigger" as "div", {}, [
-      el("button", { type: "button", className: "done-toggle", title: item.doneMeans }, [
-        "Done means",
-      ]),
-    ]),
-  );
-  const panel = el("ui-collapsible-panel" as "div", {}, [
-    el("p", { className: "done-text" }, [item.doneMeans]),
-  ]);
-  collapsible.append(foot, panel);
-  card.append(collapsible);
   return card;
 }
 
-const CONTROLS: Record<Control, string> = { pr: "a.pr", "done-toggle": "button.done-toggle" };
+const CONTROLS: Record<Control, string> = { pr: "a.pr", open: "button.card-open" };
 
 /** Notes which card control has focus, so a re-render can put it back. */
 function focusSpot(): FocusSpot | null {
@@ -327,7 +254,7 @@ function pressChips(selected: string[]) {
 
 function tick() {
   const now = Date.now();
-  for (const time of boardEl.querySelectorAll<HTMLElement>("time[data-ts]")) {
+  for (const time of document.querySelectorAll<HTMLElement>("time[data-ts]")) {
     time.textContent = timeLabel(Number(time.dataset.ts), now);
   }
   if (loadedAt === null) {
@@ -401,18 +328,18 @@ function setBots(next: string[]) {
   tick();
 }
 
-boardEl.addEventListener(
-  "openchange",
-  (event) => {
-    const target = event.target as HTMLElement;
-    const id = target.dataset?.id;
-    if (!id || target.tagName !== "UI-COLLAPSIBLE") return;
-    if ((event as CustomEvent<{ value: boolean }>).detail.value) expanded.add(id);
-    else expanded.delete(id);
-    saveExpanded();
-  },
-  { capture: true },
-);
+// A click anywhere on a card opens its details, except on the PR link.
+boardEl.addEventListener("click", (event) => {
+  const target = event.target as HTMLElement;
+  if (target.closest("a")) return;
+  const card = target.closest<HTMLElement>(".card");
+  const id = card?.dataset.id;
+  if (!card || !id) return;
+  const button = card.querySelector<HTMLElement>("button.card-open");
+  button?.focus();
+  const item = items.find((i) => i.id === id);
+  if (item) openDetail(item, COLUMNS.find((c) => c.key === item.status)?.title ?? item.status);
+});
 
 filterEl.addEventListener("valuechange", (event) => {
   const pressed = (event as CustomEvent<{ value: string[] }>).detail.value ?? [];

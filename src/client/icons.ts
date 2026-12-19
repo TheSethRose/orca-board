@@ -19,3 +19,5 @@ export const PR_ICON = svg(
 );
 
 export const ARROW_ICON = svg('<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>');
+
+export const CLOSE_ICON = svg('<path d="M6 6l12 12"/><path d="M18 6 6 18"/>');

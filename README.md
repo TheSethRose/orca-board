@@ -1,13 +1,14 @@
-![orca-board showing fake items in five columns](docs/screenshot.png)
+![orca-board showing fake items with two bots selected and a card details modal open](docs/screenshot.png)
 
 # orca-board
 
 A read-only kanban board of Orca bot items for your own machine. It shows what every bot is working on, in five columns: Needs you, In progress, Waiting, Planned and Done. It refreshes every 12 seconds.
 
 - Done shows items changed in the last 24 hours. Canceled items are hidden. The button in the Done header collapses the column to its title and count, and the board remembers that choice in localStorage.
-- Each card shows the title, the owning bot's initials avatar and name, the assignee when it differs from the owner, and the last change time. The linked PR, when there is one, sits on the same row as the "Done means" toggle; its panel opens under that row.
+- Each card shows the title, the owning bot's initials avatar and name, the assignee when it differs from the owner, the last change time, and the linked PR when there is one.
+- Click a card, or focus its title and press Enter or Space, to open its details: status, owner, assignee, done means, description, linked PRs and other links, and the history and comments, newest first. Close it with Esc, the close button or a click outside. The PR link on a card opens the PR instead.
 - Filter by one or more bots, or pick All to see every bot. Column counts follow the filter. The choice is kept in the URL (`?bot=atlas,nova`) and in localStorage, so it stays after a reload. When both are set, the URL wins. Old `?bot=<name>` links still work, and names of bots that no longer have items are ignored.
-- The server runs the Orca CLI. The browser only calls `/api/items`. Nothing on the board can change an item.
+- The server runs the Orca CLI. The browser only calls `/api/items` and `/api/items/<id>`. Nothing on the board can change an item.
 
 The screenshot uses the fake data in `fixtures/items.json`.
 
@@ -42,13 +43,14 @@ ORCA_BOARD_FIXTURE=fixtures/items.json bun run dev
 
 ## Environment variables
 
-| Name                   | Default                          | What it does                                                                  |
-| ---------------------- | -------------------------------- | ----------------------------------------------------------------------------- |
-| `ORCA_CLI`             | `$ORCA_CLI_COMMAND`, then `orca` | Path or name of the Orca CLI.                                                 |
-| `ORCA_CLI_TIMEOUT_MS`  | `20000`                          | How long one CLI call may take before the board shows an error.               |
-| `ORCA_READ_TIMEOUT_MS` | `25000`                          | How long a full read (bot list and every page) may take before it is stopped. |
-| `ORCA_BOARD_FIXTURE`   | unset                            | Path to a JSON array of `orca bot item list --json` pages. Skips the CLI.     |
-| `PORT`                 | `4317`                           | Port to listen on.                                                            |
+| Name                        | Default                                         | What it does                                                                      |
+| --------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------- |
+| `ORCA_CLI`                  | `$ORCA_CLI_COMMAND`, then `orca`                | Path or name of the Orca CLI.                                                     |
+| `ORCA_CLI_TIMEOUT_MS`       | `20000`                                         | How long one CLI call may take before the board shows an error.                   |
+| `ORCA_READ_TIMEOUT_MS`      | `25000`                                         | How long a full read (bot list and every page) may take before it is stopped.     |
+| `ORCA_BOARD_FIXTURE`        | unset                                           | Path to a JSON array of `orca bot item list --json` pages. Skips the CLI.         |
+| `ORCA_BOARD_DETAIL_FIXTURE` | `item-detail.json` next to `ORCA_BOARD_FIXTURE` | Path to fake item details, keyed by item id. Used only with `ORCA_BOARD_FIXTURE`. |
+| `PORT`                      | `4317`                                          | Port to listen on.                                                                |
 
 ## How it reads items
 
@@ -59,6 +61,12 @@ orca bot item list --bot <name> --everyone --all --json --limit 100 [--cursor <c
 ```
 
 It follows `--cursor` until there are no more pages. Results are cached for 5 seconds so several open tabs share one read. If the CLI fails or times out, the board keeps the last good data and shows the error.
+
+Opening a card's details runs one read-only command for that item:
+
+```sh
+orca bot item show --id <id> --json
+```
 
 ## Tests
 
