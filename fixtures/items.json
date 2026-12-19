@@ -149,7 +149,7 @@
           "updatedAt": 1799964000000,
           "lastActivityAt": 1799964000000,
           "createdAt": 1799654400000,
-          "closedAt": null
+          "closedAt": 1799964000000
         },
         {
           "uid": "itm_105",
@@ -171,7 +171,7 @@
           "updatedAt": 1799913600000,
           "lastActivityAt": 1799913600000,
           "createdAt": 1799827200000,
-          "closedAt": null
+          "closedAt": 1799913600000
         },
         {
           "uid": "itm_106",
@@ -193,7 +193,7 @@
           "updatedAt": 1798963200000,
           "lastActivityAt": 1798963200000,
           "createdAt": 1798876800000,
-          "closedAt": null
+          "closedAt": 1798963200000
         }
       ]
     }
@@ -411,7 +411,7 @@
           "updatedAt": 1799928000000,
           "lastActivityAt": 1799928000000,
           "createdAt": 1799841600000,
-          "closedAt": null
+          "closedAt": 1799928000000
         }
       ]
     }
@@ -458,7 +458,7 @@
           "updatedAt": 1799992800000,
           "lastActivityAt": 1799992800000,
           "createdAt": 1799906400000,
-          "closedAt": null
+          "closedAt": 1799992800000
         },
         {
           "uid": "itm_402",

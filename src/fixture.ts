@@ -21,7 +21,11 @@ export function readFixture(text: string, now: number): ReadResult {
   const newest = Math.max(0, ...items.map((item) => item.changedAt));
   const shift = now - NEWEST_AGE_MS - newest;
   return {
-    items: items.map((item) => ({ ...item, changedAt: item.changedAt + shift })),
+    items: items.map((item) => ({
+      ...item,
+      changedAt: item.changedAt + shift,
+      closedAt: item.closedAt === null ? null : item.closedAt + shift,
+    })),
     warning: readWarning(countSkipped(parsed)),
   };
 }

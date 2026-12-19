@@ -9,6 +9,8 @@ export interface Item {
   assignee: string | null;
   doneMeans: string | null;
   changedAt: number;
+  /** When the item was closed (moved to Done or Canceled), or null when the CLI gives no time. */
+  closedAt: number | null;
   pr: { number: number; url: string } | null;
 }
 
@@ -86,6 +88,7 @@ export function normalizeItem(raw: unknown): Item | null {
     doneMeans: str(raw.doneMeans),
     changedAt:
       validTime(raw.lastActivityAt) ?? validTime(raw.updatedAt) ?? validTime(raw.createdAt) ?? 0,
+    closedAt: validTime(raw.closedAt),
     pr: toPr(raw.links),
   };
 }
@@ -197,7 +200,8 @@ export function buildBoard(
     const key = columnFor(item.status);
     if (!key) return false;
     if (key !== "done") return true;
-    const age = options.now - item.changedAt;
+    // A comment after an item is done changes its activity time, so the cutoff uses closedAt.
+    const age = options.now - (item.closedAt ?? item.changedAt);
     return age <= DONE_WINDOW_MS && age >= -CLOCK_SKEW_MS;
   });
   const bots = [...new Set(visible.map((item) => item.owner))].sort((a, b) => a.localeCompare(b));

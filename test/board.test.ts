@@ -43,6 +43,23 @@ describe("item dates", () => {
     expect(changedAt({ lastActivityAt: bad, updatedAt: 1_000 })).toBe(1_000);
   });
 
+  const closedAt = (dates: object) =>
+    parsePage(JSON.stringify({ ok: true, result: { items: [{ ...rawItem, ...dates }] } })).items[0]
+      ?.closedAt;
+
+  test("reads the finish time from closedAt", () => {
+    expect(closedAt({ closedAt: 1_500 })).toBe(1_500);
+  });
+
+  test.each([
+    ["missing", undefined],
+    ["null", null],
+    ["negative", -5],
+    ["not a number", "2026-01-01"],
+  ])("a %s closedAt reads as no finish time", (_, bad) => {
+    expect(closedAt({ closedAt: bad })).toBeNull();
+  });
+
   test("falls back to createdAt when the newer dates are bad", () => {
     expect(changedAt({ lastActivityAt: -1, updatedAt: 9e15, createdAt: 500 })).toBe(500);
   });
@@ -73,6 +90,7 @@ describe("parsePage", () => {
         assignee: null,
         doneMeans: "Login returns to the page you came from.",
         changedAt: 2_000,
+        closedAt: null,
         pr: { number: 12, url: "https://github.com/acme/web/pull/12" },
       },
     ]);
@@ -94,6 +112,7 @@ describe("parsePage edge cases", () => {
         assignee: null,
         doneMeans: null,
         changedAt: 0,
+        closedAt: null,
         pr: null,
       },
     ]);
@@ -192,6 +211,7 @@ const item = (over: Partial<Item>): Item => ({
   assignee: null,
   doneMeans: null,
   changedAt: 0,
+  closedAt: null,
   pr: null,
   ...over,
 });
@@ -246,6 +266,23 @@ describe("buildBoard", () => {
     const ids = (key: string) => board.columns.find((c) => c.key === key)?.items.map((i) => i.id);
     expect(ids("done")).toEqual(["fresh", "edge"]);
     expect(ids("planned")).toEqual(["old-open"]);
+  });
+
+  test("uses the finish time, not later activity, for the Done cutoff", () => {
+    const HOUR = 3_600_000;
+    const board = buildBoard(
+      [
+        item({ id: "old-finish", status: "done", closedAt: now - 3 * DAY, changedAt: now - HOUR }),
+        item({ id: "new-finish", status: "done", closedAt: now - 2 * HOUR, changedAt: now - HOUR }),
+        item({ id: "no-finish", status: "done", closedAt: null, changedAt: now - HOUR }),
+        item({ id: "no-finish-old", status: "done", closedAt: null, changedAt: now - 2 * DAY }),
+      ],
+      { now },
+    );
+    expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual([
+      "new-finish",
+      "no-finish",
+    ]);
   });
 
   test("drops Done items dated in the future beyond a minute of clock skew", () => {
