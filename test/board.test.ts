@@ -5,6 +5,7 @@ import {
   type Item,
   mergePages,
   ParseError,
+  parseBotList,
   parsePage,
   relativeTime,
 } from "../src/board";
@@ -109,6 +110,51 @@ describe("parsePage edge cases", () => {
   test("throws the CLI's own message when ok is false", () => {
     const stdout = JSON.stringify({ ok: false, error: { code: "x", message: "Bot not found." } });
     expect(() => parsePage(stdout)).toThrow("Bot not found.");
+  });
+
+  test.each([
+    ["ok missing", { result: { items: [] } }],
+    ["result missing", { ok: true }],
+    ["result not an object", { ok: true, result: [] }],
+    ["items missing", { ok: true, result: { nextCursor: null } }],
+    ["items not a list", { ok: true, result: { items: { uid: "itm_x" } } }],
+  ])("rejects a success envelope with %s", (_, body) => {
+    expect(() => parsePage(JSON.stringify(body))).toThrow(ParseError);
+  });
+
+  test.each([
+    ["a number", 7],
+    ["an empty string", ""],
+    ["an object", { next: "c2" }],
+  ])("rejects a next cursor that is %s", (_, nextCursor) => {
+    const stdout = JSON.stringify({ ok: true, result: { items: [], nextCursor } });
+    expect(() => parsePage(stdout)).toThrow(/cursor/);
+  });
+
+  test("treats a null or missing next cursor as the last page", () => {
+    const last = (result: object) => parsePage(JSON.stringify({ ok: true, result })).nextCursor;
+    expect(last({ items: [], nextCursor: null })).toBeNull();
+    expect(last({ items: [] })).toBeNull();
+  });
+});
+
+describe("parseBotList", () => {
+  test("reads bot names", () => {
+    const stdout = JSON.stringify({
+      ok: true,
+      result: { bots: [{ name: "atlas" }, { name: "nova" }] },
+    });
+    expect(parseBotList(stdout)).toEqual(["atlas", "nova"]);
+  });
+
+  test.each([
+    ["ok missing", { result: { bots: [] } }],
+    ["result missing", { ok: true }],
+    ["bots missing", { ok: true, result: {} }],
+    ["bots not a list", { ok: true, result: { bots: "atlas" } }],
+    ["a bot with no name", { ok: true, result: { bots: [{ name: "atlas" }, { id: "bot_2" }] } }],
+  ])("rejects a success envelope with %s", (_, body) => {
+    expect(() => parseBotList(JSON.stringify(body))).toThrow(ParseError);
   });
 });
 

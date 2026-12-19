@@ -7,15 +7,16 @@ export interface RunResult {
 }
 
 /** Runs the Orca CLI with an argument list. Swapped for a fake in tests. */
-export type Runner = (args: string[]) => Promise<RunResult>;
+export type Runner = (args: string[], signal?: AbortSignal) => Promise<RunResult>;
 
 export class CliError extends Error {}
 
 const MAX_PAGES = 50;
 
-/** Spawns the CLI directly (no shell) and kills it after `timeoutMs`. */
+/** Spawns the CLI directly (no shell) and kills it after `timeoutMs` or when `signal` aborts. */
 export function spawnRunner(cli: string, timeoutMs: number): Runner {
-  return async (args) => {
+  return async (args, signal) => {
+    if (signal?.aborted) throw new CliError("The Orca CLI read was canceled.");
     let proc: ReturnType<typeof Bun.spawn>;
     try {
       proc = Bun.spawn([cli, ...args], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
@@ -23,11 +24,17 @@ export function spawnRunner(cli: string, timeoutMs: number): Runner {
       throw new CliError(`Could not start the Orca CLI (\`${cli}\`). Set ORCA_CLI to its path.`);
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
+    let onAbort: (() => void) | undefined;
+    const stop = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         proc.kill("SIGKILL");
         reject(new CliError(`The Orca CLI did not answer within ${timeoutMs / 1000}s.`));
       }, timeoutMs);
+      onAbort = () => {
+        proc.kill("SIGKILL");
+        reject(new CliError("The Orca CLI read was canceled."));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
     });
     // Race instead of awaiting the pipes: a grandchild can keep them open after the kill.
     const work = Promise.all([
@@ -36,21 +43,29 @@ export function spawnRunner(cli: string, timeoutMs: number): Runner {
       proc.exited,
     ]).then(([stdout, stderr, code]) => ({ stdout, stderr, code }));
     try {
-      return await Promise.race([work, timeout]);
+      return await Promise.race([work, stop]);
     } finally {
       clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
     }
   };
 }
 
-async function call<T>(run: Runner, args: string[], parse: (stdout: string) => T): Promise<T> {
-  const { stdout, stderr, code } = await run(args);
+async function call<T>(
+  run: Runner,
+  args: string[],
+  parse: (stdout: string) => T,
+  signal?: AbortSignal,
+): Promise<T> {
+  const { stdout, stderr, code } = await run(args, signal);
   if (code !== 0) {
     // The CLI prints its JSON error on stdout even when it exits non-zero.
-    try {
-      parse(stdout);
-    } catch (error) {
-      throw new CliError(`\`orca ${args.join(" ")}\` failed: ${(error as Error).message}`);
+    if (stdout.trim()) {
+      try {
+        parse(stdout);
+      } catch (error) {
+        throw new CliError(`\`orca ${args.join(" ")}\` failed: ${(error as Error).message}`);
+      }
     }
     const detail = stderr.trim().split("\n")[0] || `exit code ${code}`;
     throw new CliError(`\`orca ${args.join(" ")}\` failed: ${detail}`);
@@ -58,11 +73,18 @@ async function call<T>(run: Runner, args: string[], parse: (stdout: string) => T
   return parse(stdout);
 }
 
-async function fetchBotItems(run: Runner, bot: string): Promise<Page[]> {
+interface BotRead {
+  pages: Page[];
+  /** Why the read stopped early, or null when every page was read. */
+  stopped: string | null;
+}
+
+async function fetchBotItems(run: Runner, bot: string, signal: AbortSignal): Promise<BotRead> {
   const pages: Page[] = [];
   const seen = new Set<string>();
   let cursor: string | null = null;
-  do {
+  for (;;) {
+    signal.throwIfAborted();
     const args = [
       "bot",
       "item",
@@ -76,20 +98,48 @@ async function fetchBotItems(run: Runner, bot: string): Promise<Page[]> {
       bot,
     ];
     if (cursor) args.push("--cursor", cursor);
-    const page = await call(run, args, parsePage);
+    const page = await call(run, args, parsePage, signal);
     pages.push(page);
     seen.add(cursor ?? "");
     cursor = page.nextCursor;
-  } while (cursor && !seen.has(cursor) && pages.length < MAX_PAGES);
-  return pages;
+    if (!cursor) return { pages, stopped: null };
+    if (seen.has(cursor)) return { pages, stopped: `${bot}: the CLI repeated a page cursor` };
+    if (pages.length >= MAX_PAGES)
+      return { pages, stopped: `${bot}: stopped after ${MAX_PAGES} pages` };
+  }
+}
+
+export interface ReadResult {
+  items: Item[];
+  /** Set when some bot could not be read to the end, so `items` is partial. */
+  warning: string | null;
 }
 
 /**
  * Reads every item from every bot. `--everyone` still needs `--bot`, so this lists the bots
  * first and pages through each one. Only read commands are ever run.
  */
-export async function fetchAllItems(run: Runner): Promise<Item[]> {
+export async function fetchAllItems(run: Runner): Promise<ReadResult> {
   const bots = await call(run, ["bot", "list", "--json"], parseBotList);
-  const perBot = await Promise.all(bots.map((bot) => fetchBotItems(run, bot)));
-  return mergePages(perBot.flat());
+  // When one bot fails, cancel the others and wait for them, so no CLI process outlives the read.
+  const controller = new AbortController();
+  let failure: unknown;
+  const settled = await Promise.allSettled(
+    bots.map((bot) =>
+      fetchBotItems(run, bot, controller.signal).catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          failure = error;
+          controller.abort();
+        }
+        throw error;
+      }),
+    ),
+  );
+  if (controller.signal.aborted) throw failure;
+  const perBot = settled.flatMap((s) => (s.status === "fulfilled" ? [s.value] : []));
+  const stopped = perBot.flatMap((read) => (read.stopped ? [read.stopped] : []));
+  return {
+    items: mergePages(perBot.flatMap((read) => read.pages)),
+    warning: stopped.length ? `Some items may be missing (${stopped.join("; ")}).` : null,
+  };
 }

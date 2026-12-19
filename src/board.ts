@@ -80,8 +80,8 @@ export function normalizeItem(raw: unknown): Item | null {
 
 export class ParseError extends Error {}
 
-/** Parses the stdout of `orca bot item list --json`. Throws ParseError on bad JSON or a CLI error. */
-export function parsePage(stdout: string): Page {
+/** Parses CLI JSON and returns `result` from a well-formed success envelope. */
+function successResult(stdout: string, fallback: string): Raw {
   let data: unknown;
   try {
     data = JSON.parse(stdout);
@@ -91,16 +91,30 @@ export function parsePage(stdout: string): Page {
   if (!isObject(data)) throw new ParseError("The Orca CLI returned an unexpected shape.");
   if (data.ok === false) {
     const message = isObject(data.error) ? str(data.error.message) : null;
-    throw new ParseError(message ?? "The Orca CLI reported an error.");
+    throw new ParseError(message ?? fallback);
   }
-  const result = isObject(data.result) ? data.result : {};
-  const rawItems = Array.isArray(result.items) ? result.items : [];
+  if (data.ok !== true || !isObject(data.result)) {
+    throw new ParseError("The Orca CLI returned a reply without a result.");
+  }
+  return data.result;
+}
+
+/** Parses the stdout of `orca bot item list --json`. Throws ParseError on bad JSON or a CLI error. */
+export function parsePage(stdout: string): Page {
+  const result = successResult(stdout, "The Orca CLI reported an error.");
+  if (!Array.isArray(result.items)) {
+    throw new ParseError("The Orca CLI returned a page without an item list.");
+  }
+  const cursor = result.nextCursor;
+  if (cursor !== undefined && cursor !== null && str(cursor) === null) {
+    throw new ParseError("The Orca CLI returned an invalid page cursor.");
+  }
   const items: Item[] = [];
-  for (const raw of rawItems) {
+  for (const raw of result.items) {
     const item = normalizeItem(raw);
     if (item) items.push(item);
   }
-  return { items, nextCursor: str(result.nextCursor) };
+  return { items, nextCursor: str(cursor) };
 }
 
 /** Joins pages in order; the first copy of an id wins. */
@@ -165,20 +179,14 @@ export function buildBoard(items: Item[], options: { now: number; bot?: string |
 
 /** Parses the stdout of `orca bot list --json` into bot names. Throws ParseError like parsePage. */
 export function parseBotList(stdout: string): string[] {
-  let data: unknown;
-  try {
-    data = JSON.parse(stdout);
-  } catch {
-    throw new ParseError("The Orca CLI returned output that is not JSON.");
+  const result = successResult(stdout, "The Orca CLI could not list bots.");
+  if (!Array.isArray(result.bots)) {
+    throw new ParseError("The Orca CLI returned a bot list without bots.");
   }
-  if (!isObject(data) || data.ok === false) {
-    const message = isObject(data) && isObject(data.error) ? str(data.error.message) : null;
-    throw new ParseError(message ?? "The Orca CLI could not list bots.");
-  }
-  const bots = isObject(data.result) && Array.isArray(data.result.bots) ? data.result.bots : [];
-  return bots.flatMap((bot) => {
+  return result.bots.map((bot) => {
     const name = isObject(bot) ? str(bot.name) : null;
-    return name ? [name] : [];
+    if (!name) throw new ParseError("The Orca CLI listed a bot without a name.");
+    return name;
   });
 }
 
@@ -196,4 +204,11 @@ export function relativeTime(then: number, now: number): string {
 
 /** Body of GET /api/items. */
 export type ItemsResponse =
-  { ok: true; items: Item[]; fetchedAt: number } | { ok: false; error: string; fetchedAt: number };
+  | {
+      ok: true;
+      items: Item[];
+      fetchedAt: number;
+      /** Set when the read stopped early, so `items` may be missing some cards. */
+      warning?: string;
+    }
+  | { ok: false; error: string; fetchedAt: number };
