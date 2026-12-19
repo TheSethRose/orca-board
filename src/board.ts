@@ -28,6 +28,15 @@ const str = (value: unknown): string | null =>
 const num = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 
+/** Largest time a JS Date can hold, in ms. */
+const MAX_DATE_MS = 8.64e15;
+
+/** Returns the time as ms when it is a real, positive date; otherwise null. */
+export function validTime(value: unknown): number | null {
+  const ms = num(value);
+  return ms === null || ms <= 0 || ms > MAX_DATE_MS ? null : ms;
+}
+
 function toStatus(value: unknown): Status | null {
   const s = str(value)?.toLowerCase().replaceAll("-", "_");
   if (s === "cancelled") return "canceled";
@@ -73,7 +82,8 @@ export function normalizeItem(raw: unknown): Item | null {
     owner,
     assignee,
     doneMeans: str(raw.doneMeans),
-    changedAt: num(raw.lastActivityAt) ?? num(raw.updatedAt) ?? num(raw.createdAt) ?? 0,
+    changedAt:
+      validTime(raw.lastActivityAt) ?? validTime(raw.updatedAt) ?? validTime(raw.createdAt) ?? 0,
     pr: toPr(raw.links),
   };
 }
@@ -142,6 +152,8 @@ export const COLUMNS: { key: ColumnKey; title: string }[] = [
 ];
 
 export const DONE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+/** How far in the future a Done date may be before it counts as wrong. */
+export const CLOCK_SKEW_MS = 60_000;
 
 export function columnFor(status: Status): ColumnKey | null {
   return status === "canceled" ? null : status;
@@ -163,7 +175,9 @@ export function buildBoard(items: Item[], options: { now: number; bot?: string |
   const visible = items.filter((item) => {
     const key = columnFor(item.status);
     if (!key) return false;
-    return key !== "done" || options.now - item.changedAt <= DONE_WINDOW_MS;
+    if (key !== "done") return true;
+    const age = options.now - item.changedAt;
+    return age <= DONE_WINDOW_MS && age >= -CLOCK_SKEW_MS;
   });
   const bots = [...new Set(visible.map((item) => item.owner))].sort((a, b) => a.localeCompare(b));
   const shown = options.bot ? visible.filter((item) => item.owner === options.bot) : visible;

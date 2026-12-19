@@ -29,6 +29,25 @@ const rawItem = {
   lastActivityAt: 2_000,
 };
 
+describe("item dates", () => {
+  const changedAt = (dates: object) =>
+    parsePage(JSON.stringify({ ok: true, result: { items: [{ ...rawItem, ...dates }] } })).items[0]
+      ?.changedAt;
+
+  test.each([
+    ["negative", -5],
+    ["zero", 0],
+    ["past the max date", 9e15],
+    ["not a number", "2026-01-01"],
+  ])("skips a %s lastActivityAt and uses updatedAt", (_, bad) => {
+    expect(changedAt({ lastActivityAt: bad, updatedAt: 1_000 })).toBe(1_000);
+  });
+
+  test("falls back to createdAt when the newer dates are bad", () => {
+    expect(changedAt({ lastActivityAt: -1, updatedAt: 9e15, createdAt: 500 })).toBe(500);
+  });
+});
+
 describe("parsePage", () => {
   test("reads items and the next cursor from a CLI page", () => {
     const page = parsePage(
@@ -218,6 +237,17 @@ describe("buildBoard", () => {
     const ids = (key: string) => board.columns.find((c) => c.key === key)?.items.map((i) => i.id);
     expect(ids("done")).toEqual(["fresh", "edge"]);
     expect(ids("planned")).toEqual(["old-open"]);
+  });
+
+  test("drops Done items dated in the future beyond a minute of clock skew", () => {
+    const board = buildBoard(
+      [
+        item({ id: "skew", status: "done", changedAt: now + 30_000 }),
+        item({ id: "future", status: "done", changedAt: now + 2 * 60_000 }),
+      ],
+      { now },
+    );
+    expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual(["skew"]);
   });
 
   test("hides canceled items", () => {
