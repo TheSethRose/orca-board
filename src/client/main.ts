@@ -1,6 +1,9 @@
+import "@ui-sdk/web/avatar";
 import "@ui-sdk/web/collapsible";
 import "@ui-sdk/web/select";
 import { buildBoard, type Item, type ItemsResponse, relativeTime } from "../board";
+import { botHue, botInitials } from "../bots";
+import { ARROW_ICON, PR_ICON, STATUS_ICONS } from "./icons";
 
 const POLL_MS = 12_000;
 const ALL = "*";
@@ -48,12 +51,31 @@ function el<K extends keyof HTMLElementTagNameMap>(
 const signature = (item: Item) =>
   JSON.stringify([item.title, item.status, item.owner, item.assignee, item.doneMeans, item.pr]);
 
+function icon(markup: string, className: string): HTMLElement {
+  const span = el("span", { className });
+  span.innerHTML = markup;
+  return span;
+}
+
+function renderAvatar(name: string): HTMLElement {
+  const avatar = document.createElement("ui-avatar");
+  avatar.className = "avatar";
+  avatar.setAttribute("aria-hidden", "true");
+  avatar.style.setProperty("--bot-hue", String(botHue(name)));
+  const fallback = document.createElement("ui-avatar-fallback");
+  fallback.textContent = botInitials(name);
+  avatar.append(fallback);
+  return avatar;
+}
+
 function renderCard(item: Item): HTMLElement {
-  const meta = el("p", { className: "card-meta" }, [
+  const meta = el("div", { className: "card-meta" }, [
+    renderAvatar(item.owner),
     el("span", { className: "owner" }, [item.owner]),
   ]);
   if (item.assignee) {
     meta.append(
+      icon(ARROW_ICON, "assign-arrow"),
       el("span", { className: "assignee" }, [
         el("span", { className: "sr-only" }, ["assigned to "]),
         item.assignee,
@@ -78,34 +100,42 @@ function renderCard(item: Item): HTMLElement {
     [el("h3", { className: "card-title" }, [item.title]), meta],
   );
 
+  if (!item.pr && !item.doneMeans) return card;
+
+  const foot = el("div", { className: "card-foot" });
   if (item.pr) {
-    card.append(
+    foot.append(
       el(
         "a",
-        {
-          className: "pr",
-          href: item.pr.url,
-          target: "_blank",
-          rel: "noopener noreferrer",
-        },
-        [item.pr.number ? `PR #${item.pr.number}` : "Pull request"],
+        { className: "pr", href: item.pr.url, target: "_blank", rel: "noopener noreferrer" },
+        [
+          icon(PR_ICON, "pr-icon"),
+          item.pr.number ? `PR #${item.pr.number}` : "Pull request",
+          el("span", { className: "sr-only" }, [" (opens in a new tab)"]),
+        ],
       ),
     );
   }
+  if (!item.doneMeans) {
+    card.append(foot);
+    return card;
+  }
 
-  if (item.doneMeans) {
-    const collapsible = el("ui-collapsible" as "div", { className: "done-means" });
-    collapsible.dataset.id = item.id;
-    if (expanded.has(item.id)) collapsible.setAttribute("default-open", "");
-    const trigger = el("ui-collapsible-trigger" as "div", {}, [
+  const collapsible = el("ui-collapsible" as "div", { className: "done-means" });
+  collapsible.dataset.id = item.id;
+  if (expanded.has(item.id)) collapsible.setAttribute("default-open", "");
+  foot.append(
+    el("ui-collapsible-trigger" as "div", {}, [
       el("button", { type: "button", className: "done-toggle", title: item.doneMeans }, [
         "Done means",
       ]),
-    ]);
-    const panel = el("ui-collapsible-panel" as "div", {}, [el("p", {}, [item.doneMeans])]);
-    collapsible.append(trigger, panel);
-    card.append(collapsible);
-  }
+    ]),
+  );
+  const panel = el("ui-collapsible-panel" as "div", {}, [
+    el("p", { className: "done-text" }, [item.doneMeans]),
+  ]);
+  collapsible.append(foot, panel);
+  card.append(collapsible);
   return card;
 }
 
@@ -115,17 +145,28 @@ function renderColumns() {
   for (const column of board.columns) {
     let section = boardEl.querySelector<HTMLElement>(`section[data-key="${column.key}"]`);
     if (!section) {
+      const empty = el("div", { className: "empty" }, [
+        icon(STATUS_ICONS[column.key], "empty-icon"),
+        column.key === "needs_you" ? "All clear" : "None",
+      ]);
       section = el("section", { className: "column", dataset: { key: column.key } }, [
-        el("h2", { className: "column-title" }, [
-          el("span", {}, [column.title]),
-          el("span", { className: "count" }),
+        el("h2", { className: "column-head" }, [
+          icon(STATUS_ICONS[column.key], "status-icon"),
+          el("span", { className: "column-title" }, [column.title]),
+          el("span", { className: "count" }, [
+            el("span", { className: "count-value" }),
+            el("span", { className: "sr-only" }, [" items"]),
+          ]),
         ]),
         el("div", { className: "cards" }),
+        empty,
       ]);
-      section.setAttribute("aria-label", column.title);
       boardEl.append(section);
     }
-    (section.querySelector(".count") as HTMLElement).textContent = String(column.items.length);
+    section.dataset.count = String(column.items.length);
+    (section.querySelector(".count-value") as HTMLElement).textContent = String(
+      column.items.length,
+    );
     const list = section.querySelector(".cards") as HTMLElement;
     const existing = new Map<string, HTMLElement>();
     for (const card of list.querySelectorAll<HTMLElement>(":scope > .card")) {
@@ -141,7 +182,7 @@ function renderColumns() {
       if (list.children[i] !== node) list.insertBefore(node, list.children[i] ?? null);
     });
     while (list.children.length > next.length) list.lastElementChild?.remove();
-    list.classList.toggle("is-empty", next.length === 0);
+    (section.querySelector(".empty") as HTMLElement).hidden = next.length > 0;
   }
   boardEl.setAttribute("aria-busy", "false");
 }
