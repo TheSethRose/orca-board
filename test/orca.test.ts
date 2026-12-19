@@ -139,6 +139,54 @@ describe("when one bot's read fails", () => {
   });
 });
 
+describe("the whole-read deadline", () => {
+  /** A read that only ends when it is aborted, and records that it settled. */
+  const hang = (settled: string[], name: string, signal?: AbortSignal) =>
+    new Promise<never>((_, reject) =>
+      signal?.addEventListener("abort", () => {
+        settled.push(name);
+        reject(new Error("The Orca CLI read was canceled."));
+      }),
+    );
+
+  test("aborts every pending page read and fails with a clear error", async () => {
+    const settled: string[] = [];
+    const run: Runner = async (args, signal) => {
+      if (args[1] === "list") return { stdout: botList, stderr: "", code: 0 };
+      return hang(settled, String(args.at(-1)), signal);
+    };
+    const started = Date.now();
+    await expect(fetchAllItems(run, { deadlineMs: 50 })).rejects.toThrow(
+      "The Orca CLI read did not finish within 0.05s.",
+    );
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(settled.sort()).toEqual(["atlas", "nova"]);
+  });
+
+  test("covers the bot list too", async () => {
+    const settled: string[] = [];
+    const run: Runner = async (_args, signal) => hang(settled, "bot list", signal);
+    await expect(fetchAllItems(run, { deadlineMs: 50 })).rejects.toThrow(/did not finish/);
+    expect(settled).toEqual(["bot list"]);
+  });
+
+  test("counts slow pages against one budget for the whole read", async () => {
+    const { run: fast } = fakeRunner({
+      "bot list --json": JSON.stringify({ ok: true, result: { bots: [{ name: "atlas" }] } }),
+      [`${list} atlas`]: page("atlas", ["a1"], "c2"),
+      [`${list} atlas --cursor c2`]: page("atlas", ["a2"], "c3"),
+      [`${list} atlas --cursor c3`]: page("atlas", ["a3"]),
+    });
+    // Each call is under the deadline on its own; together they are not.
+    const slow: Runner = async (args, signal) => {
+      await Bun.sleep(40);
+      signal?.throwIfAborted();
+      return fast(args, signal);
+    };
+    await expect(fetchAllItems(slow, { deadlineMs: 100 })).rejects.toThrow(/did not finish/);
+  });
+});
+
 describe("spawnRunner", () => {
   test("kills the CLI process when the read is aborted", async () => {
     const run = spawnRunner("sleep", 10_000);

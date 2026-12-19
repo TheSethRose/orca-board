@@ -2,13 +2,14 @@ import { resolve } from "node:path";
 import type { ItemsResponse } from "./board";
 import index from "./client/index.html";
 import { readFixture } from "./fixture";
-import { fetchAllItems, type ReadResult, spawnRunner } from "./orca";
+import { fetchAllItems, READ_DEADLINE_MS, type ReadResult, spawnRunner } from "./orca";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.PORT ?? 4317);
 const CLI = process.env.ORCA_CLI || process.env.ORCA_CLI_COMMAND || "orca";
 const FIXTURE = process.env.ORCA_BOARD_FIXTURE && resolve(process.env.ORCA_BOARD_FIXTURE);
 const TIMEOUT_MS = Number(process.env.ORCA_CLI_TIMEOUT_MS ?? 20_000);
+const READ_TIMEOUT_MS = Number(process.env.ORCA_READ_TIMEOUT_MS ?? READ_DEADLINE_MS);
 /** Several open tabs share one CLI read inside this window. */
 const CACHE_MS = 5_000;
 
@@ -19,7 +20,7 @@ async function load(): Promise<ReadResult> {
   if (FIXTURE) {
     return readFixture(await Bun.file(FIXTURE).text(), Date.now());
   }
-  return fetchAllItems(run);
+  return fetchAllItems(run, { deadlineMs: READ_TIMEOUT_MS });
 }
 
 let cached: { at: number; body: ItemsResponse } | null = null;

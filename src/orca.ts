@@ -123,29 +123,51 @@ export interface ReadResult {
   warning: string | null;
 }
 
+/** Default budget for one whole read: the bot list plus every page of every bot. */
+export const READ_DEADLINE_MS = 25_000;
+
 /**
  * Reads every item from every bot. `--everyone` still needs `--bot`, so this lists the bots
- * first and pages through each one. Only read commands are ever run.
+ * first and pages through each one. Only read commands are ever run. When one call fails or the
+ * whole read passes `deadlineMs`, every pending call is canceled and awaited, so no CLI process
+ * outlives the read.
  */
-export async function fetchAllItems(run: Runner): Promise<ReadResult> {
-  const bots = await call(run, ["bot", "list", "--json"], parseBotList);
-  // When one bot fails, cancel the others and wait for them, so no CLI process outlives the read.
+export async function fetchAllItems(
+  run: Runner,
+  { deadlineMs = READ_DEADLINE_MS }: { deadlineMs?: number } = {},
+): Promise<ReadResult> {
   const controller = new AbortController();
   let failure: unknown;
-  const settled = await Promise.allSettled(
-    bots.map((bot) =>
-      fetchBotItems(run, bot, controller.signal).catch((error: unknown) => {
-        if (!controller.signal.aborted) {
-          failure = error;
-          controller.abort();
-        }
-        throw error;
-      }),
-    ),
+  const fail = (error: unknown) => {
+    if (controller.signal.aborted) return;
+    failure = error;
+    controller.abort();
+  };
+  const timer = setTimeout(
+    () => fail(new CliError(`The Orca CLI read did not finish within ${deadlineMs / 1000}s.`)),
+    deadlineMs,
   );
-  if (controller.signal.aborted) throw failure;
-  const perBot = settled.flatMap((s) => (s.status === "fulfilled" ? [s.value] : []));
-  const stopped = perBot.flatMap((read) => (read.stopped ? [read.stopped] : []));
-  const pages = perBot.flatMap((read) => read.pages);
-  return { items: mergePages(pages), warning: readWarning(countSkipped(pages), stopped) };
+  try {
+    const bots = await call(run, ["bot", "list", "--json"], parseBotList, controller.signal).catch(
+      (error: unknown) => {
+        fail(error);
+        throw failure;
+      },
+    );
+    const settled = await Promise.allSettled(
+      bots.map((bot) =>
+        fetchBotItems(run, bot, controller.signal).catch((error: unknown) => {
+          fail(error);
+          throw error;
+        }),
+      ),
+    );
+    if (controller.signal.aborted) throw failure;
+    const perBot = settled.flatMap((s) => (s.status === "fulfilled" ? [s.value] : []));
+    const stopped = perBot.flatMap((read) => (read.stopped ? [read.stopped] : []));
+    const pages = perBot.flatMap((read) => read.pages);
+    return { items: mergePages(pages), warning: readWarning(countSkipped(pages), stopped) };
+  } finally {
+    clearTimeout(timer);
+  }
 }

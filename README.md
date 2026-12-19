@@ -42,12 +42,13 @@ ORCA_BOARD_FIXTURE=fixtures/items.json bun run dev
 
 ## Environment variables
 
-| Name                  | Default                          | What it does                                                              |
-| --------------------- | -------------------------------- | ------------------------------------------------------------------------- |
-| `ORCA_CLI`            | `$ORCA_CLI_COMMAND`, then `orca` | Path or name of the Orca CLI.                                             |
-| `ORCA_CLI_TIMEOUT_MS` | `20000`                          | How long one CLI call may take before the board shows an error.           |
-| `ORCA_BOARD_FIXTURE`  | unset                            | Path to a JSON array of `orca bot item list --json` pages. Skips the CLI. |
-| `PORT`                | `4317`                           | Port to listen on.                                                        |
+| Name                   | Default                          | What it does                                                                  |
+| ---------------------- | -------------------------------- | ----------------------------------------------------------------------------- |
+| `ORCA_CLI`             | `$ORCA_CLI_COMMAND`, then `orca` | Path or name of the Orca CLI.                                                 |
+| `ORCA_CLI_TIMEOUT_MS`  | `20000`                          | How long one CLI call may take before the board shows an error.               |
+| `ORCA_READ_TIMEOUT_MS` | `25000`                          | How long a full read (bot list and every page) may take before it is stopped. |
+| `ORCA_BOARD_FIXTURE`   | unset                            | Path to a JSON array of `orca bot item list --json` pages. Skips the CLI.     |
+| `PORT`                 | `4317`                           | Port to listen on.                                                            |
 
 ## How it reads items
 
