@@ -3,6 +3,7 @@ import "@ui-sdk/web/collapsible";
 import "@ui-sdk/web/select";
 import { buildBoard, type Item, type ItemsResponse } from "../board";
 import { botHue, botInitials } from "../bots";
+import { type Control, type FocusSpot, focusTarget } from "../focus";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { ARROW_ICON, PR_ICON, STATUS_ICONS } from "./icons";
 
@@ -148,7 +149,38 @@ function renderCard(item: Item): HTMLElement {
   return card;
 }
 
+const CONTROLS: Record<Control, string> = { pr: "a.pr", "done-toggle": "button.done-toggle" };
+
+/** Notes which card control has focus, so a re-render can put it back. */
+function focusSpot(): FocusSpot | null {
+  const active = document.activeElement as HTMLElement | null;
+  const id = active?.closest<HTMLElement>(".card")?.dataset.id;
+  const column = active?.closest<HTMLElement>("section.column")?.dataset.key;
+  const control = (Object.keys(CONTROLS) as Control[]).find((c) => active?.matches(CONTROLS[c]));
+  return id && column && control && boardEl.contains(active) ? { id, control, column } : null;
+}
+
+/** Puts focus back after cards were moved, replaced, or removed. */
+function restoreFocus(spot: FocusSpot | null, before: Element | null) {
+  if (!spot || (before?.isConnected && document.activeElement === before)) return;
+  const card = boardEl.querySelector<HTMLElement>(`.card[data-id="${CSS.escape(spot.id)}"]`);
+  const target = focusTarget(
+    spot,
+    card && {
+      column: card.closest<HTMLElement>("section.column")?.dataset.key ?? spot.column,
+      controls: (Object.keys(CONTROLS) as Control[]).filter((c) => card.querySelector(CONTROLS[c])),
+    },
+  );
+  const node =
+    "card" in target
+      ? card?.querySelector<HTMLElement>(CONTROLS[target.control])
+      : boardEl.querySelector<HTMLElement>(`section[data-key="${target.column}"] .column-head`);
+  node?.focus();
+}
+
 function renderColumns() {
+  const spot = focusSpot();
+  const before = document.activeElement;
   const board = buildBoard(items, { now: Date.now(), bot });
   renderOptions(board.bots);
   for (const column of board.columns) {
@@ -159,7 +191,7 @@ function renderColumns() {
         column.key === "needs_you" ? "All clear" : "None",
       ]);
       section = el("section", { className: "column", dataset: { key: column.key } }, [
-        el("h2", { className: "column-head" }, [
+        el("h2", { className: "column-head", tabIndex: -1 }, [
           icon(STATUS_ICONS[column.key], "status-icon"),
           el("span", { className: "column-title" }, [column.title]),
           el("span", { className: "count" }, [
@@ -200,6 +232,7 @@ function renderColumns() {
     (section.querySelector(".empty") as HTMLElement).hidden = next.length > 0;
   }
   boardEl.setAttribute("aria-busy", "false");
+  restoreFocus(spot, before);
 }
 
 function renderOptions(bots: string[]) {
