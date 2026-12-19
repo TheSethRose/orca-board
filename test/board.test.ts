@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildBoard,
+  cardNumberLabel,
   columnFor,
   type Item,
   itemLabel,
@@ -94,6 +95,16 @@ describe("itemLabel", () => {
 
   test("is null when the item has no number", () => {
     expect(itemLabel({ owner: "atlas", number: null })).toBeNull();
+  });
+});
+
+describe("cardNumberLabel", () => {
+  test("shows just the number, like #101", () => {
+    expect(cardNumberLabel({ number: 101 })).toBe("#101");
+  });
+
+  test("is null when the item has no number", () => {
+    expect(cardNumberLabel({ number: null })).toBeNull();
   });
 });
 

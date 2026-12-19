@@ -6,9 +6,9 @@ import {
   buildBoard,
   COLUMNS,
   type ColumnKey,
+  cardNumberLabel,
   type Item,
   type ItemsResponse,
-  itemLabel,
 } from "../board";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
@@ -59,7 +59,7 @@ function renderCard(item: Item): HTMLElement {
     renderAvatar(item.owner),
     el("span", { className: "owner" }, [item.owner]),
   ]);
-  const label = itemLabel(item);
+  const label = cardNumberLabel(item);
   if (label) meta.append(el("span", { className: "item-id" }, [label]));
   if (item.assignee) {
     meta.append(
