@@ -22,6 +22,13 @@ export const ARROW_ICON = svg('<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>');
 
 export const CLOSE_ICON = svg('<path d="M6 6l12 12"/><path d="M18 6 6 18"/>');
 
+/** Disclosure chevron for existing collapsible controls (Done toggle, automation runs). */
+export const CHEVRON_DOWN_ICON = svg('<path d="m6 9 6 6 6-6"/>');
+
+export const LOCK_ICON = svg(
+  '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+);
+
 export const COPY_ICON = svg(
   '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
 );

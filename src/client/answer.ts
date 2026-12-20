@@ -210,7 +210,7 @@ export function renderAnswerControls(options: {
   function renderSent() {
     root.replaceChildren(
       el("p", { className: "answer-sent", role: "status" }, [
-        icon(CHECK_ICON, "answer-sent-icon"),
+        icon(CHECK_ICON, "answer-sent-icon", "sm"),
         "Answer sent",
       ]),
     );
@@ -309,7 +309,7 @@ export function renderAnswerControls(options: {
     }
     const submitLabel = el("span", { className: "answer-submit-label" }, ["Submit"]);
     const submit = el("button", { type: "submit", className: "button-primary answer-submit" }, [
-      icon(SEND_ICON, "answer-send-icon"),
+      icon(SEND_ICON, "answer-send-icon", "sm"),
       submitLabel,
     ]);
     const form = el("form", { className: "answer-form" }, [input, submit]);

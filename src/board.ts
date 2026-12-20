@@ -416,6 +416,47 @@ function dependencyIndex(nodes: readonly DependencySubject[]): Map<string, Depen
  * Resolves every item's Depends on line against the full list given, before any board filtering.
  * A prerequisite is satisfied only when its status is Done; missing and Canceled never satisfy.
  */
+/**
+ * Whether a Planned card belongs in the Blocked group: any unfinished prerequisite
+ * (missing and Canceled never satisfy), a dependency loop, or a malformed Depends on
+ * line. Snooze never blocks on its own: a snoozed card with nothing unfinished is Ready.
+ */
+export function plannedBlocked(state: DependencyState | undefined): boolean {
+  return !!state && (state.invalid || state.loop || state.unsatisfied.length > 0);
+}
+
+/**
+ * Every card a blocked Planned card waits on, in recommended order, as plain labels.
+ * A malformed line names itself, and a loop with nothing unfinished is named as a loop;
+ * a card with no unfinished prerequisite waits on nothing.
+ */
+export function waitingOnLabels(state: DependencyState | undefined): string[] {
+  if (!state) return [];
+  if (state.invalid) return ["Malformed Depends on line"];
+  const labels = [...state.unsatisfied]
+    .sort(compareResolved)
+    .map((prerequisite) => prerequisite.label);
+  if (labels.length) return labels;
+  return state.loop ? ["Dependency loop"] : [];
+}
+
+/**
+ * Splits Planned cards into Ready and Blocked groups on dependency state alone, keeping
+ * the order the cards arrive in inside each group. Every card lands in exactly one group.
+ */
+export function partitionPlanned<T extends { id: string }>(
+  items: readonly T[],
+  dependencies: ReadonlyMap<string, DependencyState>,
+): { ready: T[]; blocked: T[] } {
+  const ready: T[] = [];
+  const blocked: T[] = [];
+  for (const item of items) {
+    if (plannedBlocked(dependencies.get(item.id))) blocked.push(item);
+    else ready.push(item);
+  }
+  return { ready, blocked };
+}
+
 export function resolveDependencies(
   items: readonly Item[],
   now: number = Date.now(),
@@ -615,11 +656,21 @@ export function moveColumnKey(keys: readonly string[], key: string, insertIndex:
   return without;
 }
 
-/** The one saved settings value: the arranged column order (hidden columns included), the hidden columns, and the hidden bots. */
+/**
+ * The one saved settings value: the arranged column order (hidden columns included), the
+ * hidden columns, the hidden bots, and whether the Planned Blocked group is open.
+ * plannedBlockedOpen is absent when closed, so older saved values keep reading as closed.
+ */
 export interface ColumnSettings {
   order: string[];
   hidden: string[];
   hiddenBots: string[];
+  plannedBlockedOpen?: boolean;
+}
+
+/** The settings fragment carrying the Blocked-open choice, present only when it is open. */
+function blockedOpenPart(settings: ColumnSettings | null): { plannedBlockedOpen?: boolean } {
+  return settings?.plannedBlockedOpen === true ? { plannedBlockedOpen: true } : {};
 }
 
 /** The usable ids in a stored list field: non-empty strings only, first place kept for repeats. */
@@ -653,6 +704,8 @@ export function parseColumnSettings(value: string | null): ColumnSettings | null
     order: cleanIdList(data.order),
     hidden: cleanIdList(data.hidden),
     hiddenBots: cleanIdList(data.hiddenBots),
+    // Anything but an exact true reads as closed: absent, or a malformed value, falls back.
+    ...(data.plannedBlockedOpen === true ? { plannedBlockedOpen: true } : {}),
   };
 }
 
@@ -695,7 +748,12 @@ export function setColumnHidden(
   const ids = new Set(base.hidden);
   if (hidden) ids.add(key);
   else ids.delete(key);
-  return { order: [...base.order], hidden: [...ids], hiddenBots: [...base.hiddenBots] };
+  return {
+    order: [...base.order],
+    hidden: [...ids],
+    hiddenBots: [...base.hiddenBots],
+    ...blockedOpenPart(base),
+  };
 }
 
 /**
@@ -711,7 +769,26 @@ export function setBotHidden(
   const names = new Set(base.hiddenBots);
   if (hidden) names.add(name);
   else names.delete(name);
-  return { order: [...base.order], hidden: [...base.hidden], hiddenBots: [...names] };
+  return {
+    order: [...base.order],
+    hidden: [...base.hidden],
+    hiddenBots: [...names],
+    ...blockedOpenPart(base),
+  };
+}
+
+/** The settings with the Planned Blocked group open or folded. Closed drops the field. */
+export function setPlannedBlockedOpen(
+  settings: ColumnSettings | null,
+  open: boolean,
+): ColumnSettings {
+  const base = settings ?? { order: [], hidden: [], hiddenBots: [] };
+  return {
+    order: [...base.order],
+    hidden: [...base.hidden],
+    hiddenBots: [...base.hiddenBots],
+    ...(open ? { plannedBlockedOpen: true } : {}),
+  };
 }
 
 /** The items whose owning bot is not hidden. Names with no current bot simply match nothing. */

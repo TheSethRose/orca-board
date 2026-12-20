@@ -9,7 +9,7 @@ import type {
 import { historyRows, safeHref } from "../detail-view";
 import { renderMarkdown } from "../markdown";
 import { answerFeedback, renderAnswerControls } from "./answer";
-import { el, renderAvatar, renderCopyButton, setTime } from "./dom";
+import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
 import { ARROW_ICON, CLOSE_ICON, PR_ICON } from "./icons";
 
 type Dialog = HTMLElement & { open: boolean; api: { open: () => unknown } };
@@ -39,9 +39,7 @@ function setDetailLocked(locked: boolean) {
 let current: string | null = null;
 
 function arrow(): HTMLElement {
-  const span = el("span", { className: "assign-arrow" });
-  span.innerHTML = ARROW_ICON;
-  return span;
+  return icon(ARROW_ICON, "assign-arrow", "sm");
 }
 
 function time(ms: number | null): HTMLElement {
@@ -273,8 +271,7 @@ function renderDetail(
   }
   if (item.prs.length) {
     const rows = item.prs.map((pr) => {
-      const prIcon = el("span", { className: "pr-icon" });
-      prIcon.innerHTML = PR_ICON;
+      const prIcon = icon(PR_ICON, "pr-icon", "sm");
       const row = el("li", { className: "detail-row" }, [
         link(pr.url, [prIcon, pr.number ? `PR #${pr.number}` : "Pull request"]),
       ]);

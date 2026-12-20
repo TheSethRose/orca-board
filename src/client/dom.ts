@@ -15,8 +15,17 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-export function icon(markup: string, className: string): HTMLElement {
-  const span = el("span", { className });
+export type IconSize = "sm" | "md" | "lg";
+
+/**
+ * Wraps an icon's svg markup in a span sized by the one icon scale
+ * (.icon-sm/.icon-md/.icon-lg from --icon-sm/--icon-md/--icon-lg).
+ * Decorative by default: the wrapper and the svg both carry aria-hidden,
+ * so a button holding only this icon must carry its own aria-label.
+ */
+export function icon(markup: string, className: string, size: IconSize = "sm"): HTMLElement {
+  const span = el("span", { className: `${className} icon icon-${size}` });
+  span.setAttribute("aria-hidden", "true");
   span.innerHTML = markup;
   return span;
 }
@@ -37,7 +46,7 @@ export function renderAvatar(name: string): HTMLElement {
  * The click stops here so a card never opens its details or takes focus for it.
  */
 export function renderCopyButton(text: string): HTMLElement {
-  const glyph = icon(COPY_ICON, "copy-icon");
+  const glyph = icon(COPY_ICON, "copy-icon", "sm");
   const live = el("span", { className: "sr-only" });
   live.setAttribute("aria-live", "polite");
   const button = el("button", { type: "button", className: "copy-id" }, [glyph]);
