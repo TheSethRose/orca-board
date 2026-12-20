@@ -1,0 +1,498 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  type BotMessage,
+  isRecentMessage,
+  type MessageCardRef,
+  messageNamesCard,
+  messagesForCard,
+  recentMessageCount,
+  recentMessageCounts,
+  splitMessageLines,
+} from "../src/board";
+import {
+  fetchRecentMessages,
+  MESSAGES_LIMIT,
+  MessagesFetchError,
+  parseInbox,
+  readMessagesFixture,
+} from "../src/messages";
+import type { Runner } from "../src/orca";
+
+const NOW = 10_000_000_000;
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+const atlas54: MessageCardRef = { id: "itm_atlas_54", owner: "atlas", number: 54 };
+const nova54: MessageCardRef = { id: "itm_nova_54", owner: "nova", number: 54 };
+const eng37: MessageCardRef = { id: "itm_eng_37", owner: "Eng-Lead", number: 37 };
+const atlas101: MessageCardRef = { id: "itm_101", owner: "atlas", number: 101 };
+const allCards = [atlas54, nova54, eng37, atlas101];
+
+const message = (overrides: Partial<BotMessage>): BotMessage => ({
+  id: "m1",
+  from: "orca_session_id:sender",
+  to: "orca_session_id:recipient",
+  subject: "",
+  body: "",
+  at: NOW,
+  type: "handoff",
+  itemRefs: [],
+  ...overrides,
+});
+
+const fullReply = (messages: unknown[]) => JSON.stringify({ ok: true, result: { messages } });
+
+describe("parseInbox", () => {
+  test("reads the full rows: handles, ISO time, whole body, string payload", () => {
+    const [got] = parseInbox(
+      fullReply([
+        {
+          id: "msg_1",
+          from_handle: "orca_session_id:aaa",
+          to_handle: "run:run_1",
+          subject: "Hands over #37",
+          body: "first\nsecond",
+          type: "handoff",
+          payload:
+            '{"botItems":[{"uid":"itm_eng_37","number":37,"eventId":"e9"}],"itemOwner":{"name":"Eng-Lead"}}',
+          created_at: "2026-01-15T12:50:00Z",
+        },
+      ]),
+    );
+    expect(got).toMatchObject({
+      id: "msg_1",
+      from: "orca_session_id:aaa",
+      to: "run:run_1",
+      subject: "Hands over #37",
+      body: "first\nsecond",
+      type: "handoff",
+      at: Date.parse("2026-01-15T12:50:00Z"),
+      itemRefs: [{ uid: "itm_eng_37", owner: "Eng-Lead", number: 37 }],
+    });
+  });
+
+  test("reads the concise rows: from, optional to, object payload, no time", () => {
+    const [got, bare] = parseInbox(
+      fullReply([
+        {
+          id: "msg_2",
+          from: "atlas",
+          subject: "Note",
+          body: "preview… (truncated; --full)",
+          handled: false,
+          payload: { botItems: [{ uid: "itm_101", number: 101 }], itemOwner: { name: "atlas" } },
+        },
+        {
+          id: "msg_3",
+          from: "nova",
+          to: "atlas",
+          subject: "Other",
+          body: "hi",
+          payload: { botRequest: { from: "Chief" } },
+        },
+      ]),
+    );
+    expect(got).toMatchObject({
+      from: "atlas",
+      to: null,
+      at: null,
+      itemRefs: [{ uid: "itm_101", owner: "atlas", number: 101 }],
+    });
+    expect(bare?.itemRefs).toEqual([]);
+  });
+
+  test("sorts newest first with timeless rows last and skips rows with no id", () => {
+    const got = parseInbox(
+      fullReply([
+        { id: "old", from: "a", subject: "old", body: "", created_at: "2026-01-15T10:00:00Z" },
+        { id: "timeless", from: "a", subject: "timeless", body: "" },
+        { subject: "no id", body: "" },
+        "not a row",
+        { id: "new", from: "a", subject: "new", body: "", created_at: "2026-01-15T12:00:00Z" },
+      ]),
+    );
+    expect(got.map((item) => item.id)).toEqual(["new", "old", "timeless"]);
+  });
+
+  test("a CLI error reply throws a fixed sentence with no CLI text", () => {
+    const stdout = JSON.stringify({
+      ok: false,
+      error: { code: "runtime_error", message: "SECRET CLI TEXT" },
+    });
+    expect(() => parseInbox(stdout)).toThrow("The Orca CLI could not list messages.");
+    try {
+      parseInbox(stdout);
+    } catch (error) {
+      expect((error as Error).message).not.toContain("SECRET");
+    }
+    expect(() => parseInbox("not json")).toThrow();
+    expect(() => parseInbox(JSON.stringify({ ok: true, result: {} }))).toThrow();
+  });
+});
+
+describe("readMessagesFixture", () => {
+  test("shifts the newest message to a few minutes ago and keeps the gaps", () => {
+    const text = fullReply([
+      { id: "a", subject: "a", body: "", created_at: "2026-01-15T12:50:00Z" },
+      { id: "b", subject: "b", body: "", created_at: "2026-01-15T11:50:00Z" },
+      { id: "c", subject: "c", body: "" },
+    ]);
+    const got = readMessagesFixture(text, NOW);
+    expect(got[0]?.at).toBe(NOW - 4 * 60_000);
+    expect(got[1]?.at).toBe(NOW - 4 * 60_000 - HOUR);
+    expect(got[2]?.at).toBeNull();
+  });
+});
+
+describe("the naming rule", () => {
+  test("a structured uid names its card even when the text points at another card", () => {
+    const got = message({
+      subject: "nova #54",
+      itemRefs: [{ uid: "itm_atlas_54", owner: "nova", number: 999 }],
+    });
+    expect(messageNamesCard(got, atlas54, allCards)).toBe(true);
+    expect(messageNamesCard(got, nova54, allCards)).toBe(false);
+  });
+
+  test("a structured bot and number match without a uid", () => {
+    const got = message({ itemRefs: [{ uid: null, owner: "Eng-Lead", number: 37 }] });
+    expect(messageNamesCard(got, eng37, allCards)).toBe(true);
+    expect(messageNamesCard(got, atlas54, allCards)).toBe(false);
+  });
+
+  test("structured references decide alone: text naming this card does not count", () => {
+    const got = message({
+      body: "atlas #54 is also mentioned",
+      itemRefs: [{ uid: "itm_eng_37", owner: "Eng-Lead", number: 37 }],
+    });
+    expect(messageNamesCard(got, atlas54, allCards)).toBe(false);
+    expect(messageNamesCard(got, eng37, allCards)).toBe(true);
+  });
+
+  test("a structured bare number counts only when the number is unique to one card", () => {
+    const unique = message({ itemRefs: [{ uid: null, owner: null, number: 101 }] });
+    expect(messageNamesCard(unique, atlas101, allCards)).toBe(true);
+    const ambiguous = message({ itemRefs: [{ uid: null, owner: null, number: 54 }] });
+    expect(messageNamesCard(ambiguous, atlas54, allCards)).toBe(false);
+    expect(messageNamesCard(ambiguous, nova54, allCards)).toBe(false);
+  });
+
+  test.each([
+    ["Eng-Lead #37 is ready", eng37],
+    ["[Eng-Lead #37](item:37)", eng37],
+    ["eng-lead #37 is ready", eng37],
+    ["nova #54 confirmed", nova54],
+  ])("qualified bot and number text names its card: %s", (body, card) => {
+    expect(messageNamesCard(message({ body }), card as MessageCardRef, allCards)).toBe(true);
+  });
+
+  test("a qualified reference to another bot never counts for this bot's same number", () => {
+    const got = message({ body: "nova #54 confirmed" });
+    expect(messageNamesCard(got, atlas54, allCards)).toBe(false);
+  });
+
+  test("the number inside another bot's qualified reference is not re-read as bare", () => {
+    const got = message({ body: "nova #101 is a different card" });
+    expect(messageNamesCard(got, atlas101, allCards)).toBe(false);
+  });
+
+  test("Eng-Lead item:37 and Eng-Lead item 37 name Eng-Lead #37", () => {
+    expect(messageNamesCard(message({ subject: "Eng-Lead item:37" }), eng37, allCards)).toBe(true);
+    expect(
+      messageNamesCard(message({ body: "about Eng-Lead item 37 today" }), eng37, allCards),
+    ).toBe(true);
+  });
+
+  test("a bare number counts only when exactly one loaded card holds it", () => {
+    expect(messageNamesCard(message({ subject: "Re: (#101)" }), atlas101, allCards)).toBe(true);
+    expect(messageNamesCard(message({ subject: "item:101" }), atlas101, allCards)).toBe(true);
+    expect(messageNamesCard(message({ subject: "About #54" }), atlas54, allCards)).toBe(false);
+    expect(messageNamesCard(message({ subject: "About #54" }), nova54, allCards)).toBe(false);
+    expect(messageNamesCard(message({ body: "item:54 update" }), atlas54, allCards)).toBe(false);
+    expect(messageNamesCard(message({ body: "item:54 update" }), nova54, allCards)).toBe(false);
+  });
+
+  test("the sender handle is not bot context for a bare number", () => {
+    const got = message({ from: "atlas", subject: "Quick note #54" });
+    expect(messageNamesCard(got, atlas54, allCards)).toBe(false);
+  });
+
+  test("PR references are not item references", () => {
+    const got = message({ body: "PR #37 merged, see acme/web#37" });
+    expect(messageNamesCard(got, eng37, allCards)).toBe(false);
+  });
+
+  test("the card uid in the text names the card", () => {
+    const got = message({ body: "see itm_eng_37 for the details" });
+    expect(messageNamesCard(got, eng37, allCards)).toBe(true);
+    expect(messageNamesCard(got, atlas54, allCards)).toBe(false);
+  });
+
+  test("plain text with no reference names nothing", () => {
+    const got = message({ subject: "Lunch?", body: "No card mentioned here." });
+    for (const card of allCards) expect(messageNamesCard(got, card, allCards)).toBe(false);
+  });
+});
+
+describe("the 24-hour window", () => {
+  test("exactly 24 hours counts, older and far-future do not, within-skew future does", () => {
+    expect(isRecentMessage(NOW - DAY, NOW)).toBe(true);
+    expect(isRecentMessage(NOW - DAY - 1, NOW)).toBe(false);
+    expect(isRecentMessage(NOW + 30_000, NOW)).toBe(true);
+    expect(isRecentMessage(NOW + 120_000, NOW)).toBe(false);
+    expect(isRecentMessage(null, NOW)).toBe(false);
+  });
+
+  test("recentMessageCount uses the naming rule and the window together", () => {
+    const named = { body: "Eng-Lead #37" };
+    const got = [
+      message({ ...named, at: NOW - DAY }),
+      message({ id: "m2", ...named, at: NOW - DAY - 1 }),
+      message({ id: "m3", ...named, at: null }),
+      message({ id: "m4", body: "atlas #54", at: NOW - 2 * DAY }),
+    ];
+    expect(recentMessageCount(got, eng37, allCards, NOW)).toBe(1);
+    expect(recentMessageCount(got, atlas54, allCards, NOW)).toBe(0);
+  });
+
+  test("recentMessageCounts keys counts by card id and omits zero counts", () => {
+    const got = [
+      message({ body: "Eng-Lead #37", at: NOW }),
+      message({ id: "m2", body: "Eng-Lead #37", at: NOW - HOUR }),
+      message({ id: "m3", body: "nova #54", at: NOW }),
+    ];
+    const counts = recentMessageCounts(got, allCards, NOW);
+    expect(counts.get("itm_eng_37")).toBe(2);
+    expect(counts.get("itm_nova_54")).toBe(1);
+    expect(counts.has("itm_atlas_54")).toBe(false);
+  });
+});
+
+describe("messagesForCard and preview lines", () => {
+  test("returns only naming messages, newest first, with no time window", () => {
+    const got = [
+      message({ id: "old", body: "Eng-Lead #37", at: NOW - 3 * DAY }),
+      message({ id: "other", body: "atlas #54", at: NOW }),
+      message({ id: "new", body: "Eng-Lead #37", at: NOW - HOUR }),
+    ];
+    expect(messagesForCard(got, eng37, allCards).map((item) => item.id)).toEqual(["new", "old"]);
+  });
+
+  test("splits lines on LF and CRLF, with an empty body holding no lines", () => {
+    expect(splitMessageLines("a\nb\nc\nd")).toEqual(["a", "b", "c", "d"]);
+    expect(splitMessageLines("a\r\nb")).toEqual(["a", "b"]);
+    expect(splitMessageLines("")).toEqual([]);
+  });
+});
+
+describe("fetchRecentMessages", () => {
+  const reply = fullReply([
+    { id: "m", subject: "s", body: "b", created_at: "2026-01-15T12:00:00Z" },
+  ]);
+
+  test("runs the read-only inbox command with --full and parses it", async () => {
+    const seen: string[][] = [];
+    const run: Runner = async (args) => {
+      seen.push(args);
+      return { stdout: reply, stderr: "", code: 0 };
+    };
+    const got = await fetchRecentMessages(run);
+    expect(seen).toEqual([
+      ["orchestration", "inbox", "--json", "--full", "--limit", String(MESSAGES_LIMIT)],
+    ]);
+    expect(got.map((item) => item.id)).toEqual(["m"]);
+  });
+
+  test("a spawn failure carries only a safe code, never CLI text", async () => {
+    const failure = new Error("spawn /secret/path/orca ENOENT") as Error & { code?: string };
+    failure.code = "ENOENT";
+    const run: Runner = async () => {
+      throw failure;
+    };
+    const error = await fetchRecentMessages(run).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(MessagesFetchError);
+    expect((error as MessagesFetchError).code).toBe("ENOENT");
+    expect((error as Error).message).toBe("Could not load messages.");
+    expect((error as Error).message).not.toContain("secret");
+  });
+
+  test("a non-zero exit and a bad reply are sanitized failures", async () => {
+    const failing: Runner = async () => ({ stdout: "SECRET_INBOX_TEXT", stderr: "", code: 1 });
+    const failedError = await fetchRecentMessages(failing).catch((caught: unknown) => caught);
+    expect(failedError).toBeInstanceOf(MessagesFetchError);
+    expect((failedError as MessagesFetchError).code).toBe("cli_failed");
+
+    const badReply: Runner = async () => ({ stdout: "SECRET_INBOX_TEXT", stderr: "", code: 0 });
+    const badError = await fetchRecentMessages(badReply).catch((caught: unknown) => caught);
+    expect(badError).toBeInstanceOf(MessagesFetchError);
+    expect((badError as MessagesFetchError).code).toBe("bad_reply");
+    expect((badError as Error).message).not.toContain("SECRET");
+  });
+});
+
+/** One request with an exact Host header (fetch would rewrite it). */
+function call(
+  port: number,
+  path: string,
+  host = `127.0.0.1:${port}`,
+  method = "GET",
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path, method, headers: { host } }, (res) => {
+      let body = "";
+      res.on("data", (chunk) => {
+        body += chunk;
+      });
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function spawnServer(
+  port: number,
+  env: Record<string, string>,
+): Promise<ReturnType<typeof Bun.spawn>> {
+  const server = Bun.spawn(["bun", "src/server.ts"], {
+    env: { ...process.env, PORT: String(port), ...env },
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const reader = (server.stdout as ReadableStream<Uint8Array>).getReader();
+  let out = "";
+  while (!out.includes("orca-board on")) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error(`server exited: ${out}`);
+    out += new TextDecoder().decode(value);
+  }
+  reader.releaseLock();
+  return server;
+}
+
+describe("GET /api/messages in fixture mode", () => {
+  const PORT = 47_000 + Math.floor(Math.random() * 1_000);
+  let server: ReturnType<typeof Bun.spawn>;
+
+  beforeAll(async () => {
+    server = await spawnServer(PORT, {
+      ORCA_BOARD_FIXTURE: "fixtures/items.json",
+      // A CLI that cannot run proves fixture mode never calls it.
+      ORCA_CLI: "/nonexistent/orca",
+    });
+  });
+
+  afterAll(() => {
+    server.kill();
+  });
+
+  test("serves the fixture messages newest first with shifted times", async () => {
+    const { status, body } = await call(PORT, "/api/messages");
+    expect(status).toBe(200);
+    const json = JSON.parse(body);
+    expect(json.ok).toBe(true);
+    expect(json.messages.map((item: BotMessage) => item.id)).toEqual([
+      "msg_fix_atlas_102",
+      "msg_fix_quill_301",
+      "msg_fix_eng_37",
+      "msg_fix_nova_201",
+      "msg_fix_wrong_bot",
+      "msg_fix_old_303",
+    ]);
+    const now = Date.now();
+    expect(now - json.messages[0].at).toBeGreaterThan(3 * 60_000);
+    expect(now - json.messages[0].at).toBeLessThan(6 * 60_000);
+    expect(now - json.messages[5].at).toBeGreaterThan(DAY);
+    expect(json.messages[1].itemRefs).toEqual([{ uid: "itm_301", owner: "quill", number: 301 }]);
+    expect(json.messages[0].body.split("\n")).toHaveLength(5);
+  });
+
+  test("rejects a foreign host", async () => {
+    const { status } = await call(PORT, "/api/messages", `evil.example:${PORT}`);
+    expect(status).toBe(403);
+  });
+});
+
+describe("GET /api/messages with a stub CLI", () => {
+  const PORT = 48_000 + Math.floor(Math.random() * 1_000);
+  const FAIL_PORT = 49_000 + Math.floor(Math.random() * 1_000);
+  let server: ReturnType<typeof Bun.spawn>;
+  let failServer: ReturnType<typeof Bun.spawn>;
+  let logPath: string;
+
+  const canned = JSON.stringify({
+    ok: true,
+    result: {
+      messages: [
+        {
+          id: "msg_stub",
+          from_handle: "nova",
+          to_handle: "atlas",
+          subject: "Stub note",
+          body: "from the stub",
+          type: "handoff",
+          created_at: "2026-01-15T12:00:00Z",
+        },
+      ],
+    },
+  });
+
+  beforeAll(async () => {
+    const dir = mkdtempSync(join(tmpdir(), "orca-board-messages-"));
+    logPath = join(dir, "calls.log");
+    writeFileSync(logPath, "");
+    const stubPath = join(dir, "orca-stub.sh");
+    writeFileSync(
+      stubPath,
+      ["#!/bin/sh", `echo "$@" >> ${logPath}`, `printf '%s' '${canned}'`, ""].join("\n"),
+    );
+    chmodSync(stubPath, 0o755);
+    server = await spawnServer(PORT, { ORCA_BOARD_FIXTURE: "", ORCA_CLI: stubPath });
+
+    const failStubPath = join(dir, "orca-fail.sh");
+    writeFileSync(
+      failStubPath,
+      [
+        "#!/bin/sh",
+        `printf '%s' '{"ok":false,"error":{"message":"SECRET_INBOX_TEXT"}}'`,
+        "exit 1",
+        "",
+      ].join("\n"),
+    );
+    chmodSync(failStubPath, 0o755);
+    failServer = await spawnServer(FAIL_PORT, {
+      ORCA_BOARD_FIXTURE: "",
+      ORCA_CLI: failStubPath,
+    });
+  });
+
+  afterAll(() => {
+    server.kill();
+    failServer.kill();
+  });
+
+  test("HEAD makes no CLI calls while GET runs the inbox read", async () => {
+    const head = await call(PORT, "/api/messages", undefined, "HEAD");
+    expect(head.status).toBe(200);
+    expect(head.body).toBe("");
+    expect(readFileSync(logPath, "utf8")).toBe("");
+
+    const { status, body } = await call(PORT, "/api/messages");
+    expect(status).toBe(200);
+    expect(JSON.parse(body).messages[0].id).toBe("msg_stub");
+    expect(readFileSync(logPath, "utf8")).toContain(
+      `orchestration inbox --json --full --limit ${MESSAGES_LIMIT}`,
+    );
+  });
+
+  test("a CLI failure is a plain 502 with no CLI text", async () => {
+    const { status, body } = await call(FAIL_PORT, "/api/messages");
+    expect(status).toBe(502);
+    expect(JSON.parse(body).error).toBe("Could not load messages. Try again.");
+    expect(body).not.toContain("SECRET_INBOX_TEXT");
+  });
+});

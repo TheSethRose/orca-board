@@ -14,6 +14,9 @@
       <ui-toggle-group id="bot-filter" class="filter" multiple aria-label="Bots">
         <ui-toggle value="*"><button type="button" class="chip">All</button></ui-toggle>
       </ui-toggle-group>
+      <button type="button" class="button-secondary messages-button" id="messages-open">
+        Messages
+      </button>
       <button type="button" class="button-secondary" id="columns-open">Columns</button>
       <button type="button" class="button-secondary" id="hide-bots-open">Hide bots</button>
       <button type="button" class="new-card-button" id="new-card-open">New card</button>
@@ -35,6 +38,26 @@
       <h2 class="columns-panel-title">Hide bots</h2>
       <div class="columns-list" id="hide-bots-list"></div>
     </div>
+    <div class="messages-backdrop" id="messages-backdrop" hidden></div>
+    <aside class="messages-panel" id="messages-panel" aria-labelledby="messages-title" hidden>
+      <div class="messages-head">
+        <h2 class="messages-title" id="messages-title">Messages</h2>
+        <button
+          type="button"
+          class="messages-close"
+          id="messages-close"
+          aria-label="Close messages"
+        ></button>
+      </div>
+      <div class="messages-filter" id="messages-filter" hidden>
+        <span class="messages-filter-label" id="messages-filter-label"></span>
+        <button type="button" class="button-secondary messages-clear" id="messages-clear" aria-label="Clear card filter">
+          Clear
+        </button>
+      </div>
+      <p class="messages-state" id="messages-state" hidden></p>
+      <div class="messages-list" id="messages-list"></div>
+    </aside>
     <div class="alert" id="alert" role="alert" hidden></div>
     <p class="notice" id="notice" role="status" hidden></p>
     <p class="notice saved-notice" id="saved-notice" role="status" hidden></p>

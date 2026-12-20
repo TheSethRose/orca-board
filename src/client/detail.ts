@@ -1,4 +1,14 @@
-import { type Item, itemLabel, type ResolvedDependency } from "../board";
+import {
+  type BotMessage,
+  type Item,
+  itemLabel,
+  MESSAGE_PREVIEW_LINES,
+  type MessageCardRef,
+  type MessagesResponse,
+  messagesForCard,
+  type ResolvedDependency,
+  splitMessageLines,
+} from "../board";
 import type {
   AutomationDetail,
   AutomationResponse,
@@ -318,6 +328,50 @@ function measureComments() {
   }
 }
 
+/** Detail messages showing every line instead of the first few, by message id. */
+const expandedDetailMessages = new Set<string>();
+
+/** One bot message naming this card, in the details right column: route, subject, first lines. */
+function detailMessageRow(message: BotMessage): HTMLElement {
+  const full = expandedDetailMessages.has(message.id);
+  const lines = splitMessageLines(message.body);
+  const text = el("p", { className: "message-text" }, [
+    (full ? lines : lines.slice(0, MESSAGE_PREVIEW_LINES)).join("\n"),
+  ]);
+  const li = el("li", { className: "detail-message" }, [
+    el("div", { className: "event-head" }, [
+      el("span", { className: "event-who" }, [
+        message.to ? `${message.from} → ${message.to}` : message.from,
+      ]),
+      time(message.at),
+    ]),
+    el("p", { className: "detail-message-subject" }, [message.subject]),
+    text,
+  ]);
+  if (lines.length > MESSAGE_PREVIEW_LINES) {
+    const toggle = el(
+      "button",
+      { type: "button", className: "message-toggle", ariaExpanded: String(full) },
+      [full ? "Show less" : "Show more"],
+    );
+    toggle.addEventListener("click", () => {
+      const next = !expandedDetailMessages.has(message.id);
+      if (next) expandedDetailMessages.add(message.id);
+      else expandedDetailMessages.delete(message.id);
+      text.textContent = (next ? lines : lines.slice(0, MESSAGE_PREVIEW_LINES)).join("\n");
+      toggle.setAttribute("aria-expanded", String(next));
+      toggle.textContent = next ? "Show less" : "Show more";
+    });
+    li.append(toggle);
+  }
+  return li;
+}
+
+/** Widens the dialog while the two-column layout (details plus card messages) is shown. */
+function setDetailWide(wide: boolean) {
+  dialogEl.querySelector('[data-slot="dialog-content"]')?.classList.toggle("detail-wide", wide);
+}
+
 let resizeWired = false;
 let measureFrame: number | null = null;
 
@@ -341,6 +395,7 @@ function renderDetail(
   onAnswered?: () => void,
   onUncertain?: () => void,
   onOpenItem?: (prerequisite: ResolvedDependency) => void,
+  cardMessages: readonly BotMessage[] = [],
 ): Node[] {
   const parts: Node[] = [
     summary(item.statusLabel, item.status, item.owner, item.number, item.assignee, item.changedAt),
@@ -446,6 +501,17 @@ function renderDetail(
     const rows = history.map((row) => historyRow(item.id, row));
     parts.push(section("History", [el("ol", { className: "history" }, rows)]));
   }
+  if (cardMessages.length) {
+    // Details and history stay left; this card's bot messages take the right column.
+    // On narrow screens the two stack, messages below the history.
+    const main = el("div", { className: "detail-main" }, parts);
+    const side = el("aside", { className: "detail-messages" }, [
+      section("Messages", [
+        el("ul", { className: "detail-message-list" }, cardMessages.map(detailMessageRow)),
+      ]),
+    ]);
+    return [el("div", { className: "detail-layout" }, [main, side])];
+  }
   return parts;
 }
 
@@ -454,14 +520,40 @@ async function load(
   onAnswered?: () => void,
   onUncertain?: () => void,
   onOpenItem?: (prerequisite: ResolvedDependency) => void,
+  boardItems?: readonly Item[],
 ) {
+  // This card's bot messages load beside the details, read-only, so the two-column layout
+  // is right on the first paint. A failed read simply leaves the single column.
+  const messagesPromise = (async (): Promise<BotMessage[]> => {
+    try {
+      const response = await fetch("/api/messages", { cache: "no-store" });
+      const body = (await response.json().catch(() => null)) as MessagesResponse | null;
+      return body?.ok ? body.messages : [];
+    } catch {
+      return [];
+    }
+  })();
   let message: string;
   try {
     const response = await fetch(`/api/items/${encodeURIComponent(id)}`, { cache: "no-store" });
     const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
     if (current !== id) return;
     if (body?.ok) {
-      bodyEl.replaceChildren(...renderDetail(body.item, onAnswered, onUncertain, onOpenItem));
+      const subject: MessageCardRef = {
+        id: body.item.id,
+        owner: body.item.owner,
+        number: body.item.number,
+      };
+      const matched = messagesForCard(
+        await messagesPromise,
+        subject,
+        boardItems?.length ? boardItems : [subject],
+      );
+      if (current !== id) return;
+      setDetailWide(matched.length > 0);
+      bodyEl.replaceChildren(
+        ...renderDetail(body.item, onAnswered, onUncertain, onOpenItem, matched),
+      );
       measureComments();
       wireCommentResize();
       titleEl.textContent = body.item.title;
@@ -473,6 +565,7 @@ async function load(
     if (current !== id) return;
     message = "The board server is not reachable.";
   }
+  setDetailWide(false);
   bodyEl.removeAttribute("aria-busy");
   bodyEl.querySelector(".detail-loading")?.remove();
   bodyEl.append(
@@ -492,8 +585,10 @@ export function openDetail(
   columnTitle: string,
   onAnswered?: () => void,
   onOpenItem?: (prerequisite: ResolvedDependency) => void,
+  boardItems?: readonly Item[],
 ) {
   setDetailLocked(false);
+  setDetailWide(false);
   current = item.id;
   titleEl.textContent = item.title;
   bodyEl.setAttribute("aria-busy", "true");
@@ -503,7 +598,7 @@ export function openDetail(
   );
   if (!dialogEl.open) dialogEl.api.open();
   // An uncertain outcome refreshes the board behind the modal, like a confirmed one.
-  load(item.id, onAnswered, onAnswered, onOpenItem);
+  load(item.id, onAnswered, onAnswered, onOpenItem, boardItems);
 }
 
 // If the card was redrawn while the modal was open, the dialog can't return focus to the old

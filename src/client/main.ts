@@ -3,6 +3,7 @@ import "@ui-sdk/web/collapsible";
 import "@ui-sdk/web/dialog";
 import "@ui-sdk/web/toggle";
 import {
+  type BotMessage,
   buildBoard,
   COLUMNS,
   type ColumnKey,
@@ -17,16 +18,23 @@ import {
   initialColumnSettings,
   insertionSlot,
   itemLabel,
+  MESSAGE_PREVIEW_LINES,
+  type MessageCardRef,
+  type MessagesResponse,
   mergeVisibleOrder,
+  messagesForCard,
   moveColumnKey,
   parseColumnOrder,
   parseDoneClear,
   partitionPlanned,
   plannedBlocked,
   type ResolvedDependency,
+  recentMessageCounts,
   setBotHidden,
   setColumnHidden,
   setPlannedBlockedOpen,
+  sortBotMessages,
+  splitMessageLines,
   statusDisplayLabel,
   waitingOnLabels,
 } from "../board";
@@ -39,9 +47,11 @@ import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
 import {
   ARROW_ICON,
   CHEVRON_DOWN_ICON,
+  CLOSE_ICON,
   EYE_OFF_ICON,
   GRIP_ICON,
   LOCK_ICON,
+  MESSAGE_ICON,
   PR_ICON,
   REFRESH_ICON,
   STATUS_ICONS,
@@ -70,6 +80,17 @@ const columnsListEl = document.getElementById("columns-list") as HTMLElement;
 const hideBotsButtonEl = document.getElementById("hide-bots-open") as HTMLButtonElement;
 const hideBotsPanelEl = document.getElementById("hide-bots-panel") as HTMLElement;
 const hideBotsListEl = document.getElementById("hide-bots-list") as HTMLElement;
+const messagesButtonEl = document.getElementById("messages-open") as HTMLButtonElement;
+messagesButtonEl.prepend(icon(MESSAGE_ICON, "messages-icon", "md"));
+const messagesPanelEl = document.getElementById("messages-panel") as HTMLElement;
+const messagesBackdropEl = document.getElementById("messages-backdrop") as HTMLElement;
+const messagesCloseEl = document.getElementById("messages-close") as HTMLButtonElement;
+messagesCloseEl.innerHTML = CLOSE_ICON;
+const messagesFilterEl = document.getElementById("messages-filter") as HTMLElement;
+const messagesFilterLabelEl = document.getElementById("messages-filter-label") as HTMLElement;
+const messagesClearEl = document.getElementById("messages-clear") as HTMLButtonElement;
+const messagesStateEl = document.getElementById("messages-state") as HTMLElement;
+const messagesListEl = document.getElementById("messages-list") as HTMLElement;
 
 let items: Item[] = [];
 let loadedAt: number | null = null;
@@ -79,6 +100,17 @@ let bots = initialBots(location.search, readLocal(BOTS_KEY));
 let shownBots = bots;
 /** Every bot that owned a visible item at the last render, for the Hide bots picker. */
 let knownBots: string[] = [];
+
+/** The last good bot messages, refreshed on the board's own cycle. */
+let boardMessages: BotMessage[] = [];
+/** Whether the last messages read failed; the panel then shows its one-line error. */
+let messagesFailed = false;
+/** The card the messages panel is filtered to, set by a card badge, or null for every message. */
+let messagesFilter: MessageCardRef | null = null;
+/** Panel rows opened to show their first lines, by message id. */
+const panelExpandedMessages = new Set<string>();
+/** Panel messages showing every line instead of the first few, by message id. */
+const panelFullMessages = new Set<string>();
 
 /** The stored Clear state, or null when Done was never cleared (or storage is invalid). */
 let doneClear: DoneClearState | null = parseDoneClear(readLocal(DONE_CLEARED_KEY), Date.now());
@@ -131,7 +163,7 @@ function writeLocal(key: string, value: string) {
 }
 
 /** Everything a card shows except its relative time, which the ticker updates in place. */
-const signature = (item: Item, dependencies?: DependencyState) =>
+const signature = (item: Item, dependencies?: DependencyState, messageCount = 0) =>
   JSON.stringify([
     item.title,
     item.status,
@@ -140,6 +172,8 @@ const signature = (item: Item, dependencies?: DependencyState) =>
     item.assignee,
     item.pr,
     item.question,
+    // The message badge count is part of what the card shows, like the answer feedback.
+    messageCount,
     // Dependency state decides the group, the blocked appearance and the waiting-on
     // line, so any change to it must count as a card change and force a re-render:
     // a promotion or demotion moves the card between groups with a fresh look.
@@ -157,7 +191,7 @@ const signature = (item: Item, dependencies?: DependencyState) =>
     answerFeedback(item.id),
   ]);
 
-function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
+function renderCard(item: Item, dependencies?: DependencyState, messageCount = 0): HTMLElement {
   const meta = el("div", { className: "card-meta" }, [
     renderAvatar(item.owner),
     el("span", { className: "owner" }, [item.owner]),
@@ -213,21 +247,39 @@ function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
       }),
     );
   }
+  const foot: Node[] = [];
+  if (messageCount > 0) {
+    const cardLabel = fullLabel ?? item.title;
+    const badge = el(
+      "button",
+      {
+        type: "button",
+        className: "card-message-badge",
+        ariaLabel: `${messageCount} ${messageCount === 1 ? "message" : "messages"} for ${cardLabel}`,
+      },
+      [icon(MESSAGE_ICON, "card-message-icon", "sm"), String(messageCount)],
+    );
+    badge.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openMessagesPanelForCard(item);
+    });
+    foot.push(badge);
+  }
   if (item.pr) {
-    card.append(
-      el("div", { className: "card-foot" }, [
-        el(
-          "a",
-          { className: "pr", href: item.pr.url, target: "_blank", rel: "noopener noreferrer" },
-          [
-            icon(PR_ICON, "pr-icon", "sm"),
-            item.pr.number ? `PR #${item.pr.number}` : "Pull request",
-            el("span", { className: "sr-only" }, [" (opens in a new tab)"]),
-          ],
-        ),
-      ]),
+    foot.push(
+      el(
+        "a",
+        { className: "pr", href: item.pr.url, target: "_blank", rel: "noopener noreferrer" },
+        [
+          icon(PR_ICON, "pr-icon", "sm"),
+          item.pr.number ? `PR #${item.pr.number}` : "Pull request",
+          el("span", { className: "sr-only" }, [" (opens in a new tab)"]),
+        ],
+      ),
     );
   }
+  if (foot.length) card.append(el("div", { className: "card-foot" }, foot));
   return card;
 }
 
@@ -439,18 +491,20 @@ function renderColumns() {
     for (const card of section.querySelectorAll<HTMLElement>(".cards > .card")) {
       existing.set(card.dataset.id ?? "", card);
     }
+    const messageCounts = recentMessageCounts(boardMessages, items, Date.now());
     const fillList = (list: HTMLElement, listItems: Item[]): number => {
       const next = listItems.map((item) => {
         const dependencies = board.dependencies.get(item.id);
+        const messageCount = messageCounts.get(item.id) ?? 0;
         const old = existing.get(item.id);
-        if (old && old.dataset.sig === signature(item, dependencies)) {
+        if (old && old.dataset.sig === signature(item, dependencies, messageCount)) {
           const time = old.querySelector<HTMLElement>("time");
           if (time && time.dataset.ts !== String(validTime(item.changedAt) ?? "")) {
             setTime(time, item.changedAt);
           }
           return old;
         }
-        return renderCard(item, dependencies);
+        return renderCard(item, dependencies, messageCount);
       });
       // Reuse unchanged nodes so focus and open panels survive a refresh.
       next.forEach((node, i) => {
@@ -617,12 +671,15 @@ async function refresh() {
     failedAt = null;
     showError(null);
     showWarning(body.warning);
+    // Messages ride the board's own cycle: no second poll loop, and badges render counted.
+    await loadMessages();
     renderColumns();
   } catch (error) {
     failedAt = Date.now();
     const message =
       error instanceof TypeError ? "The board server is not reachable." : (error as Error).message;
     showError(message);
+    await loadMessages();
   } finally {
     refreshing = false;
     setRefreshBusy(false);
@@ -643,6 +700,141 @@ refreshButtonEl.addEventListener("click", () => {
   void refresh();
 });
 
+/**
+ * Reads recent bot messages on the board's own refresh cycle, keeping the last good list on
+ * failure. While the panel is open it re-renders from the fresh list; while it is closed
+ * only later card renders see the new badge counts.
+ */
+async function loadMessages() {
+  try {
+    const response = await fetch("/api/messages", { cache: "no-store" });
+    const body = (await response.json().catch(() => null)) as MessagesResponse | null;
+    if (body?.ok) {
+      boardMessages = body.messages;
+      messagesFailed = false;
+    } else {
+      messagesFailed = true;
+    }
+  } catch {
+    messagesFailed = true;
+  }
+  if (!messagesPanelEl.hidden) renderMessagesPanel();
+}
+
+function messageRouteLabel(message: BotMessage): string {
+  return message.to ? `${message.from} → ${message.to}` : message.from;
+}
+
+/** One message row in the panel: a header button, and its first lines once opened. */
+function renderPanelMessage(message: BotMessage): HTMLElement {
+  const expanded = panelExpandedMessages.has(message.id);
+  const full = panelFullMessages.has(message.id);
+  const lines = splitMessageLines(message.body);
+  const shown = full ? lines : lines.slice(0, MESSAGE_PREVIEW_LINES);
+  const time = document.createElement("time");
+  setTime(time, message.at);
+  const head = el(
+    "button",
+    { type: "button", className: "message-head", ariaExpanded: String(expanded) },
+    [
+      el("span", { className: "message-route" }, [
+        el("span", { className: "message-from" }, [messageRouteLabel(message)]),
+        time,
+      ]),
+      el("span", { className: "message-subject" }, [message.subject]),
+    ],
+  );
+  const bodyBox = el("div", { className: "message-body" });
+  bodyBox.hidden = !expanded;
+  const text = el("p", { className: "message-text" }, [shown.join("\n")]);
+  bodyBox.append(text);
+  if (lines.length > MESSAGE_PREVIEW_LINES) {
+    const toggle = el(
+      "button",
+      { type: "button", className: "message-toggle", ariaExpanded: String(full) },
+      [full ? "Show less" : "Show more"],
+    );
+    toggle.addEventListener("click", () => {
+      const next = !panelFullMessages.has(message.id);
+      if (next) panelFullMessages.add(message.id);
+      else panelFullMessages.delete(message.id);
+      text.textContent = (next ? lines : lines.slice(0, MESSAGE_PREVIEW_LINES)).join("\n");
+      toggle.setAttribute("aria-expanded", String(next));
+      toggle.textContent = next ? "Show less" : "Show more";
+    });
+    bodyBox.append(toggle);
+  }
+  head.addEventListener("click", () => {
+    const next = !panelExpandedMessages.has(message.id);
+    if (next) panelExpandedMessages.add(message.id);
+    else panelExpandedMessages.delete(message.id);
+    bodyBox.hidden = !next;
+    head.setAttribute("aria-expanded", String(next));
+  });
+  return el("article", { className: "message-row" }, [head, bodyBox]);
+}
+
+function renderMessagesPanel() {
+  const shown = messagesFilter
+    ? messagesForCard(boardMessages, messagesFilter, items)
+    : sortBotMessages(boardMessages);
+  messagesFilterEl.hidden = messagesFilter === null;
+  if (messagesFilter) {
+    messagesFilterLabelEl.textContent = itemLabel(messagesFilter) ?? messagesFilter.id;
+  }
+  messagesStateEl.hidden = true;
+  messagesListEl.replaceChildren();
+  if (messagesFailed && !boardMessages.length) {
+    messagesStateEl.hidden = false;
+    messagesStateEl.textContent = "Could not load messages.";
+    return;
+  }
+  if (!shown.length) {
+    messagesStateEl.hidden = false;
+    messagesStateEl.textContent = messagesFilter ? "No messages for this card." : "No messages.";
+    return;
+  }
+  messagesListEl.replaceChildren(...shown.map(renderPanelMessage));
+}
+
+function openMessagesPanel() {
+  messagesPanelEl.hidden = false;
+  messagesBackdropEl.hidden = false;
+  renderMessagesPanel();
+  messagesCloseEl.focus();
+  void loadMessages();
+}
+
+/** Opens the panel filtered to one card, from its message badge. */
+function openMessagesPanelForCard(item: Item) {
+  messagesFilter = { id: item.id, owner: item.owner, number: item.number };
+  openMessagesPanel();
+}
+
+function closeMessagesPanel() {
+  if (messagesPanelEl.hidden) return;
+  messagesPanelEl.hidden = true;
+  messagesBackdropEl.hidden = true;
+  messagesButtonEl.focus();
+}
+
+messagesButtonEl.addEventListener("click", () => {
+  if (messagesPanelEl.hidden) openMessagesPanel();
+  else closeMessagesPanel();
+});
+messagesCloseEl.addEventListener("click", closeMessagesPanel);
+messagesBackdropEl.addEventListener("click", closeMessagesPanel);
+messagesClearEl.addEventListener("click", () => {
+  messagesFilter = null;
+  renderMessagesPanel();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !messagesPanelEl.hidden) {
+    event.preventDefault();
+    closeMessagesPanel();
+  }
+});
+
 function setBots(next: string[]) {
   bots = next;
   shownBots = next;
@@ -660,15 +852,16 @@ function setBots(next: string[]) {
  */
 function openPrerequisite(prerequisite: ResolvedDependency) {
   const target = chainOpenTarget(items, prerequisite);
-  openDetail(target, statusDisplayLabel(target.status), () => refresh(), openPrerequisite);
+  openDetail(target, statusDisplayLabel(target.status), () => refresh(), openPrerequisite, items);
 }
 
 // A click anywhere on a card opens its details, except on the PR link, the item ID (which
-// stays selectable so it can be copied), its copy button, or its answer controls.
+// stays selectable so it can be copied), its copy button, its answer controls, or its
+// message badge.
 boardEl.addEventListener("click", (event) => {
   const target = event.target as HTMLElement;
   if (
-    target.closest("a, .item-id, .copy-id, .answer-controls") ||
+    target.closest("a, .item-id, .copy-id, .answer-controls, .card-message-badge") ||
     window.getSelection()?.toString()
   )
     return;
@@ -684,6 +877,7 @@ boardEl.addEventListener("click", (event) => {
       COLUMNS.find((c) => c.key === item.status)?.title ?? item.status,
       () => refresh(),
       openPrerequisite,
+      items,
     );
 });
 
