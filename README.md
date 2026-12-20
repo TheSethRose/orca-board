@@ -2,13 +2,14 @@
 
 # orca-board
 
-A read-only kanban board of Orca bot items for your own machine. It shows what every bot is working on, in five columns: Needs you, In progress, Waiting, Planned and Done. It refreshes every 12 seconds.
+A kanban board of Orca bot items for your own machine. It shows what every bot is working on, in five columns: Needs you, In progress, Waiting, Planned and Done. It refreshes every 12 seconds, and you can add a card for Chief from the board itself.
 
 - Done shows items finished in the last 24 hours, by their close time, so a later comment does not bring an old item back. Canceled items are hidden. The button in the Done header collapses the column to its title and count, and the board remembers that choice in localStorage.
 - Each card shows the title, the owning bot's initials avatar and name, the item's ID next to the bot's name (the bot's name plus its item number, for example `Eng-Lead #16`), the assignee when it differs from the owner, the last change time, and the linked PR when there is one.
 - Click a card, or focus its title and press Enter or Space, to open its details: status, owner and the item's ID, assignee, done means, description, linked PRs and other links, and the history and comments, newest first. Close it with Esc, the close button or a click outside. The PR link on a card opens the PR instead.
 - Filter by one or more bots, or pick All to see every bot. Column counts follow the filter. The choice is kept in the URL (`?bot=atlas,nova`) and in localStorage, so it stays after a reload. When both are set, the URL wins. Old `?bot=<name>` links still work, and names of bots that no longer have items are ignored.
-- The server runs the Orca CLI. The browser only calls `/api/items` and `/api/items/<id>`. Nothing on the board can change an item.
+- Click **New card** (top right) to add a card for Chief: a title (required) and optional details in markdown. On save the server creates the item for Chief and tries to wake Chief straight away (see [Adding a card](#adding-a-card)). Editing or closing an existing item still isn't possible from the board.
+- The server runs the Orca CLI. The browser only calls `/api/items` and `/api/items/<id>`; the one write is the `POST /api/items` above, and it only accepts requests from your own machine.
 
 The screenshot uses the fake data in `fixtures/items.json`.
 
@@ -65,14 +66,15 @@ Do not start the board with `nohup` or `bun run start` while the service is load
 
 ## Environment variables
 
-| Name                        | Default                                         | What it does                                                                      |
-| --------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------- |
-| `ORCA_CLI`                  | `$ORCA_CLI_COMMAND`, then `orca`                | Path or name of the Orca CLI.                                                     |
-| `ORCA_CLI_TIMEOUT_MS`       | `20000`                                         | How long one CLI call may take before the board shows an error.                   |
-| `ORCA_READ_TIMEOUT_MS`      | `25000`                                         | How long a full read (bot list and every page) may take before it is stopped.     |
-| `ORCA_BOARD_FIXTURE`        | unset                                           | Path to a JSON array of `orca bot item list --json` pages. Skips the CLI.         |
-| `ORCA_BOARD_DETAIL_FIXTURE` | `item-detail.json` next to `ORCA_BOARD_FIXTURE` | Path to fake item details, keyed by item id. Used only with `ORCA_BOARD_FIXTURE`. |
-| `PORT`                      | `4317`                                          | Port to listen on.                                                                |
+| Name                        | Default                                         | What it does                                                                         |
+| --------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `ORCA_CLI`                  | `$ORCA_CLI_COMMAND`, then `orca`                | Path or name of the Orca CLI.                                                        |
+| `ORCA_CLI_TIMEOUT_MS`       | `20000`                                         | How long one CLI call may take before the board shows an error.                      |
+| `ORCA_READ_TIMEOUT_MS`      | `25000`                                         | How long a full read (bot list and every page) may take before it is stopped.        |
+| `ORCA_BOARD_FIXTURE`        | unset                                           | Path to a JSON array of `orca bot item list --json` pages. Skips the CLI.            |
+| `ORCA_BOARD_WAKE_URL_FILE`  | `~/.config/orca-board/wake-url`                 | File read on each new card to get Chief's wake URL. Tests point this at a temp file. |
+| `ORCA_BOARD_DETAIL_FIXTURE` | `item-detail.json` next to `ORCA_BOARD_FIXTURE` | Path to fake item details, keyed by item id. Used only with `ORCA_BOARD_FIXTURE`.    |
+| `PORT`                      | `4317`                                          | Port to listen on.                                                                   |
 
 ## How it reads items
 
@@ -89,6 +91,25 @@ Opening a card's details runs one read-only command for that item:
 ```sh
 orca bot item show --id <id> --json
 ```
+
+## Adding a card
+
+Click **New card**, give it a title (required) and, if you want, details in markdown, then click **Save card**. The server creates an Orca item owned by Chief, with your title as its title, your details as its description, and the done-means "Chief routes it and links the work":
+
+```sh
+orca bot item add --title <text> [--description <markdown>] --done-means "Chief routes it and links the work" --for bot:Chief --json
+```
+
+It then reads the wake URL from `~/.config/orca-board/wake-url` (read fresh on each save, so changing the file needs no restart) and, when the file has a URL, sends Chief one POST with this JSON:
+
+```json
+{ "bot": "Chief", "number": 123, "title": "Example title" }
+```
+
+- If that POST succeeds, the board says: "Saved. Chief has been woken."
+- If the wake file is missing or empty, or the POST fails or times out, the card is still saved and the board says: "Saved. Chief will pick it up at the next sweep."
+
+The server listens on 127.0.0.1 only, and the save endpoint also rejects any request that did not come from this machine. The wake URL itself lives only in that file on this machine; it is never shown on the board.
 
 ## Tests
 

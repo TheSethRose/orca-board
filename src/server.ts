@@ -1,6 +1,7 @@
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { BunRequest } from "bun";
-import type { ItemsResponse } from "./board";
+import type { Item, ItemsResponse } from "./board";
 import index from "./client/index.html";
 import {
   type ItemDetail,
@@ -10,6 +11,18 @@ import {
   readDetailFixture,
 } from "./detail";
 import { readFixture } from "./fixture";
+import {
+  CHIEF_DONE_MEANS,
+  CreateUncertainError,
+  createChiefItem,
+  isLoopbackAddress,
+  type NewCardInput,
+  type NewCardResponse,
+  NewCardValidationError,
+  parseNewCardInput,
+  readWakeUrl,
+  wakeChief,
+} from "./new-card";
 import {
   fetchAllItems,
   fetchItemDetail,
@@ -26,6 +39,10 @@ const FIXTURE = process.env.ORCA_BOARD_FIXTURE && resolve(process.env.ORCA_BOARD
 const DETAIL_FIXTURE =
   FIXTURE &&
   resolve(process.env.ORCA_BOARD_DETAIL_FIXTURE || join(dirname(FIXTURE), "item-detail.json"));
+/** Where the wake URL lives; read again on every new card, so a change needs no restart. */
+const WAKE_URL_FILE = process.env.ORCA_BOARD_WAKE_URL_FILE
+  ? resolve(process.env.ORCA_BOARD_WAKE_URL_FILE)
+  : join(homedir(), ".config", "orca-board", "wake-url");
 const TIMEOUT_MS = Number(process.env.ORCA_CLI_TIMEOUT_MS ?? 20_000);
 const READ_TIMEOUT_MS = Number(process.env.ORCA_READ_TIMEOUT_MS ?? READ_DEADLINE_MS);
 /** Several open tabs share one CLI read inside this window. */
@@ -36,19 +53,79 @@ const DETAIL_CACHE_MS = 3_000;
 const PRODUCTION = process.env.NODE_ENV === "production";
 const run = spawnRunner(CLI, TIMEOUT_MS);
 
+/** Cards added while in fixture mode, kept in memory so the board shows them after a refresh. */
+const fixtureCreated: Item[] = [];
+/** Details for fixture-created cards, keyed by uid, so their detail modal works too. */
+const fixtureCreatedDetails = new Map<string, ItemDetail>();
+
 async function load(): Promise<ReadResult> {
   if (FIXTURE) {
-    return readFixture(await Bun.file(FIXTURE).text(), Date.now());
+    const base = await readFixture(await Bun.file(FIXTURE).text(), Date.now());
+    return { ...base, items: [...base.items, ...fixtureCreated] };
   }
   return fetchAllItems(run, { deadlineMs: READ_TIMEOUT_MS });
 }
 
+function createFixtureItem(input: NewCardInput): number {
+  const number = 999 - fixtureCreated.length;
+  const uid = `itm_new_${number}`;
+  const changedAt = Date.now();
+  fixtureCreated.push({
+    id: uid,
+    number,
+    title: input.title,
+    status: "planned",
+    owner: "Chief",
+    assignee: null,
+    doneMeans: CHIEF_DONE_MEANS,
+    changedAt,
+    closedAt: null,
+    pr: null,
+  });
+  fixtureCreatedDetails.set(uid, {
+    id: uid,
+    title: input.title,
+    status: "planned",
+    statusLabel: "Planned",
+    number,
+    owner: "Chief",
+    assignee: null,
+    changedAt,
+    doneMeans: CHIEF_DONE_MEANS,
+    description: input.details.trim() ? input.details : null,
+    prs: [],
+    links: [],
+    history: [
+      {
+        id: "e1",
+        kind: "created",
+        text: "Created in Planned.",
+        author: "You",
+        authorKind: "you",
+        at: changedAt,
+      },
+    ],
+  });
+  return number;
+}
+
 let cached: { at: number; body: ItemsResponse } | null = null;
-let inFlight: Promise<ItemsResponse> | null = null;
+let inFlight: { generation: number; promise: Promise<ItemsResponse> } | null = null;
+/** Bumped on every successful save, so a read that started before the save cannot refill the cache. */
+let readGeneration = 0;
+
+function invalidateReads() {
+  readGeneration++;
+  cached = null;
+  inFlight = null;
+}
 
 async function items(): Promise<ItemsResponse> {
   if (cached && Date.now() - cached.at < CACHE_MS) return cached.body;
-  inFlight ??= load()
+  if (inFlight && inFlight.generation === readGeneration) return inFlight.promise;
+  const generation = readGeneration;
+  const holder: { promise?: Promise<ItemsResponse> } = {};
+  const promise = load()
     .then(
       ({ items, warning }): ItemsResponse => ({
         ok: true,
@@ -63,14 +140,21 @@ async function items(): Promise<ItemsResponse> {
       return { ok: false, error: message, fetchedAt: Date.now() };
     })
     .then((body) => {
-      cached = { at: Date.now(), body };
-      inFlight = null;
+      // A save landed while this read ran: serve these callers, but cache nothing stale.
+      if (generation === readGeneration) cached = { at: Date.now(), body };
+      if (inFlight?.promise === holder.promise) inFlight = null;
       return body;
     });
-  return inFlight;
+  holder.promise = promise;
+  inFlight = { generation, promise };
+  return promise;
 }
 
 async function loadDetail(uid: string): Promise<ItemDetail> {
+  if (FIXTURE) {
+    const made = fixtureCreatedDetails.get(uid);
+    if (made) return made;
+  }
   if (FIXTURE && DETAIL_FIXTURE) {
     // The cached list read gives the card's shifted time, so the details match the card.
     const [list, details] = await Promise.all([items(), Bun.file(DETAIL_FIXTURE).text()]);
@@ -117,6 +201,75 @@ async function itemDetail(uid: string): Promise<DetailReply> {
   return pending;
 }
 
+/** A browser save must come from this board's own origin. No Origin header (curl) is fine. */
+function hasForeignOrigin(req: Request): boolean {
+  const origin = req.headers.get("origin");
+  if (!origin) return false;
+  const host = (req.headers.get("host") ?? "").toLowerCase();
+  return origin.toLowerCase() !== `http://${host}`;
+}
+
+function isJsonRequest(req: Request): boolean {
+  const type = (req.headers.get("content-type") ?? "").toLowerCase();
+  return type.split(";")[0]?.trim() === "application/json";
+}
+
+/**
+ * Handles POST /api/items: rejects foreign origins and non-JSON bodies, validates the title,
+ * creates Chief's item (or a fixture card in fixture mode), then tries to wake Chief. In
+ * fixture mode no wake file is read and nothing is sent. A missing or failing wake still
+ * counts as saved.
+ */
+async function createCard(req: Request): Promise<Response> {
+  const headers = { "cache-control": "no-store" };
+  const json = (status: number, body: NewCardResponse) => Response.json(body, { status, headers });
+  if (hasForeignOrigin(req)) {
+    return json(403, { ok: false, error: "This save did not come from the board page." });
+  }
+  if (!isJsonRequest(req)) {
+    return json(415, { ok: false, error: "Send the save as JSON." });
+  }
+  let input: NewCardInput;
+  try {
+    input = parseNewCardInput(await req.json().catch(() => null));
+  } catch (error) {
+    const message =
+      error instanceof NewCardValidationError
+        ? error.message
+        : "Send the title and details as JSON.";
+    return json(400, { ok: false, error: message });
+  }
+  let number: number;
+  try {
+    number = FIXTURE ? createFixtureItem(input) : await createChiefItem(run, input);
+  } catch (error) {
+    if (error instanceof CreateUncertainError) {
+      console.error(
+        "[orca-board] The new card reply could not be read after a successful CLI exit.",
+      );
+      // The item may exist, so drop any pre-save list read exactly like a confirmed save.
+      // No wake attempt here: the item number is unknown.
+      invalidateReads();
+      return json(502, {
+        ok: false,
+        error: "This card may already have been saved. Check the board before trying again.",
+        code: "uncertain",
+      });
+    }
+    console.error("[orca-board] Could not create the new card item.");
+    return json(502, { ok: false, error: "Could not save the card. Try again." });
+  }
+  // The board refreshes right after a save, so never serve a pre-save read again,
+  // not even one that is still in flight.
+  invalidateReads();
+  let woken = false;
+  if (!FIXTURE) {
+    const wakeUrl = await readWakeUrl(WAKE_URL_FILE);
+    woken = wakeUrl ? await wakeChief({ url: wakeUrl, number, title: input.title }) : false;
+  }
+  return json(201, { ok: true, number, title: input.title, woken });
+}
+
 /**
  * Blocks DNS rebinding: a page on another site can point its own hostname at 127.0.0.1, but the
  * browser still sends that hostname in the Host header, so only loopback names are served.
@@ -129,6 +282,11 @@ const ALLOWED_HOSTS = new Set(
 
 function isLoopbackHost(req: Request): boolean {
   return ALLOWED_HOSTS.has((req.headers.get("host") ?? "").toLowerCase());
+}
+
+/** The peer address itself must be loopback too, not only the Host header. */
+function isLoopbackRequest(req: Request): boolean {
+  return isLoopbackAddress(server.requestIP(req)?.address);
 }
 
 const forbidden = () => new Response("Forbidden host", { status: 403 });
@@ -160,6 +318,10 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
           status: body.ok ? 200 : 502,
           headers: { "cache-control": "no-store" },
         });
+      },
+      POST: async (req) => {
+        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        return createCard(req);
       },
     },
     "/api/items/:uid": {

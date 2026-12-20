@@ -129,6 +129,56 @@ svg {
   color: var(--ink);
 }
 
+.new-card-button,
+.button-primary,
+.button-secondary {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.new-card-button,
+.button-primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: light-dark(oklch(1 0 0), oklch(0.18 0.02 170));
+}
+
+.new-card-button:hover,
+.button-primary:hover {
+  filter: brightness(1.06);
+}
+
+.button-secondary {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.button-secondary:hover {
+  border-color: var(--ink-soft);
+}
+
+.new-card-button:focus-visible,
+.button-primary:focus-visible,
+.button-secondary:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.button-primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.saved-notice {
+  border: 1px solid var(--line);
+}
+
 .updated {
   margin: 0;
   color: var(--ink-soft);
@@ -676,6 +726,72 @@ svg {
   overflow-wrap: anywhere;
 }
 
+/* New card modal */
+
+.new-card-dialog[data-slot="dialog-content"] {
+  width: min(32rem, calc(100vw - 2 * var(--space-4)));
+}
+
+.new-card-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.field label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.field input,
+.field textarea {
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+.field textarea {
+  resize: vertical;
+  min-height: 6rem;
+}
+
+.field input:focus-visible,
+.field textarea:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.form-error {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--urgent-line);
+  border-radius: var(--radius);
+  background: var(--urgent-wash);
+  color: var(--urgent);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.form-error[hidden] {
+  display: none;
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
 .detail-list,
 .history {
   margin: 0;
@@ -764,6 +880,9 @@ svg {
 @media (pointer: coarse) {
   .pr,
   .column-toggle,
+  .new-card-button,
+  .button-primary,
+  .button-secondary,
   .filter [data-slot="toggle"].chip {
     min-height: 44px;
   }
