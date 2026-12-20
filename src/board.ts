@@ -343,6 +343,14 @@ export const WORKER_STATE_LABELS: Record<WorkerState, string> = {
  * plain text. A null dispatch id is self work by the owning bot itself, with no dispatch
  * behind it. No summary exists for an item with no linked workers that is not self work:
  * those items stay unclassified and show no worker line.
+ *
+ * `pr` is the one pull request the summary shows, from the most recent dispatch row
+ * that carries one. `prs` is present only when the worker's dispatches (its retries)
+ * carry more than one distinct pull request between them: every distinct PR across
+ * all of the worker's rows, in row order. Retries summarize to one worker for
+ * display, but a newer retry must never hide a distinct PR an older dispatch
+ * linked, so checks that ask whether any linked PR is still open read `prs`
+ * wherever it is present, together with `pr`.
  */
 export interface WorkerSummary {
   dispatchId: string | null;
@@ -358,6 +366,8 @@ export interface WorkerSummary {
   startedAt: number | null;
   settledAt: number | null;
   pr: { number: number; url: string; state?: string | null } | null;
+  /** Every distinct pull request across this worker's dispatches, present only when there is more than one. */
+  prs?: { number: number; url: string; state?: string | null }[];
 }
 
 /**
@@ -529,6 +539,15 @@ export function summarizeWorkers(
     const state = classifyWorkerState(own.state);
     const started = ordered.flatMap((row) => (row.startedAt === null ? [] : [row.startedAt]));
     const settled = ordered.flatMap((row) => (row.settledAt === null ? [] : [row.settledAt]));
+    // Distinct PRs survive the retry merge by URL: the same PR linked on several
+    // rows is one PR, and a newer retry's PR never replaces an older distinct one.
+    const distinctPrs: NonNullable<WorkerSummary["pr"]>[] = [];
+    const seenPrUrls = new Set<string>();
+    for (const row of ordered) {
+      if (row.pr === null || seenPrUrls.has(row.pr.url)) continue;
+      seenPrUrls.add(row.pr.url);
+      distinctPrs.push(row.pr);
+    }
     return {
       dispatchId,
       agent: pick("agent") as string | null,
@@ -543,6 +562,9 @@ export function summarizeWorkers(
       startedAt: started.length ? Math.min(...started) : null,
       settledAt: settled.length ? Math.max(...settled) : null,
       pr: pick("pr") as WorkerSummary["pr"],
+      // Present only when retries carried distinct PRs, so a single-PR worker
+      // keeps the exact summary shape it had before.
+      ...(distinctPrs.length > 1 ? { prs: distinctPrs } : {}),
     };
   });
   if (!summaries.length) {

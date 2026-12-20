@@ -1157,6 +1157,8 @@ function createPicker(config: {
   button: HTMLButtonElement;
   list: HTMLElement;
   render: () => void;
+  /** Runs when this picker opens, before it renders, so the caller can close any other overlay view first. */
+  onOpen?: () => void;
 }): Picker {
   const picker: Picker = {
     panel: config.panel,
@@ -1178,6 +1180,7 @@ function createPicker(config: {
     for (const other of pickers) {
       if (other !== picker) other.close(false);
     }
+    config.onOpen?.();
     config.render();
     positionPicker(config.panel, config.button);
     const first = config.list.querySelector<HTMLInputElement>('input[type="checkbox"]');
@@ -1224,11 +1227,18 @@ createPicker({
   list: hideBotsListEl,
   render: renderHideBotsPicker,
 });
-createPicker({
+const snoozedPicker = createPicker({
   panel: snoozedPanelEl,
   button: snoozedButtonEl,
   list: snoozedListEl,
   render: renderSnoozedList,
+  // Snoozed joins the exclusive overlay views: opening it closes Stale,
+  // Decisions, and Search first, through their own restore paths.
+  onOpen: () => {
+    staleView?.close();
+    decisionsView?.close();
+    searchView?.close(false);
+  },
 });
 
 function clearDropIndicator() {
@@ -1544,9 +1554,14 @@ try {
     getItems: () => items,
     boardEl,
     openItem: (item) => openDetailReadOnly(readOnlyDetail(item, items)),
-    // The overlay views are mutually exclusive: opening Decisions closes Stale
-    // first, through its own restore path, before Decisions captures the board.
-    onOpen: () => staleView?.close(),
+    // The overlay views are mutually exclusive: opening Decisions closes Stale,
+    // Search, and Snoozed first, through their own restore paths, before
+    // Decisions captures the board.
+    onOpen: () => {
+      staleView?.close();
+      searchView?.close(false);
+      snoozedPicker.close(false);
+    },
     ...boardViewControls(),
   });
 } catch (error) {
@@ -1561,6 +1576,13 @@ try {
     getItems: () => items,
     openItem: (item) =>
       openDetail(item, statusDisplayLabel(item.status), () => refresh(), openPrerequisite, items),
+    // Opening Search closes Stale, Decisions, and Snoozed first, through their
+    // own restore paths, so the panel never stacks over a hidden board.
+    onOpen: () => {
+      staleView?.close();
+      decisionsView?.close();
+      snoozedPicker.close(false);
+    },
   });
 } catch (error) {
   console.error(
@@ -1580,9 +1602,13 @@ try {
       staleDays = days;
       writeLocal(STALE_DAYS_KEY, String(days));
     },
-    // Opening Stale closes Decisions first, through its own restore path,
-    // before Stale captures the board.
-    onOpen: () => decisionsView?.close(),
+    // Opening Stale closes Decisions, Search, and Snoozed first, through their
+    // own restore paths, before Stale captures the board.
+    onOpen: () => {
+      decisionsView?.close();
+      searchView?.close(false);
+      snoozedPicker.close(false);
+    },
     ...boardViewControls(),
   });
 } catch (error) {

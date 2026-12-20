@@ -198,6 +198,29 @@ describe("header search panel", () => {
     expect(focused?.className).toContain("search-open");
   });
 
+  test("onOpen runs once when the panel opens from closed, and the close handle closes it", () => {
+    const world = makeWorld();
+    let opens = 0;
+    const view = initSearch({
+      getItems: () => [oldDone],
+      openItem: () => {},
+      onOpen: () => {
+        opens++;
+      },
+    });
+    type(world, "106");
+    type(world, "1066");
+    expect(opens).toBe(1);
+    expect(world.panel.hidden).toBe(false);
+    view.close(false);
+    expect(world.panel.hidden).toBe(true);
+    type(world, "106");
+    expect(opens).toBe(2);
+    view.close(true);
+    expect(world.panel.hidden).toBe(true);
+    expect((world.doc as unknown as { activeElement: unknown }).activeElement).toBe(world.input);
+  });
+
   test("Escape closes the panel and returns focus to the search box", () => {
     const world = makeWorld();
     initSearch({ getItems: () => [oldDone], openItem: () => {} });

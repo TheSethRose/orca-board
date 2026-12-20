@@ -470,3 +470,99 @@ describe("pull request state in the board load", () => {
     expect(card && staleEntries([card], { now, days: 7 })).toEqual([]);
   });
 });
+
+describe("distinct worker PRs across retry dispatches", () => {
+  // Two dispatches of one worker (an original and its retry, linked by id):
+  // the older row settled earlier, the retry is the worker's latest dispatch.
+  const pageWithRetryPrs = (olderState: string | undefined, latestState: string | undefined) =>
+    parsePage(
+      JSON.stringify({
+        ok: true,
+        result: {
+          items: [
+            {
+              uid: "itm_retry",
+              number: 3,
+              owner: { name: "atlas" },
+              title: "Work with retry PRs",
+              status: "in_progress",
+              lastActivityAt: now - 20 * DAY,
+              links: [
+                {
+                  kind: "dispatch",
+                  ref: "ctx_orig",
+                  latest: "ctx_retry",
+                  title: "Retry work",
+                  state: "completed",
+                  agent: "opencode",
+                  startedAt: now - 25 * DAY,
+                  settledAt: now - 24 * DAY,
+                  report: null,
+                  reason: null,
+                  pr: {
+                    number: 11,
+                    url: "https://github.com/acme/web/pull/11",
+                    ...(olderState === undefined ? {} : { state: olderState }),
+                  },
+                },
+                {
+                  kind: "dispatch",
+                  ref: "ctx_retry",
+                  latest: "ctx_retry",
+                  title: "Retry work",
+                  state: "completed",
+                  agent: "opencode",
+                  startedAt: now - 20 * DAY,
+                  settledAt: now - 19 * DAY,
+                  report: null,
+                  reason: null,
+                  pr: {
+                    number: 12,
+                    url: "https://github.com/acme/web/pull/12",
+                    ...(latestState === undefined ? {} : { state: latestState }),
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    ).items[0];
+
+  test("the summary keeps distinct PRs from every dispatch, with the latest retry PR as the shown one", () => {
+    const card = pageWithRetryPrs("open", "closed");
+    expect(card?.workers).toHaveLength(1);
+    expect(card?.workers?.[0]?.pr?.state).toBe("closed");
+    expect(card?.workers?.[0]?.prs?.map((pr) => pr.state)).toEqual(["open", "closed"]);
+  });
+
+  test("closed on the latest retry does not hide an open PR on the older dispatch", () => {
+    const card = pageWithRetryPrs("open", "closed");
+    expect(card && staleEntries([card], { now, days: 7 })).toEqual([]);
+  });
+
+  test("open on the latest dispatch still excludes beside a closed older PR", () => {
+    const card = pageWithRetryPrs("closed", "open");
+    expect(card && staleEntries([card], { now, days: 7 })).toEqual([]);
+  });
+
+  test("merged and closed across all dispatches leaves the card eligible", () => {
+    const card = pageWithRetryPrs("merged", "closed");
+    expect(ids(card ? staleEntries([card], { now, days: 7 }) : [])).toEqual(["itm_retry"]);
+  });
+
+  test("a no-state PR on the older dispatch excludes when it is the only PR evidence on that dispatch", () => {
+    const card = pageWithRetryPrs(undefined, "closed");
+    expect(card?.workers?.[0]?.prs?.[0]).toEqual({
+      number: 11,
+      url: "https://github.com/acme/web/pull/11",
+    });
+    expect(card && staleEntries([card], { now, days: 7 })).toEqual([]);
+  });
+
+  test("distinct closed PRs on both dispatches stay two PRs and leave the card eligible", () => {
+    const card = pageWithRetryPrs("closed", "closed");
+    expect(card?.workers?.[0]?.prs).toHaveLength(2);
+    expect(ids(card ? staleEntries([card], { now, days: 7 }) : [])).toEqual(["itm_retry"]);
+  });
+});

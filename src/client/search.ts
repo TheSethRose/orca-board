@@ -15,6 +15,14 @@ export interface SearchConfig {
   getItems: () => readonly Item[];
   /** Opens one item's normal details. Search itself never changes board state. */
   openItem: (item: Item) => void;
+  /**
+   * Runs when the panel opens from closed, before it is shown, so the caller can
+   * close any other overlay view first through its own restore path. The overlay
+   * views (Stale, Decisions, Search, Snoozed) are mutually exclusive: exactly one
+   * is open at a time. Typing more while the panel is already open does not run
+   * it again.
+   */
+  onOpen?: () => void;
 }
 
 /**
@@ -26,14 +34,17 @@ export interface SearchConfig {
  * optional by design: missing elements give a no-op handle, like the
  * decisions view.
  */
-export function initSearch(config: SearchConfig): { update: () => void } {
+export function initSearch(config: SearchConfig): {
+  update: () => void;
+  close: (returnFocus: boolean) => void;
+} {
   const input = document.getElementById("board-search") as HTMLInputElement | null;
   const panel = document.getElementById("search-panel") as HTMLElement | null;
   const state = document.getElementById("search-state") as HTMLElement | null;
   const list = document.getElementById("search-list") as HTMLElement | null;
   const detailEl = document.getElementById("detail") as DialogEl | null;
   if (!input || !panel || !state || !list) {
-    return { update: () => {} };
+    return { update: () => {}, close: () => {} };
   }
   const searchInput = input as HTMLInputElement;
   const searchPanel = panel as HTMLElement;
@@ -54,6 +65,13 @@ export function initSearch(config: SearchConfig): { update: () => void } {
   }
 
   function showPanel() {
+    if (!searchPanel.hidden) {
+      render();
+      return;
+    }
+    // Opening from closed: close any other overlay view first (see onOpen), so
+    // the search panel never stacks over a view that hid the board.
+    config.onOpen?.();
     searchPanel.hidden = false;
     render();
   }
@@ -184,6 +202,8 @@ export function initSearch(config: SearchConfig): { update: () => void } {
   });
 
   return {
+    /** Closes the panel, with or without returning focus to the search box. No-op when it is not open. */
+    close: closePanel,
     /** Re-renders the results from the loaded items while the panel is showing. */
     update: () => {
       if (isOpen()) render();

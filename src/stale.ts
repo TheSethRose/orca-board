@@ -72,14 +72,18 @@ function prExcludes(pr: PrRef): boolean {
  * Whether any pull request linked to the card excludes it. Every linked PR counts,
  * in either order: later entries in the load's PR list and PRs linked through
  * workers are judged the same as the card's first PR, so a finished first PR can
- * never hide a still-open later one. Only when every linked PR is merged or closed
- * (or there are none) does this pass, and a linked PR with no state carried counts
- * as not finished wherever it sits in the list.
+ * never hide a still-open later one. Through a worker, every distinct PR across
+ * all of its dispatches counts (see WorkerSummary.prs), so a closed PR on the
+ * latest retry never hides a distinct open PR an older dispatch linked. Only
+ * when every linked PR is merged or closed (or there are none) does this pass,
+ * and a linked PR with no state carried counts as not finished wherever it sits.
  */
 function hasExcludingPr(item: Item): boolean {
   const linked = item.prs ?? (item.pr ? [item.pr] : []);
   if (linked.some((pr) => prExcludes(pr))) return true;
-  return (item.workers ?? []).some((worker) => prExcludes(worker.pr));
+  return (item.workers ?? []).some(
+    (worker) => prExcludes(worker.pr) || (worker.prs ?? []).some((pr) => prExcludes(pr)),
+  );
 }
 
 /** Whether a live worker is on the card: a worker still running, and no other state. */

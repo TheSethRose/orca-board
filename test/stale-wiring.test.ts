@@ -5,18 +5,21 @@ import { join } from "node:path";
 
 /**
  * End-to-end UI proof for the stale view lifecycle, through the real client
- * entry. Like the search wiring test, the driver runs in a child Bun process
- * so booting the real entry cannot bind shared modules to this harness for
- * later files. In the child, the driver gives the real entry a small fake
- * DOM, stubbed reads routed by URL, and a fixed clock, then drives the real
- * header buttons: the Stale count and days box, opening a row and returning
- * to the list, switching between Stale and Decisions in both orders, a
- * refresh while the stale list is open, and closing back to a board with its
- * filter, scroll, and focus restored. Removing the stale header wiring from
- * the client entry fails this test.
+ * entry and the shipped index.html markup. Like the search wiring test, the
+ * driver runs in a child Bun process so booting the real entry cannot bind
+ * shared modules to this harness for later files, in any suite order. In the
+ * child, the driver builds its DOM from the real page (nothing is invented
+ * for ids the page does not carry), stubs reads routed by URL, fixes the
+ * clock, then drives the real header buttons: the Stale count and days box,
+ * opening a row and returning to the list, switching between Stale,
+ * Decisions, Search, and Snoozed in both orders, a non-default board state
+ * (a bot filter set and a column hidden) intact on every close, and a
+ * refresh while the stale list is open. Deleting the header button from the
+ * markup or the stale wiring from the client entry fails this test.
  */
 const driverSource = `
 import { mock } from "bun:test";
+import { readFileSync } from "node:fs";
 
 type Listener = (event: never) => void;
 
@@ -326,9 +329,13 @@ class FakeDocument {
   }
 
   getElementById(id: string): FakeElement | null {
-    const existing = this.byId.get(id);
-    if (existing) return existing;
-    return this.register(id, this.createElement("div"));
+    const stack: FakeElement[] = [this.body];
+    while (stack.length) {
+      const node = stack.pop() as FakeElement;
+      if ((node as unknown as { _id?: string })._id === id) return node;
+      for (const child of node.children) stack.push(child);
+    }
+    return null;
   }
 
   addEventListener(type: string, listener: Listener) {
@@ -369,11 +376,73 @@ const fetchLog: string[] = [];
 const historyUrls: string[] = [];
 const scheduled: { callback: () => void }[] = [];
 
+
+const INDEX_PATH = "__INDEX_PATH__";
+
+/**
+ * Builds the fake tree from the shipped index.html: elements, attributes,
+ * hidden flags, input values, and text, with the body children moved under
+ * the fake document body. Nothing is invented for ids the page does not
+ * carry, so deleting markup the entry needs fails the boot below.
+ */
+function buildFromMarkup(doc: FakeDocument, html: string) {
+  const VOID_TAGS = new Set(["meta", "link", "input", "br", "hr", "img"]);
+  const root = doc.createElement("html");
+  const stack: FakeElement[] = [root];
+  const tokenRe =
+    /<!--[\\s\\S]*?-->|<!doctype[^>]*>|<(\\/?)([a-zA-Z][\\w-]*)((?:\\s+[a-zA-Z][\\w-]*(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+))?)*)\\s*(\\/?)>|([^<]+)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(html)) !== null) {
+    const text = match[5];
+    if (text !== undefined) {
+      const trimmed = text.trim();
+      if (trimmed) (stack[stack.length - 1] as FakeElement).append(trimmed);
+      continue;
+    }
+    const tagRaw = match[2];
+    if (!tagRaw) continue;
+    const tag = tagRaw.toLowerCase();
+    if (match[1] === "/") {
+      for (let i = stack.length - 1; i > 0; i--) {
+        if ((stack[i] as FakeElement).tagName.toLowerCase() === tag) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+    const element = doc.createElement(tag);
+    const attrsRaw = match[3] ?? "";
+    const attrRe = /([a-zA-Z][\\w-]*)(?:\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+)))?/g;
+    let attr: RegExpExecArray | null;
+    while ((attr = attrRe.exec(attrsRaw)) !== null) {
+      const name = (attr[1] as string).toLowerCase();
+      const value = attr[2] ?? attr[3] ?? attr[4] ?? "";
+      element.setAttribute(name, value);
+      if (name === "id") (element as unknown as { _id: string })._id = value;
+      if (name === "class") element.className = value;
+      if (name === "hidden") element.hidden = true;
+      if (name === "value") element.value = value;
+    }
+    (stack[stack.length - 1] as FakeElement).append(element);
+    if (!VOID_TAGS.has(tag) && match[4] !== "/") stack.push(element);
+  }
+  let body: FakeElement | null = null;
+  const walk: FakeElement[] = [root];
+  while (walk.length) {
+    const node = walk.pop() as FakeElement;
+    if (node.tagName.toLowerCase() === "body") {
+      body = node;
+      break;
+    }
+    for (const child of node.children) walk.push(child);
+  }
+  if (!body) throw new Error("index.html carries no body element");
+  for (const child of [...body.children]) doc.body.append(child);
+}
+
 const doc = new FakeDocument();
-const filterEl = doc.register("bot-filter", doc.createElement("ui-toggle-group"));
-const allToggle = doc.createElement("ui-toggle");
-allToggle.setAttribute("value", "*");
-filterEl.append(allToggle);
+buildFromMarkup(doc, readFileSync(INDEX_PATH, "utf8"));
 const detailEl = doc.getElementById("detail") as FakeElement;
 detailEl.api = {
   open: () => {
@@ -383,10 +452,6 @@ detailEl.api = {
     detailEl.open = false;
   },
 };
-doc.getElementById("search-panel");
-(doc.getElementById("search-panel") as FakeElement).hidden = true;
-(doc.getElementById("stale-view") as FakeElement).hidden = true;
-(doc.getElementById("decisions-view") as FakeElement).hidden = true;
 
 function makeItem(over: Record<string, unknown>) {
   return {
@@ -470,6 +535,17 @@ let itemsPayload = {
       lastActivityAt: T0 - 20 * DAY,
       createdAt: T0 - 21 * DAY,
     }),
+    makeItem({
+      id: "itm_snoozed",
+      number: 206,
+      title: "Snoozed future card",
+      status: "planned",
+      owner: "nova",
+      snoozedUntil: T0 + DAY,
+      changedAt: T0 - 2 * DAY,
+      lastActivityAt: T0 - 2 * DAY,
+      createdAt: T0 - 3 * DAY,
+    }),
   ],
 };
 
@@ -518,8 +594,6 @@ const detailPayload = {
 
 function bodyFor(url: string) {
   if (url === "/api/items") return itemsPayload;
-  // History paging on newer bases reads the first page with a limit query, so
-  // match the item read by prefix and serve this payload either way.
   if (url.startsWith("/api/items/itm_stale")) return detailPayload;
   if (url === "/api/messages") return { ok: true, messages: [], fetchedAt: T0 };
   throw new Error("unexpected read " + url);
@@ -598,7 +672,11 @@ async function flush() {
   for (let i = 0; i < 60; i++) await Promise.resolve();
 }
 
-const byId = (id: string) => doc.getElementById(id) as FakeElement;
+const byId = (id: string) => {
+  const found = doc.getElementById(id);
+  if (!found) throw new Error("missing element #" + id + " in the real markup");
+  return found;
+};
 const click = { type: "click", preventDefault() {}, stopPropagation() {} };
 
 function section(key: string): FakeElement {
@@ -619,10 +697,19 @@ try {
   await import("__MAIN_PATH__");
   await flush();
   check("boot first read", fetchLog[0], "/api/items");
+  const bootStaleButton = byId("stale-open");
+  check("stale button tag from markup", bootStaleButton.tagName.toUpperCase(), "BUTTON");
+  if (!bootStaleButton.textContent.includes("Stale")) throw new Error("header button lost its Stale label: " + bootStaleButton.textContent);
   check("stale count at boot", byId("stale-count").textContent, "1");
   check("decisions count at boot", byId("decisions-count").textContent, "1");
+  if (!byId("snoozed-open").textContent.includes("Snoozed 1")) throw new Error("snoozed count at boot: " + byId("snoozed-open").textContent);
   check("stale hidden at boot", byId("stale-view").hidden, true);
-  console.log("STEP boot stale=1 decisions=1");
+  check("decisions hidden at boot", byId("decisions-view").hidden, true);
+  check("search hidden at boot", byId("search-panel").hidden, true);
+  check("snoozed hidden at boot", byId("snoozed-panel").hidden, true);
+  check("waiting column hidden at boot", sectionKeys().includes("waiting"), false);
+  check("planned count at boot", countOf("planned"), "1");
+  console.log("STEP boot real-markup stale=1 decisions=1 snoozed=1");
 
   const board = byId("board");
   const firstCard = board.querySelector(".card");
@@ -632,6 +719,19 @@ try {
   firstCardButton.focus();
   board.scrollLeft = 137;
   board.scrollTop = 42;
+
+  function checkBoardIntact(label: string) {
+    check(label + " board visible", board.hidden, false);
+    check(label + " stale hidden", byId("stale-view").hidden, true);
+    check(label + " decisions hidden", byId("decisions-view").hidden, true);
+    check(label + " search hidden", byId("search-panel").hidden, true);
+    check(label + " snoozed hidden", byId("snoozed-panel").hidden, true);
+    check(label + " board scrollLeft", board.scrollLeft, 137);
+    check(label + " board scrollTop", board.scrollTop, 42);
+    check(label + " window scroll", (globals.window as { scrollY: number }).scrollY, 55);
+    check(label + " waiting still hidden", sectionKeys().includes("waiting"), false);
+    check(label + " stale count intact", byId("stale-count").textContent, "1");
+  }
 
   byId("stale-open").dispatchEvent(click);
   await flush();
@@ -645,6 +745,7 @@ try {
   if (staleText.includes("Live worker old card")) throw new Error("live worker card in stale list: " + staleText);
   if (staleText.includes("Made long ago")) throw new Error("creation-only card in stale list: " + staleText);
   if (staleText.includes("Needs you decision")) throw new Error("needs you card in stale list: " + staleText);
+  if (staleText.includes("Snoozed future card")) throw new Error("current snooze card in stale list: " + staleText);
   console.log("STEP stale-open genuine-only");
 
   const staleRowButtons = byId("stale-list").querySelectorAll(".stale-open");
@@ -691,12 +792,7 @@ try {
 
   byId("decisions-close").dispatchEvent(click);
   await flush();
-  check("decisions closed", byId("decisions-view").hidden, true);
-  check("board back after decisions close", board.hidden, false);
-  check("stale not orphaned after decisions close", byId("stale-view").hidden, true);
-  check("board scrollLeft restored", board.scrollLeft, 137);
-  check("board scrollTop restored", board.scrollTop, 42);
-  check("window scroll restored", (globals.window as { scrollY: number }).scrollY, 55);
+  checkBoardIntact("decisions close:");
   check("focus back on opening card", (doc.activeElement as FakeElement | null)?.closest(".card")?.dataset.id, firstCardId);
   console.log("STEP decisions-close-restores-board");
 
@@ -711,14 +807,100 @@ try {
 
   byId("stale-close").dispatchEvent(click);
   await flush();
-  check("stale closed", byId("stale-view").hidden, true);
-  check("board back after stale close", board.hidden, false);
-  check("decisions not orphaned after stale close", byId("decisions-view").hidden, true);
-  check("board scrollLeft restored again", board.scrollLeft, 137);
-  check("board scrollTop restored again", board.scrollTop, 42);
-  check("window scroll restored again", (globals.window as { scrollY: number }).scrollY, 55);
+  checkBoardIntact("stale close:");
   check("focus back on opening card again", (doc.activeElement as FakeElement | null)?.closest(".card")?.dataset.id, firstCardId);
   console.log("STEP stale-close-restores-board");
+
+  byId("stale-open").dispatchEvent(click);
+  await flush();
+  const searchInput = byId("board-search");
+  searchInput.value = "Forgotten";
+  searchInput.dispatchEvent({ type: "input" });
+  await flush();
+  check("search panel open over stale switch", byId("search-panel").hidden, false);
+  check("stale closed by search switch", byId("stale-view").hidden, true);
+  check("board visible under search", board.hidden, false);
+  if (!byId("search-list").textContent.includes("Forgotten login work")) throw new Error("search results missing the stale card: " + byId("search-list").textContent);
+  console.log("STEP stale-to-search");
+
+  doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  await flush();
+  check("search closed by escape", byId("search-panel").hidden, true);
+  check("focus back in search box", doc.activeElement, searchInput);
+  checkBoardIntact("search escape:");
+  console.log("STEP search-escape-restores-board");
+
+  searchInput.value = "Forgotten";
+  searchInput.dispatchEvent({ type: "input" });
+  await flush();
+  check("search panel reopened", byId("search-panel").hidden, false);
+  byId("stale-open").dispatchEvent(click);
+  await flush();
+  check("stale open after search switch", byId("stale-view").hidden, false);
+  check("search closed by stale switch", byId("search-panel").hidden, true);
+  check("board hidden under stale after search", board.hidden, true);
+  console.log("STEP search-to-stale");
+
+  byId("stale-close").dispatchEvent(click);
+  await flush();
+  checkBoardIntact("search-to-stale close:");
+  console.log("STEP search-to-stale-close-restores-board");
+
+  byId("stale-open").dispatchEvent(click);
+  await flush();
+  byId("snoozed-open").dispatchEvent(click);
+  await flush();
+  check("snoozed panel open over stale switch", byId("snoozed-panel").hidden, false);
+  check("stale closed by snoozed switch", byId("stale-view").hidden, true);
+  check("board visible under snoozed", board.hidden, false);
+  if (!byId("snoozed-list").textContent.includes("Snoozed future card")) throw new Error("snoozed list missing its card: " + byId("snoozed-list").textContent);
+  console.log("STEP stale-to-snoozed");
+
+  byId("snoozed-open").dispatchEvent(click);
+  await flush();
+  checkBoardIntact("snoozed toggle close:");
+  console.log("STEP snoozed-toggle-close-restores-board");
+
+  byId("snoozed-open").dispatchEvent(click);
+  await flush();
+  check("snoozed panel reopened", byId("snoozed-panel").hidden, false);
+  byId("stale-open").dispatchEvent(click);
+  await flush();
+  check("stale open after snoozed switch", byId("stale-view").hidden, false);
+  check("snoozed closed by stale switch", byId("snoozed-panel").hidden, true);
+  check("board hidden under stale after snoozed", board.hidden, true);
+  console.log("STEP snoozed-to-stale");
+
+  byId("stale-close").dispatchEvent(click);
+  await flush();
+  checkBoardIntact("snoozed-to-stale close:");
+  console.log("STEP snoozed-to-stale-close-restores-board");
+
+  byId("bot-filter").dispatchEvent({
+    type: "valuechange",
+    detail: { value: ["atlas"] },
+    preventDefault() {},
+  });
+  await flush();
+  check("filter stored bots", storage.get("orca-board:bots"), JSON.stringify(["atlas"]));
+  check("planned count under atlas filter", countOf("planned"), "0");
+  check("in progress count under atlas filter", countOf("in_progress"), "2");
+  check("waiting still hidden under filter", sectionKeys().includes("waiting"), false);
+  check("stale count stays global under filter", byId("stale-count").textContent, "1");
+
+  byId("stale-open").dispatchEvent(click);
+  await flush();
+  check("stale opens under filter", byId("stale-view").hidden, false);
+  byId("stale-close").dispatchEvent(click);
+  await flush();
+  check("board back after filtered stale close", board.hidden, false);
+  check("filter intact after stale close", storage.get("orca-board:bots"), JSON.stringify(["atlas"]));
+  check("planned count intact after stale close", countOf("planned"), "0");
+  check("in progress count intact after stale close", countOf("in_progress"), "2");
+  check("waiting still hidden after stale close", sectionKeys().includes("waiting"), false);
+  check("board scrollLeft intact under filter", board.scrollLeft, 137);
+  check("board scrollTop intact under filter", board.scrollTop, 42);
+  console.log("STEP filter-intact-across-stale");
 
   byId("stale-open").dispatchEvent(click);
   await flush();
@@ -749,7 +931,11 @@ describe("stale view through the real client entry", () => {
     try {
       const driver = join(dir, "driver.ts");
       const mainPath = join(import.meta.dir, "../src/client/main.ts");
-      await writeFile(driver, driverSource.replace("__MAIN_PATH__", mainPath));
+      const indexPath = join(import.meta.dir, "../src/client/index.html");
+      await writeFile(
+        driver,
+        driverSource.replace("__MAIN_PATH__", mainPath).replace("__INDEX_PATH__", indexPath),
+      );
       const proc = Bun.spawn([process.execPath, driver], {
         cwd: join(import.meta.dir, ".."),
         stdout: "pipe",
@@ -761,7 +947,7 @@ describe("stale view through the real client entry", () => {
         proc.exited,
       ]);
       expect(code, stderr || stdout).toBe(0);
-      expect(stdout).toContain("STEP boot stale=1 decisions=1");
+      expect(stdout).toContain("STEP boot real-markup stale=1 decisions=1 snoozed=1");
       expect(stdout).toContain("STEP stale-open genuine-only");
       expect(stdout).toContain("STEP row-opens-details");
       expect(stdout).toContain("STEP detail-return-to-list");
@@ -770,6 +956,15 @@ describe("stale view through the real client entry", () => {
       expect(stdout).toContain("STEP decisions-close-restores-board");
       expect(stdout).toContain("STEP decisions-to-stale");
       expect(stdout).toContain("STEP stale-close-restores-board");
+      expect(stdout).toContain("STEP stale-to-search");
+      expect(stdout).toContain("STEP search-escape-restores-board");
+      expect(stdout).toContain("STEP search-to-stale");
+      expect(stdout).toContain("STEP search-to-stale-close-restores-board");
+      expect(stdout).toContain("STEP stale-to-snoozed");
+      expect(stdout).toContain("STEP snoozed-toggle-close-restores-board");
+      expect(stdout).toContain("STEP snoozed-to-stale");
+      expect(stdout).toContain("STEP snoozed-to-stale-close-restores-board");
+      expect(stdout).toContain("STEP filter-intact-across-stale");
       expect(stdout).toContain("STEP refresh-recomputes-open-list");
       expect(stdout).toContain("DONE");
     } finally {
