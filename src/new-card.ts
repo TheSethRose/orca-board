@@ -21,7 +21,11 @@ export interface NewCardInput {
   bot: string;
   /** True when the save named a bot, so the name is checked against the known bots first. */
   botExplicit: boolean;
-  /** Done-means as entered, trimmed at both ends; the default text when the save gave none. */
+  /**
+   * Done-means as entered, trimmed at both ends. Absent, null, or whitespace-only keeps
+   * the default text; an explicitly empty string stores empty, for a form that leaves
+   * Done means for the bot to write when it breaks the card down.
+   */
   doneMeans: string;
   /** The client's key for this one save attempt, or null for a save with no retry key. */
   idempotencyKey: string | null;
@@ -33,7 +37,19 @@ export interface NewCardInput {
  * already have happened.
  */
 export type NewCardResponse =
-  | { ok: true; number: number; title: string; woken: boolean; bot: string }
+  | {
+      ok: true;
+      number: number;
+      title: string;
+      woken: boolean;
+      bot: string;
+      /**
+       * Present only when the save carried files: how many landed on the new item and
+       * which named files failed. The card saved either way, and the wake (when one
+       * fired) went out once, after every file had been attempted.
+       */
+      attachments?: { saved: number; failures: { filename: string; error: string }[] };
+    }
   | { ok: false; error: string; code?: "uncertain" };
 
 export class NewCardValidationError extends Error {}
@@ -50,8 +66,10 @@ const isObject = (value: unknown): value is Raw =>
  * `bot` is optional: absent, null, or empty after trimming means Chief, and the name is not
  * flagged as chosen, so a default save runs exactly as it did before. A named bot is flagged
  * chosen and checked against the known bots before anything is created. `doneMeans` is
- * optional too: trimmed at both ends, and absent, null, or empty after trimming means the
- * default text, `CHIEF_DONE_MEANS`, whichever bot the card is for. `idempotencyKey` is the
+ * trimmed at both ends. Absent, null, or whitespace-only means the default text,
+ * `CHIEF_DONE_MEANS`, whichever bot the card is for, exactly as saves have always read it.
+ * An explicitly empty string is the one exception: it stores empty Done means, so a form
+ * that sends it (the board's New card form does) leaves the text to the bot. `idempotencyKey` is the
  * client's key for one save attempt: absent, null, or empty after trimming means no key.
  */
 export function parseNewCardInput(value: unknown): NewCardInput {
@@ -79,8 +97,13 @@ export function parseNewCardInput(value: unknown): NewCardInput {
     if (typeof value.doneMeans !== "string") {
       throw new NewCardValidationError("Done means must be text.");
     }
-    const entered = value.doneMeans.trim();
-    if (entered) doneMeans = entered;
+    // Untouched text is trimmed and kept. An exactly empty string was sent on purpose:
+    // it stores empty, while whitespace-only keeps the default above, as it always has.
+    if (value.doneMeans === "") doneMeans = "";
+    else {
+      const entered = value.doneMeans.trim();
+      if (entered) doneMeans = entered;
+    }
   }
   let idempotencyKey: string | null = null;
   if (value.idempotencyKey !== undefined && value.idempotencyKey !== null) {
@@ -297,6 +320,38 @@ export function parseCreatedNumber(stdout: string, secrets: readonly string[] = 
   return number;
 }
 
+/** The created item uid shape, the same one detail replies validate (see isValidUid in detail.ts). */
+const CREATED_UID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/**
+ * The created item's uid from the same item-add reply parseCreatedNumber reads, or null
+ * when the reply carries none in a known place (`result.item.uid`, a string `id`, then
+ * the same at the result level). Best effort only: callers read the number first, so a
+ * reply the number parse already accepted as a success may still yield no uid, and a
+ * save with no files never needs one.
+ */
+export function parseCreatedUid(stdout: string): string | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!isObject(data) || data.ok !== true || !isObject(data.result)) return null;
+  const result = data.result;
+  const item = isObject(result.item) ? result.item : null;
+  for (const candidate of [item?.uid, item?.id, result.uid, result.id]) {
+    if (typeof candidate === "string" && CREATED_UID.test(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** One created item: its number for the wake, and its uid when the reply carried one. */
+export interface CreatedItem {
+  number: number;
+  uid: string | null;
+}
+
 /**
  * Parses the stdout of `orca bot chats --bot <name> --json` and returns the owner home
  * chat's id. The reply is sorted by activity and can carry teammate homes, so when any
@@ -393,7 +448,10 @@ export async function listKnownBots(run: Runner, input: NewCardInput): Promise<s
  * the recipient bot, with `--for` naming that same bot, is the shape Chief saves have always
  * used. It needs no call as Chief, so a card for another bot never involves Chief at all.
  */
-export async function createItemForBot(run: Runner, input: NewCardInput): Promise<number> {
+export async function createItemForBotWithUid(
+  run: Runner,
+  input: NewCardInput,
+): Promise<CreatedItem> {
   const bot = input.bot;
   const lookupSecrets = logSecrets(input);
   const chatsMessage = `The Orca CLI could not find ${bot}'s home chat.`;
@@ -430,7 +488,12 @@ export async function createItemForBot(run: Runner, input: NewCardInput): Promis
       exitCode: code,
     });
   }
-  return parseCreatedNumber(stdout, secrets);
+  return { number: parseCreatedNumber(stdout, secrets), uid: parseCreatedUid(stdout) };
+}
+
+/** Creates an item for the input's bot and returns its number; see createItemForBotWithUid. */
+export async function createItemForBot(run: Runner, input: NewCardInput): Promise<number> {
+  return (await createItemForBotWithUid(run, input)).number;
 }
 
 /** Creates Chief's item with the default done-means, as saves did before a bot could be chosen. */

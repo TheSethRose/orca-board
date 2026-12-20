@@ -184,7 +184,7 @@ export class FakeElement {
     if (selector.startsWith(".")) return this.classes.has(selector.slice(1));
     const attr = /^\[([A-Za-z-]+)="([^"]*)"\]$/.exec(selector);
     if (attr) return this.attributes.get(attr[1] as string) === attr[2];
-    return this.tagName === selector.toUpperCase();
+    return selector.split(",").some((part) => this.tagName === part.trim().toUpperCase());
   }
 
   querySelector(selector: string): FakeElement | null {

@@ -1564,7 +1564,6 @@ initNewCard(
     refresh();
   },
   () => refresh(),
-  () => knownBots,
 );
 
 /**

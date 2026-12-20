@@ -9,11 +9,13 @@ import {
   CreateUncertainError,
   createChiefItem,
   createItemForBot,
+  createItemForBotWithUid,
   isLoopbackAddress,
   listKnownBots,
   type NewCardInput,
   parseChiefHomeChatId,
   parseCreatedNumber,
+  parseCreatedUid,
   parseNewCardInput,
   readWakeUrl,
   resolveBotName,
@@ -86,8 +88,15 @@ describe("parseNewCardInput", () => {
     ).toEqual(defaultInput({ doneMeans: "Ships it when tests pass" }));
   });
 
-  test.each(["", "   ", null])("an empty done-means (%p) means the default text", (doneMeans) => {
+  test.each(["   ", null])("a blank done-means (%p) means the default text", (doneMeans) => {
     expect(parseNewCardInput({ title: "Hello", doneMeans })).toEqual(defaultInput());
+  });
+
+  test("an explicitly empty done-means stores empty, unlike an absent one", () => {
+    expect(parseNewCardInput({ title: "Hello", doneMeans: "" })).toEqual(
+      defaultInput({ doneMeans: "" }),
+    );
+    expect(parseNewCardInput({ title: "Hello" })).toEqual(defaultInput());
   });
 
   test("the save key is trimmed, and an empty one means no key", () => {
@@ -147,6 +156,46 @@ describe("parseCreatedNumber", () => {
       expect(() => parseCreatedNumber(stdout)).toThrow(CreateUncertainError);
     },
   );
+});
+
+describe("parseCreatedUid", () => {
+  test("reads the uid from result.item, then a string id, then the result level", () => {
+    expect(parseCreatedUid(created(42))).toBe("itm_fake");
+    expect(
+      parseCreatedUid(JSON.stringify({ ok: true, result: { item: { id: "itm_by_id" } } })),
+    ).toBe("itm_by_id");
+    expect(
+      parseCreatedUid(JSON.stringify({ ok: true, result: { uid: "itm_top", number: 3 } })),
+    ).toBe("itm_top");
+  });
+
+  test("a numeric id, a missing uid, or an unreadable reply yields null", () => {
+    expect(
+      parseCreatedUid(JSON.stringify({ ok: true, result: { item: { id: 42, number: 42 } } })),
+    ).toBeNull();
+    expect(parseCreatedUid(JSON.stringify({ ok: true, result: { number: 7 } }))).toBeNull();
+    expect(parseCreatedUid("not json")).toBeNull();
+    expect(parseCreatedUid(JSON.stringify({ ok: false, error: { message: "nope" } }))).toBeNull();
+    expect(
+      parseCreatedUid(JSON.stringify({ ok: true, result: { item: { uid: "../escape" } } })),
+    ).toBeNull();
+  });
+
+  test("createItemForBotWithUid returns the number and the uid together", async () => {
+    const { run } = fakeRunner({ stdout: created(56) });
+    await expect(createItemForBotWithUid(run, defaultInput())).resolves.toEqual({
+      number: 56,
+      uid: "itm_fake",
+    });
+
+    const numberOnly = fakeRunner({
+      stdout: JSON.stringify({ ok: true, result: { number: 9 } }),
+    });
+    await expect(createItemForBotWithUid(numberOnly.run, defaultInput())).resolves.toEqual({
+      number: 9,
+      uid: null,
+    });
+  });
 });
 
 describe("parseChiefHomeChatId", () => {
@@ -626,6 +675,15 @@ describe("createItemForBot", () => {
     expect(calls[0]).toEqual(["bot", "chats", "--bot", "Chief", "--json"]);
     expect(calls[1]).toContain("bot:Chief");
     expect(calls[1]).toContain(CHIEF_DONE_MEANS);
+  });
+
+  test("an explicitly empty done-means reaches the CLI as an empty argument", async () => {
+    const { run, calls } = fakeRunner({ stdout: created(63) });
+    const input = parseNewCardInput({ title: "Form card", details: "", doneMeans: "" });
+    await createItemForBot(run, input);
+    const add = calls[1] as string[];
+    expect(add[add.indexOf("--done-means") + 1]).toBe("");
+    expect(add).toContain("bot:Chief");
   });
 });
 

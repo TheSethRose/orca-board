@@ -222,31 +222,10 @@
             <input id="new-card-title" name="title" type="text" autocomplete="off" required />
           </div>
           <div class="field">
-            <label for="new-card-bot">Bot</label>
-            <input
-              id="new-card-bot"
-              name="bot"
-              type="text"
-              autocomplete="off"
-              list="new-card-bot-options"
-              value="Chief"
-            />
-            <datalist id="new-card-bot-options"></datalist>
-          </div>
-          <div class="field">
             <label for="new-card-details">Details</label>
             <textarea id="new-card-details" name="details" rows="6"></textarea>
           </div>
-          <div class="field">
-            <label for="new-card-done-means">Done means</label>
-            <input
-              id="new-card-done-means"
-              name="doneMeans"
-              type="text"
-              autocomplete="off"
-              value="Chief routes it and links the work"
-            />
-          </div>
+          <div id="new-card-attach"></div>
           <p class="form-error" id="new-card-error" role="alert" hidden></p>
           <div class="form-actions">
             <button type="button" class="button-secondary" id="new-card-cancel">Cancel</button>
