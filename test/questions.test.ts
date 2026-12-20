@@ -155,6 +155,94 @@ describe("board answerable classification", () => {
     expect(isBoardAnswerable([])).toBe(false);
     expect(boardAnswerableQuestion([])).toBeNull();
   });
+
+  test("a malformed second decision poisons a two-decision ask", () => {
+    const questions = parsePendingQuestions({
+      eventId: "e703",
+      gist: "Rollout choices",
+      decisions: [
+        {
+          question: "When should the rollout start?",
+          replies: [{ label: "Option A" }, { label: "Option B" }],
+        },
+        { replies: [{ label: "Option A" }] },
+      ],
+    });
+    // Retained, never dropped: both decisions stay, the bad one marked malformed.
+    expect(questions).toHaveLength(2);
+    expect(questions[1]?.malformed).toBe(true);
+    expect(questions[1]?.prompt).toBe("");
+    expect(isBoardAnswerable(questions)).toBe(false);
+    expect(boardAnswerableQuestion(questions)).toBeNull();
+  });
+
+  test("a single malformed decision is complex, by prompt or by replies shape", () => {
+    const noPrompt = parsePendingQuestions({
+      eventId: "e1",
+      decisions: [{ replies: [{ label: "Red" }] }],
+    });
+    expect(noPrompt).toHaveLength(1);
+    expect(noPrompt[0]?.malformed).toBe(true);
+    expect(isBoardAnswerable(noPrompt)).toBe(false);
+
+    const badReplies = parsePendingQuestions({
+      eventId: "e1",
+      decisions: [{ question: "Which colour?", replies: "Red or blue" }],
+    });
+    expect(badReplies[0]?.malformed).toBe(true);
+    expect(isBoardAnswerable(badReplies)).toBe(false);
+
+    const notAnObject = parsePendingQuestions({ eventId: "e1", decisions: ["junk"] });
+    expect(notAnObject[0]?.malformed).toBe(true);
+    expect(isBoardAnswerable(notAnObject)).toBe(false);
+  });
+});
+
+describe("text-only pending questions", () => {
+  const textOnly = {
+    eventId: "e705",
+    text: "Which date should the release ship?",
+    gist: "Release date",
+  };
+
+  test("the text-only shape parses to one free-text question", () => {
+    expect(parsePendingQuestions(textOnly)).toEqual([
+      {
+        id: "e705",
+        prompt: "Which date should the release ship?",
+        context: "Release date",
+        options: [],
+        multiple: false,
+      },
+    ]);
+    // An empty decisions list from the question view reads the same way.
+    expect(parsePendingQuestions({ ...textOnly, decisions: [] })).toEqual(
+      parsePendingQuestions(textOnly),
+    );
+  });
+
+  test("it classifies exactly like the structured no-replies shape", () => {
+    const structured = parsePendingQuestions({
+      eventId: "e705",
+      gist: "Release date",
+      decisions: [{ question: "Which date should the release ship?" }],
+    });
+    expect(isBoardAnswerable(parsePendingQuestions(textOnly))).toBe(true);
+    expect(isBoardAnswerable(structured)).toBe(true);
+    expect(boardAnswerableQuestion(parsePendingQuestions(textOnly))?.prompt).toBe(
+      "Which date should the release ship?",
+    );
+    expect(answerViewFor("itm_q_textonly", parsePendingQuestions(textOnly)).kind).toBe("controls");
+  });
+
+  test("text-only with no id to bind to routes complex, like its structured twin", () => {
+    expect(isBoardAnswerable(parsePendingQuestions({ text: "Which date?" }))).toBe(false);
+  });
+
+  test("no decisions and no text still reads as no questions", () => {
+    expect(parsePendingQuestions({ eventId: "e1", gist: "Nothing here" })).toEqual([]);
+    expect(parsePendingQuestions({})).toEqual([]);
+  });
 });
 
 describe("per-question payloads", () => {
@@ -207,6 +295,35 @@ describe("per-question payloads", () => {
     const multi = all.find((item) => item.id === "itm_502");
     expect(multi?.questions[0]?.multiple).toBe(true);
     expect(isBoardAnswerable(multi?.questions ?? [])).toBe(false);
+    const malformedTwo = all.find((item) => item.id === "itm_503");
+    expect(malformedTwo?.questions).toHaveLength(2);
+    expect(malformedTwo?.questions[1]?.malformed).toBe(true);
+    expect(isBoardAnswerable(malformedTwo?.questions ?? [])).toBe(false);
+    const malformedSingle = all.find((item) => item.id === "itm_504");
+    expect(malformedSingle?.questions[0]?.malformed).toBe(true);
+    expect(isBoardAnswerable(malformedSingle?.questions ?? [])).toBe(false);
+    const textOnly = all.find((item) => item.id === "itm_505");
+    expect(textOnly?.questions).toEqual([
+      {
+        id: "e705",
+        prompt: "Which date should the release ship?",
+        context: "Release date",
+        options: [],
+        multiple: false,
+      },
+    ]);
+    expect(isBoardAnswerable(textOnly?.questions ?? [])).toBe(true);
+  });
+
+  test("detail payloads carry malformed and text-only questions too", () => {
+    const malformed = parseItemDetail(JSON.stringify(fixtureDetail.itm_503));
+    expect(malformed.questions).toHaveLength(2);
+    expect(malformed.questions[1]?.malformed).toBe(true);
+    expect(isBoardAnswerable(malformed.questions)).toBe(false);
+    const textOnly = parseItemDetail(JSON.stringify(fixtureDetail.itm_505));
+    expect(textOnly.questions).toHaveLength(1);
+    expect(textOnly.questions[0]?.prompt).toBe("Which date should the release ship?");
+    expect(isBoardAnswerable(textOnly.questions)).toBe(true);
   });
 });
 
@@ -231,8 +348,33 @@ describe("answer view routing", () => {
     expect(answerViewFor("itm_q_none", []).kind).toBe("none");
   });
 
-  test("stored sent feedback still wins over a complex stale read", () => {
-    setAnswerFeedback("itm_q_sent", { kind: "sent", questionId: "e701" });
-    expect(answerViewFor("itm_q_sent", parsePendingQuestions(twoQuestions)).kind).toBe("sent");
+  test("stored sent feedback does not hide a later complex ask", () => {
+    setAnswerFeedback("itm_q_sent", { kind: "sent", questionId: "e1" });
+    // A later ID-less complex ask: the sent state must not hide its routing.
+    const idlessComplex = parsePendingQuestions({
+      decisions: [{ question: "Which colour?", replies: [{ label: "Red" }] }],
+    });
+    expect(answerViewFor("itm_q_sent", idlessComplex).kind).toBe("complex");
+    // Neither does a later multi-question ask under a new id.
+    const laterTwo = parsePendingQuestions({ ...twoQuestions, eventId: "e999" });
+    expect(answerViewFor("itm_q_sent", laterTwo).kind).toBe("complex");
+  });
+
+  test("sent feedback still shows for the same still-answerable question", () => {
+    setAnswerFeedback("itm_q_sent_same", { kind: "sent", questionId: "e5" });
+    expect(answerViewFor("itm_q_sent_same", parsePendingQuestions(singleQuestion)).kind).toBe(
+      "sent",
+    );
+  });
+
+  test("malformed asks render complex, never controls", () => {
+    const malformed = parsePendingQuestions({
+      eventId: "e703",
+      decisions: [
+        { question: "When?", replies: [{ label: "Option A" }] },
+        { replies: [{ label: "Option A" }] },
+      ],
+    });
+    expect(answerViewFor("itm_q_bad", malformed).kind).toBe("complex");
   });
 });

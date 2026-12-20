@@ -58,8 +58,17 @@ describe("parsePendingQuestions", () => {
     }
   });
 
-  test("a decision without a prompt reads as no questions", () => {
-    expect(parsePendingQuestions({ decisions: [{ replies: [{ label: "A" }] }] })).toEqual([]);
+  test("a decision without a prompt is retained as a malformed entry", () => {
+    expect(parsePendingQuestions({ decisions: [{ replies: [{ label: "A" }] }] })).toEqual([
+      {
+        id: null,
+        prompt: "",
+        context: null,
+        options: [{ label: "A", detail: null, recommended: false }],
+        multiple: false,
+        malformed: true,
+      },
+    ]);
     expect(parsePendingQuestions({ decisions: [] })).toEqual([]);
     expect(parsePendingQuestions({ decisions: "nope" })).toEqual([]);
   });
@@ -939,6 +948,38 @@ const twoQuestions = {
   ],
 };
 
+/** Two decisions, the second with no prompt: malformed, poisons the whole ask. */
+const malformedTwoQuestions = {
+  eventId: "e1",
+  text: "Two picks?",
+  gist: "Two picks",
+  decisions: [
+    {
+      question: "Which colour?",
+      replies: [
+        { label: "Red", recommended: false },
+        { label: "Blue", recommended: false },
+      ],
+    },
+    {
+      replies: [{ label: "Red", recommended: false }],
+    },
+  ],
+};
+
+/** One decision whose replies field is not a list: malformed on its own. */
+const malformedSingleQuestion = {
+  eventId: "e1",
+  text: "Which colour?",
+  gist: "Colour pick",
+  decisions: [
+    {
+      question: "Which colour?",
+      replies: "Red or blue",
+    },
+  ],
+};
+
 /** One pick-several question: complex, never board-answerable. */
 const multiQuestion = {
   eventId: "e1",
@@ -989,6 +1030,18 @@ async function writeFakeOrca(
           title: "Pick several",
           question: multiQuestion,
         }),
+        fakeItem({
+          uid: "itm_bad2",
+          number: 18,
+          title: "Malformed second question",
+          question: malformedTwoQuestions,
+        }),
+        fakeItem({
+          uid: "itm_bad1",
+          number: 19,
+          title: "Malformed replies",
+          question: malformedSingleQuestion,
+        }),
       ],
     },
   });
@@ -1002,6 +1055,12 @@ async function writeFakeOrca(
     itm_twoq: fakeDetail(fakeItem({ uid: "itm_twoq", number: 16, question: twoQuestions })),
     itm_multisel: fakeDetail(
       fakeItem({ uid: "itm_multisel", number: 17, question: multiQuestion }),
+    ),
+    itm_bad2: fakeDetail(
+      fakeItem({ uid: "itm_bad2", number: 18, question: malformedTwoQuestions }),
+    ),
+    itm_bad1: fakeDetail(
+      fakeItem({ uid: "itm_bad1", number: 19, question: malformedSingleQuestion }),
     ),
   };
   const cli = join(dir, "fake-orca");
@@ -1492,6 +1551,26 @@ describe("POST /api/items/:uid/answers with a stubbed orca executable", () => {
       ).toBe(409);
       expect(
         (await postAnswer(board, "itm_twoq", { answer: "Red", questionId: "e9" })).status,
+      ).toBe(409);
+      expect(setBlocks(await readFile(argsFile, "utf8"))).toHaveLength(0);
+      expect(wakeBlocks(await readFile(argsFile, "utf8"))).toHaveLength(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("malformed asks refuse every board answer with no write call", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeFakeOrca(dir);
+      const board = await startBoard({ ORCA_CLI: cli });
+      // A malformed decision poisons the whole ask: the lone good decision in
+      // itm_bad2 must not become answerable, and itm_bad1 is malformed alone.
+      expect(
+        (await postAnswer(board, "itm_bad2", { answer: "Red", questionId: "e1" })).status,
+      ).toBe(409);
+      expect(
+        (await postAnswer(board, "itm_bad1", { answer: "Red", questionId: "e1" })).status,
       ).toBe(409);
       expect(setBlocks(await readFile(argsFile, "utf8"))).toHaveLength(0);
       expect(wakeBlocks(await readFile(argsFile, "utf8"))).toHaveLength(0);

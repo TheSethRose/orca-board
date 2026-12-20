@@ -41,6 +41,12 @@ export interface PendingQuestion {
   context: string | null;
   options: QuestionOption[];
   multiple: boolean;
+  /**
+   * True when this decision arrived malformed (not an object, no usable prompt, or a
+   * replies field that is present but not a list). A malformed decision poisons the
+   * whole ask: the item reads complex and read-only, whatever the other decisions say.
+   */
+  malformed?: boolean;
 }
 
 /** Longest answer the box accepts, shared by the server check and the client box. */
@@ -54,17 +60,33 @@ export const MAX_ANSWER_LENGTH = 1_000;
  * decision, and the ask's context text rides as `context` (or `gist` on list replies).
  * Choices never cross decisions: a label repeated by another decision stays in both,
  * under its own question. A decision with no replies keeps its prompt with no options.
- * Anything else (no question, a shape without a prompt) reads as no pending questions.
+ *
+ * A malformed decision (not an object, no usable prompt, or a replies field that is
+ * present but not a list) is retained as a malformed entry, never dropped: dropping
+ * it could leave a lone good decision looking answerable. Any malformed entry makes
+ * the whole ask complex (see boardAnswerableQuestion).
+ *
+ * With no decisions array (or an empty one), the text-only ask the question view
+ * carries as `text` reads as one free-text question with no options, under the same
+ * `eventId` identity as a structured question with no replies. Anything else (no
+ * question field, no usable text) reads as no pending questions.
  */
 export function parsePendingQuestions(raw: unknown): PendingQuestion[] {
-  if (!isObject(raw) || !Array.isArray(raw.decisions)) return [];
+  if (!isObject(raw)) return [];
   const id = str(raw.eventId);
   const context = str(raw.context) ?? str(raw.gist);
+  if (!Array.isArray(raw.decisions) || raw.decisions.length === 0) {
+    const prompt = str(raw.text) ?? str(raw.body);
+    return prompt ? [{ id, prompt, context, options: [], multiple: false }] : [];
+  }
   const questions: PendingQuestion[] = [];
   for (const decision of raw.decisions) {
-    if (!isObject(decision)) continue;
+    if (!isObject(decision)) {
+      questions.push({ id, prompt: "", context, options: [], multiple: false, malformed: true });
+      continue;
+    }
     const prompt = str(decision.question);
-    if (!prompt) continue;
+    const repliesBad = decision.replies !== undefined && !Array.isArray(decision.replies);
     const options: QuestionOption[] = [];
     if (Array.isArray(decision.replies)) {
       for (const reply of decision.replies) {
@@ -83,24 +105,34 @@ export function parsePendingQuestions(raw: unknown): PendingQuestion[] {
         }
       }
     }
-    questions.push({ id, prompt, context, options, multiple: decision.multi === true });
+    const entry: PendingQuestion = {
+      id,
+      prompt: prompt ?? "",
+      context,
+      options,
+      multiple: decision.multi === true,
+    };
+    if (!prompt || repliesBad) entry.malformed = true;
+    questions.push(entry);
   }
   return questions;
 }
 
 /**
  * The one question an item may be answered from the board, or null when it is not
- * board-answerable: exactly one pending question, single-selection, and bindable to
- * its question id. A question with no structured replies still counts (the free-text
- * shape); anything else — several questions, a pick-several question, or no id to
- * bind to — routes to Orca instead.
+ * board-answerable: exactly one pending question, single-selection, bindable to its
+ * question id, and neither malformed nor prompt-less. A question with no structured
+ * replies still counts (the free-text shape, structured or text-only); anything
+ * else — several questions, a pick-several question, a malformed decision anywhere
+ * in the ask, or no id to bind to — routes to Orca instead.
  */
 export function boardAnswerableQuestion(
   questions: readonly PendingQuestion[],
 ): PendingQuestion | null {
   if (questions.length !== 1) return null;
   const question = questions[0] as PendingQuestion;
-  if (question.multiple || question.id === null) return null;
+  if (question.multiple || question.id === null || question.malformed === true) return null;
+  if (!question.prompt.trim()) return null;
   return question;
 }
 

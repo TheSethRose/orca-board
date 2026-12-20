@@ -153,7 +153,10 @@ export type AnswerView =
  * question, as a draft in the controls when the question is still pending. With
  * no feedback to show, a board-answerable item (exactly one single-selection
  * question, bindable by id) shows its controls; pending questions that are not
- * answerable show read-only as complex, with no submit path.
+ * answerable show read-only as complex, with no submit path. A pending complex
+ * ask also wins over stored sent feedback, so an old sent state can never hide a
+ * later complex ask behind it; sent feedback keeps working for the same
+ * still-answerable question it was sent on.
  */
 export function answerViewFor(uid: string, questions: readonly PendingQuestion[]): AnswerView {
   const question = questions[0] ?? null;
@@ -171,7 +174,14 @@ export function answerViewFor(uid: string, questions: readonly PendingQuestion[]
     question.id !== null &&
     feedback.questionId !== question.id;
   if (superseded) return controlsOrComplex(null, null);
-  if (feedback.kind === "sent") return { kind: "sent" };
+  if (feedback.kind === "sent") {
+    // A later complex ask routes to Orca even when it carries no id the sent
+    // state could be superseded by; the sent note must not hide it.
+    if (question !== null && boardAnswerableQuestion(questions) === null) {
+      return { kind: "complex" };
+    }
+    return { kind: "sent" };
+  }
   if (feedback.kind === "recorded_not_woken") {
     return { kind: "recorded_not_woken", feedback };
   }
@@ -194,19 +204,17 @@ export function answerViewFor(uid: string, questions: readonly PendingQuestion[]
  * details. While a submission is in flight `onSendingChange` reports true (the
  * modal uses it to block dismissal). A busy outcome (a different submission
  * already sending for this item) only shows its message and keeps the draft.
- * The detail variant also shows the ask's context text and per-option detail on
- * the answerable controls; the card variant keeps today's compact layout.
+ * Answerable controls show the ask's context text and each option's detail as
+ * compact meta text on the card and in the details alike.
  */
 export function renderAnswerControls(options: {
   itemId: string;
   questions: readonly PendingQuestion[];
-  variant?: "card" | "detail";
   onSent: () => void;
   onUncertain?: () => void;
   onSendingChange?: (sending: boolean) => void;
 }): HTMLElement {
   const { itemId, questions, onSent, onUncertain, onSendingChange } = options;
-  const inDetail = options.variant === "detail";
   const question = boardAnswerableQuestion(questions);
   const root = el("div", { className: "answer-controls" });
   // Clicks anywhere in the answer area (the text box included) never open details.
@@ -220,6 +228,11 @@ export function renderAnswerControls(options: {
     if (stored.questionId !== null && first?.id && stored.questionId !== first.id) {
       setAnswerFeedback(itemId, null);
     }
+  }
+  if (view.kind === "complex" && answerFeedback(itemId)?.kind === "sent") {
+    // The sent note belongs to an earlier question; the complex ask routes to
+    // Orca now, so drop the stale note instead of letting it hide the ask later.
+    setAnswerFeedback(itemId, null);
   }
   if (view.kind === "sent") renderSent();
   else if (view.kind === "recorded_not_woken") renderNotWoken(view.feedback);
@@ -235,7 +248,9 @@ export function renderAnswerControls(options: {
 
   /** One read-only question block: its prompt, any pick-several marking, and its own options. */
   function questionBlock(pending: PendingQuestion): HTMLElement {
-    const head = [el("span", {}, [pending.prompt])];
+    const head = [
+      el("span", {}, [pending.prompt.trim() ? pending.prompt : "Question unavailable"]),
+    ];
     if (pending.multiple) {
       head.push(el("span", { className: "tag question-multiple" }, ["Pick several"]));
     }
@@ -374,7 +389,7 @@ export function renderAnswerControls(options: {
     const optionButtons = (question?.options ?? []).map((option: QuestionOption) => {
       const children: (Node | string)[] = [option.label];
       if (option.recommended) children.push(" ", recommendedTag());
-      if (inDetail && option.detail) {
+      if (option.detail) {
         children.push(el("span", { className: "question-option-detail" }, [option.detail]));
       }
       const button = el("button", { type: "button", className: "answer-option" }, children);
@@ -385,9 +400,7 @@ export function renderAnswerControls(options: {
       return button;
     });
     root.append(
-      ...(inDetail && question?.context
-        ? [el("p", { className: "answer-context" }, [question.context])]
-        : []),
+      ...(question?.context ? [el("p", { className: "answer-context" }, [question.context])] : []),
       el("p", { className: "answer-question" }, [question?.prompt ?? ""]),
       ...(optionButtons.length ? [el("div", { className: "answer-options" }, optionButtons)] : []),
       form,

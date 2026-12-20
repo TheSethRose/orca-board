@@ -636,5 +636,248 @@
         }
       ]
     }
+  },
+  "itm_503": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_503",
+        "number": 503,
+        "owner": {
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "assignee": {
+          "kind": "owner"
+        },
+        "title": "Pick the rollout window and region",
+        "description": "Two rollout choices are ready, but the second arrived without its question text.",
+        "doneMeans": "You pick a rollout window and a region.",
+        "status": "needs_you",
+        "chat": null,
+        "madeBy": null,
+        "question": {
+          "eventId": "e703",
+          "text": "Rollout choices\n\n1. When should the rollout start?\n   - Option A\n   - Option B",
+          "gist": "Rollout choices",
+          "decisions": [
+            {
+              "question": "When should the rollout start?",
+              "replies": [
+                { "label": "Option A", "recommended": false },
+                { "label": "Option B", "recommended": false }
+              ]
+            },
+            {
+              "replies": [
+                { "label": "Option A", "recommended": false },
+                { "label": "Option B", "recommended": false }
+              ]
+            }
+          ]
+        },
+        "closeNote": null,
+        "wait": null,
+        "links": [],
+        "version": 3,
+        "lastEventId": "e703",
+        "othersLastEventId": "e703",
+        "snoozedUntil": null,
+        "lastActivityAt": 1799999700000,
+        "createdAt": 1799910200000,
+        "updatedAt": 1799999700000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "title": "Pick the rollout window and region",
+            "status": "planned",
+            "doneMeans": "You pick a rollout window and a region."
+          },
+          "at": 1799910200000
+        },
+        {
+          "id": "e703",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "text": "Rollout choices",
+            "ask": {
+              "context": "Rollout choices",
+              "questions": [
+                {
+                  "prompt": "When should the rollout start?",
+                  "options": [{ "label": "Option A" }, { "label": "Option B" }]
+                }
+              ]
+            }
+          },
+          "at": 1799999700000
+        }
+      ]
+    }
+  },
+  "itm_504": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_504",
+        "number": 504,
+        "owner": {
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "assignee": {
+          "kind": "owner"
+        },
+        "title": "Confirm the maintenance window",
+        "description": "The maintenance window prompt arrived without structured replies.",
+        "doneMeans": "You confirm the maintenance window.",
+        "status": "needs_you",
+        "chat": null,
+        "madeBy": null,
+        "question": {
+          "eventId": "e704",
+          "text": "Maintenance window\n\nWhich maintenance window should we book?",
+          "gist": "Maintenance window",
+          "decisions": [
+            {
+              "question": "Which maintenance window should we book?",
+              "replies": "Saturday morning or Sunday morning"
+            }
+          ]
+        },
+        "closeNote": null,
+        "wait": null,
+        "links": [],
+        "version": 2,
+        "lastEventId": "e704",
+        "othersLastEventId": "e704",
+        "snoozedUntil": null,
+        "lastActivityAt": 1799999600000,
+        "createdAt": 1799910300000,
+        "updatedAt": 1799999600000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "title": "Confirm the maintenance window",
+            "status": "planned",
+            "doneMeans": "You confirm the maintenance window."
+          },
+          "at": 1799910300000
+        },
+        {
+          "id": "e704",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "text": "Maintenance window\n\nWhich maintenance window should we book?",
+            "ask": {
+              "context": "Maintenance window",
+              "questions": [
+                {
+                  "prompt": "Which maintenance window should we book?",
+                  "options": []
+                }
+              ]
+            }
+          },
+          "at": 1799999600000
+        }
+      ]
+    }
+  },
+  "itm_505": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_505",
+        "number": 505,
+        "owner": {
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "assignee": {
+          "kind": "owner"
+        },
+        "title": "Tell nova the release date",
+        "description": "nova asked for the release date in plain words, with no offered options.",
+        "doneMeans": "You name the release date in your own words.",
+        "status": "needs_you",
+        "chat": null,
+        "madeBy": null,
+        "question": {
+          "eventId": "e705",
+          "text": "Which date should the release ship?",
+          "gist": "Release date"
+        },
+        "closeNote": null,
+        "wait": null,
+        "links": [],
+        "version": 2,
+        "lastEventId": "e705",
+        "othersLastEventId": "e705",
+        "snoozedUntil": null,
+        "lastActivityAt": 1799999500000,
+        "createdAt": 1799910400000,
+        "updatedAt": 1799999500000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "title": "Tell nova the release date",
+            "status": "planned",
+            "doneMeans": "You name the release date in your own words."
+          },
+          "at": 1799910400000
+        },
+        {
+          "id": "e705",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "text": "Which date should the release ship?"
+          },
+          "at": 1799999500000
+        }
+      ]
+    }
   }
 }

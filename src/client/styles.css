@@ -1776,8 +1776,12 @@ button {
   white-space: nowrap;
 }
 
+/* On an answer button the detail sits as compact meta text under the label. */
 .answer-option .question-option-detail {
-  margin-left: var(--space-2);
+  display: block;
+  margin-top: var(--space-1);
+  font-weight: 400;
+  text-align: left;
 }
 
 .answer-in-orca {

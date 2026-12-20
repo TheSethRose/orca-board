@@ -240,7 +240,11 @@
               {
                 "question": "Which host should the docs site use?",
                 "replies": [
-                  { "label": "Static hosting", "recommended": true },
+                  {
+                    "label": "Static hosting",
+                    "detail": "No server to patch",
+                    "recommended": true
+                  },
                   { "label": "Small VPS", "recommended": false }
                 ]
               }
@@ -409,6 +413,102 @@
           "updatedAt": 1799999800000,
           "lastActivityAt": 1799999800000,
           "createdAt": 1799910100000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_503",
+          "number": 503,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "owner"
+          },
+          "title": "Pick the rollout window and region",
+          "description": null,
+          "doneMeans": "You pick a rollout window and a region.",
+          "status": "needs_you",
+          "question": {
+            "eventId": "e703",
+            "text": "Rollout choices\n\n1. When should the rollout start?\n   - Option A\n   - Option B",
+            "gist": "Rollout choices",
+            "decisions": [
+              {
+                "question": "When should the rollout start?",
+                "replies": [
+                  { "label": "Option A", "recommended": false },
+                  { "label": "Option B", "recommended": false }
+                ]
+              },
+              {
+                "replies": [
+                  { "label": "Option A", "recommended": false },
+                  { "label": "Option B", "recommended": false }
+                ]
+              }
+            ]
+          },
+          "links": [],
+          "updatedAt": 1799999700000,
+          "lastActivityAt": 1799999700000,
+          "createdAt": 1799910200000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_504",
+          "number": 504,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "owner"
+          },
+          "title": "Confirm the maintenance window",
+          "description": null,
+          "doneMeans": "You confirm the maintenance window.",
+          "status": "needs_you",
+          "question": {
+            "eventId": "e704",
+            "text": "Maintenance window\n\nWhich maintenance window should we book?",
+            "gist": "Maintenance window",
+            "decisions": [
+              {
+                "question": "Which maintenance window should we book?",
+                "replies": "Saturday morning or Sunday morning"
+              }
+            ]
+          },
+          "links": [],
+          "updatedAt": 1799999600000,
+          "lastActivityAt": 1799999600000,
+          "createdAt": 1799910300000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_505",
+          "number": 505,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "owner"
+          },
+          "title": "Tell nova the release date",
+          "description": null,
+          "doneMeans": "You name the release date in your own words.",
+          "status": "needs_you",
+          "question": {
+            "eventId": "e705",
+            "text": "Which date should the release ship?",
+            "gist": "Release date"
+          },
+          "links": [],
+          "updatedAt": 1799999500000,
+          "lastActivityAt": 1799999500000,
+          "createdAt": 1799910400000,
           "closedAt": null
         }
       ]

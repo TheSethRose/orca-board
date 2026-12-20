@@ -350,7 +350,6 @@ function renderDetail(
       renderAnswerControls({
         itemId: item.id,
         questions: item.status === "needs_you" ? item.questions : [],
-        variant: "detail",
         onSent: () => onAnswered?.(),
         onUncertain: () => onUncertain?.(),
         onSendingChange: (sending) => setDetailLocked(sending),
