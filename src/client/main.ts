@@ -35,10 +35,12 @@ import {
   waitingOnLabels,
   waitState,
 } from "../board";
+import { restoredBoardState } from "../decisions";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { answerFeedback, renderAnswerControls } from "./answer";
+import { initDecisions } from "./decisions";
 import { openDetail } from "./detail";
 import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
 import {
@@ -118,6 +120,9 @@ interface ColumnDrag {
 }
 
 let columnDrag: ColumnDrag | null = null;
+
+/** The global decisions view, wired at startup; renderColumns refreshes its count. */
+let decisionsView: ReturnType<typeof initDecisions> | null = null;
 
 function readLocal(key: string): string | null {
   try {
@@ -545,6 +550,7 @@ function renderColumns() {
   // slot from the current pointer position. The drop still commits the marked slot.
   if (columnDrag?.dragging) updateColumnInsertion(columnDrag, columnDrag.lastX, columnDrag.lastY);
   restoreFocus(spot, before);
+  decisionsView?.update();
 }
 
 function renderChip(name: string): HTMLElement {
@@ -1132,6 +1138,40 @@ initNewCard(
   },
   () => refresh(),
 );
+
+decisionsView = initDecisions({
+  getItems: () => items,
+  boardEl,
+  openItem: (item) =>
+    openDetail(item, statusDisplayLabel(item.status), () => refresh(), openPrerequisite),
+  captureState: () => ({
+    bots: [...bots],
+    columnSettings,
+    boardScrollLeft: boardEl.scrollLeft,
+    boardScrollTop: boardEl.scrollTop,
+    windowScrollY: window.scrollY,
+    focusedCardId:
+      (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".card")?.dataset.id ??
+      null,
+  }),
+  applyState: (snapshot) => {
+    const restored = restoredBoardState(snapshot);
+    bots = restored.bots;
+    shownBots = restored.bots;
+    columnSettings = restored.columnSettings;
+    if (loadedAt !== null) renderColumns();
+    boardEl.scrollLeft = restored.boardScrollLeft;
+    boardEl.scrollTop = restored.boardScrollTop;
+    window.scrollTo(0, restored.windowScrollY);
+    if (restored.focusedCardId) {
+      boardEl
+        .querySelector<HTMLElement>(
+          `.card[data-id="${CSS.escape(restored.focusedCardId)}"] button.card-open`,
+        )
+        ?.focus();
+    }
+  },
+});
 
 await customElements.whenDefined("ui-toggle-group");
 filterEl.value = bots.length ? [] : [ALL_BOTS];
