@@ -25,6 +25,17 @@ export function readFixture(text: string, now: number): ReadResult {
       ...item,
       changedAt: item.changedAt + shift,
       closedAt: item.closedAt === null ? null : item.closedAt + shift,
+      wait:
+        item.wait === null
+          ? null
+          : {
+              ...item.wait,
+              startedAt: item.wait.startedAt === null ? null : item.wait.startedAt + shift,
+              automations: item.wait.automations.map((automation) => ({
+                ...automation,
+                wakesAt: automation.wakesAt === null ? null : automation.wakesAt + shift,
+              })),
+            },
     })),
     warning: readWarning(countSkipped(parsed)),
   };

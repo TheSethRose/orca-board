@@ -13,7 +13,7 @@ test("the fake fixture fills every column after rebasing to now", () => {
   expect(counts).toEqual([
     ["needs_you", 2],
     ["in_progress", 3],
-    ["waiting", 2],
+    ["waiting", 5],
     ["planned", 6],
     ["done", 4],
   ]);

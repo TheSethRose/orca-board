@@ -9,6 +9,7 @@ import {
   resolveDependencyChain,
   type Status,
   validTime,
+  type WaitSummary,
 } from "./board";
 import type { Runner } from "./orca";
 
@@ -67,6 +68,8 @@ export interface ItemDetail {
   dependencies: DependencyState;
   /** The bot's pending question on a Needs-you item, or null when none is waiting. */
   question: PendingQuestion | null;
+  /** The item's active wait (note, start time, linked automations), or null when the reply carries none. */
+  wait: WaitSummary | null;
   /** The item's version from the detail reply, for a version-checked answer write. */
   version: number | null;
   prs: DetailPr[];
@@ -259,6 +262,38 @@ function describeEvent(
     }
     case "wait_ended": {
       const name = str(data.name);
+      const ending = isObject(data.ending) ? data.ending : null;
+      const endingKind = ending ? str(ending.kind) : null;
+      if (endingKind === "deadline") {
+        return {
+          kind: "wait_ended",
+          text: name ? `Wait ended: ${name} ran` : "Wait ended when its automation ran",
+        };
+      }
+      if (endingKind === "event") {
+        const event = ending && isObject(ending.event) ? ending.event : null;
+        const what = event ? [str(event.source), str(event.event)].filter(Boolean).join(" ") : "";
+        return {
+          kind: "wait_ended",
+          text: name
+            ? `Wait ended by an event: ${name}`
+            : what
+              ? `Wait ended by an event (${what})`
+              : "Wait ended by an event",
+        };
+      }
+      if (endingKind === "expired") {
+        return {
+          kind: "wait_ended",
+          text: name ? `Wait ended without a wake: ${name}` : "Wait ended without a wake",
+        };
+      }
+      if (endingKind === "cancelled") {
+        return {
+          kind: "wait_ended",
+          text: name ? `Wait cancelled: ${name}` : "Wait cancelled",
+        };
+      }
       return { kind: "wait_ended", text: name ? `Wait ended: ${name}` : "Wait ended" };
     }
     default:
@@ -327,6 +362,7 @@ export function parseItemDetail(stdout: string): ItemDetail {
     // Read alone there is no list to resolve against; the server re-resolves for the reply.
     dependencies: resolveDependencyChain(item, []),
     question: parsePendingQuestion(rawItem.question),
+    wait: item.wait,
     version: itemVersion(rawItem.version),
     ...readLinks(rawItem.links),
     history: readHistory(rawEvents, botNames),
@@ -355,6 +391,17 @@ export function readDetailFixture(text: string, uid: string, changedAt: number |
   return {
     ...detail,
     changedAt,
+    wait:
+      detail.wait === null
+        ? null
+        : {
+            ...detail.wait,
+            startedAt: detail.wait.startedAt === null ? null : detail.wait.startedAt + shift,
+            automations: detail.wait.automations.map((automation) => ({
+              ...automation,
+              wakesAt: automation.wakesAt === null ? null : automation.wakesAt + shift,
+            })),
+          },
     history: detail.history.map((entry) => ({ ...entry, at: entry.at + shift })),
   };
 }

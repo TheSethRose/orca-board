@@ -114,6 +114,7 @@ function createFixtureItem(input: NewCardInput): number {
     closedAt: null,
     pr: null,
     question: null,
+    wait: null,
   });
   fixtureCreatedDetails.set(uid, {
     id: uid,
@@ -139,6 +140,7 @@ function createFixtureItem(input: NewCardInput): number {
       changedAt,
     ),
     question: null,
+    wait: null,
     version: 1,
     prs: [],
     links: [],
@@ -220,6 +222,17 @@ function alignedFixtureDetail(item: ItemDetail): ItemDetail {
   return {
     ...item,
     changedAt: cardAt,
+    wait:
+      item.wait === null
+        ? null
+        : {
+            ...item.wait,
+            startedAt: item.wait.startedAt === null ? null : item.wait.startedAt + shift,
+            automations: item.wait.automations.map((automation) => ({
+              ...automation,
+              wakesAt: automation.wakesAt === null ? null : automation.wakesAt + shift,
+            })),
+          },
     history: item.history.map((entry) => ({ ...entry, at: entry.at + shift })),
   };
 }

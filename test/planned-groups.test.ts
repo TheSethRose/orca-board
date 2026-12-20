@@ -34,6 +34,7 @@ const item = (over: Partial<Item>): Item => ({
   ...over,
   description: over.description ?? null,
   snoozedUntil: over.snoozedUntil ?? null,
+  wait: over.wait ?? null,
 });
 
 const groupOf = (items: Item[], id: string): string => {

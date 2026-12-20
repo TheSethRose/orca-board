@@ -437,5 +437,122 @@
         }
       ]
     }
+  },
+  "itm_205": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_205",
+        "number": 205,
+        "owner": {
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "assignee": {
+          "kind": "bot",
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "title": "Publish the spring changelog",
+        "description": null,
+        "doneMeans": "Changelog is live on the site.",
+        "status": "waiting",
+        "wait": {
+          "text": "Waiting for the release notes review to come back.",
+          "at": 1799992000000
+        },
+        "links": [
+          {
+            "kind": "automation",
+            "ref": "fake-wait-check",
+            "name": "Changelog check-back",
+            "active": true,
+            "wakesAt": 1800080000000
+          }
+        ],
+        "version": 3,
+        "lastActivityAt": 1799992000000,
+        "createdAt": 1799902000000,
+        "updatedAt": 1799992000000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "title": "Publish the spring changelog",
+            "status": "in_progress"
+          },
+          "at": 1799902000000
+        },
+        {
+          "id": "e2",
+          "kind": "status",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "from": "in_progress",
+            "to": "waiting",
+            "note": "Waiting for the first legal pass."
+          },
+          "at": 1799920000000
+        },
+        {
+          "id": "e3",
+          "kind": "wait_ended",
+          "actor": {
+            "kind": "orca",
+            "why": "wait"
+          },
+          "data": {
+            "id": "fake-wait-check",
+            "name": "Changelog check-back",
+            "ending": {
+              "kind": "deadline",
+              "at": 1799950000000
+            }
+          },
+          "at": 1799950000000
+        },
+        {
+          "id": "e4",
+          "kind": "status",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "from": "waiting",
+            "to": "in_progress"
+          },
+          "at": 1799950060000
+        },
+        {
+          "id": "e5",
+          "kind": "status",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "from": "in_progress",
+            "to": "waiting",
+            "note": "Waiting for the release notes review to come back."
+          },
+          "at": 1799992000000
+        }
+      ]
+    }
   }
 }
