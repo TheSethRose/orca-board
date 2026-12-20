@@ -2515,21 +2515,23 @@ button {
 }
 
 /* When the fit pass (main.ts) finds the fixed fields still overflow with the note on
-   line one, the line becomes a two-row grid: fixed fields and the count stay fully
-   visible on row one (the name truncates), the note takes row two full width and
-   truncates there, separators step aside, and nothing clips past the card edge. */
+   line one, the line becomes a three-row grid inside the card: name (floored at 3.5rem,
+   a readable truncated start) and state on row one, the note full width on row two,
+   time and count fully visible on row three. Separators step aside and nothing clips
+   past the card edge. */
 .card-worker.is-wrapped {
   display: grid;
-  grid-template-columns: minmax(0, auto) auto auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   grid-template-areas:
-    "name state time more"
-    "note note note note";
+    "name state state"
+    "note note note"
+    "time more more";
   column-gap: var(--space-2);
   row-gap: 0;
 }
 
 .card-worker.is-wrapped .worker-name {
-  min-width: 1.25rem;
+  min-width: 3.5rem;
 }
 
 .card-worker.is-wrapped .worker-sep {

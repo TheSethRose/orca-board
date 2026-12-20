@@ -187,22 +187,24 @@ function retainWorker(summary: WorkerSummary): void {
   }
 }
 
-/** Applies retained enrichment onto freshly parsed summaries with matching dispatch ids. */
+/**
+ * Applies retained enrichment onto freshly parsed summaries with matching dispatch ids.
+ * Precedence: the fresh payload is authoritative for outcome fields (state, report,
+ * reason, times from the newest row or a matching worker-show), so retained data fills
+ * ONLY fields the fresh data does not carry: the progress note and its time, plus empty
+ * agent, title, and PR. A retained snapshot can never mask a fresh outcome, erase a
+ * fresh reason, or resurrect an older state over a newer one.
+ */
 function applyRetainedWorkers(groups: WorkerSummary[][]): void {
   for (const summary of groups.flat()) {
     if (!summary.dispatchId) continue;
     const kept = retainedWorkers.get(summary.dispatchId);
     if (!kept) continue;
-    summary.agent = kept.agent;
-    summary.title = kept.title;
-    summary.state = kept.state;
-    summary.stateLabel = kept.stateLabel;
-    summary.note = kept.note;
-    summary.noteAt = kept.noteAt;
-    summary.reportSubject = kept.reportSubject;
-    summary.reportBody = kept.reportBody;
-    summary.reason = kept.reason;
-    summary.pr = kept.pr;
+    if (summary.note === null) summary.note = kept.note;
+    if (summary.noteAt === null) summary.noteAt = kept.noteAt;
+    if (summary.agent === null) summary.agent = kept.agent;
+    if (summary.title === null) summary.title = kept.title;
+    if (summary.pr === null) summary.pr = kept.pr;
   }
 }
 
