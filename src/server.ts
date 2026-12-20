@@ -23,11 +23,13 @@ import {
   storeAttachment,
 } from "./attachment";
 import {
+  type BotWorkRow,
   boardAnswerableQuestion,
   type Item,
   type ItemsResponse,
   parseDependsOnLine,
   resolveDependencyChain,
+  type WorkerSummary,
 } from "./board";
 import index from "./client/index.html";
 import {
@@ -61,8 +63,11 @@ import {
   wakeChief,
 } from "./new-card";
 import {
+  CliError,
   fetchAllItems,
+  fetchBotWorkList,
   fetchItemDetail,
+  fetchWorkerProgress,
   READ_DEADLINE_MS,
   type ReadResult,
   spawnRunner,
@@ -148,6 +153,80 @@ function withFixtureUploads(uid: string, detail: ItemDetail): ItemDetail {
   };
 }
 
+/** Most progress reads one load cycle may make, newest running workers first. */
+const WORKER_PROGRESS_LIMIT = 10;
+/** How long one worker read may take before that read alone gives up. */
+const WORKER_FETCH_TIMEOUT_MS = 5_000;
+
+/** The one log format for worker reads: fixed stage and code only, never note or report text. */
+function logWorkerFailure(stage: "list" | "progress", error: unknown) {
+  const code = error instanceof CliError && error.code ? error.code : "unavailable";
+  console.error(`[orca-board] worker_failed stage=${stage} code=${code}`);
+}
+
+/**
+ * Fills worker summaries from read-only CLI reads, inside the existing load cycle and
+ * caches: one work-list read per bot already being loaded, then a progress read only for
+ * running workers (deduped by latest dispatch, capped). Work-list rows only fill empty
+ * fields; link state, reports and reasons already on the summaries always win. Any
+ * failure leaves the summaries as parsed. Fixture mode never reaches here: its worker
+ * data rides the fixture links, with zero CLI calls.
+ */
+async function enrichWorkerSummaries(groups: WorkerSummary[][], bots: string[]): Promise<void> {
+  const summaries = groups.flat();
+  if (!summaries.length) return;
+  try {
+    const workRows = new Map<string, BotWorkRow>();
+    const lists = await Promise.allSettled(
+      bots.map((bot) => fetchBotWorkList(run, bot, AbortSignal.timeout(WORKER_FETCH_TIMEOUT_MS))),
+    );
+    for (const list of lists) {
+      if (list.status === "fulfilled") {
+        for (const row of list.value) workRows.set(row.dispatchId, row);
+      } else {
+        logWorkerFailure("list", list.reason);
+      }
+    }
+    for (const summary of summaries) {
+      if (!summary.dispatchId) continue;
+      const row = workRows.get(summary.dispatchId);
+      if (!row) continue;
+      summary.agent ??= row.agent;
+      summary.title ??= row.title;
+      summary.pr ??= row.pr;
+    }
+    const running = [
+      ...new Map(
+        summaries
+          .filter((summary) => summary.state === "running" && summary.dispatchId !== null)
+          .map((summary) => [summary.dispatchId as string, summary]),
+      ).values(),
+    ]
+      .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
+      .slice(0, WORKER_PROGRESS_LIMIT);
+    const progresses = await Promise.allSettled(
+      running.map((summary) =>
+        fetchWorkerProgress(
+          run,
+          summary.dispatchId as string,
+          AbortSignal.timeout(WORKER_FETCH_TIMEOUT_MS),
+        ),
+      ),
+    );
+    progresses.forEach((progress, index) => {
+      const summary = running[index] as WorkerSummary;
+      if (progress.status === "fulfilled") {
+        if (progress.value.note !== null) summary.note = progress.value.note;
+        if (progress.value.noteAt !== null) summary.noteAt = progress.value.noteAt;
+      } else {
+        logWorkerFailure("progress", progress.reason);
+      }
+    });
+  } catch (error) {
+    logWorkerFailure("list", error);
+  }
+}
+
 async function load(): Promise<ReadResult> {
   if (FIXTURE) {
     const base = await readFixture(await Bun.file(FIXTURE).text(), Date.now());
@@ -158,7 +237,12 @@ async function load(): Promise<ReadResult> {
     );
     return { ...base, items: [...items, ...fixtureCreated] };
   }
-  return fetchAllItems(run, { deadlineMs: READ_TIMEOUT_MS });
+  const read = await fetchAllItems(run, { deadlineMs: READ_TIMEOUT_MS });
+  await enrichWorkerSummaries(
+    read.items.map((item) => item.workers ?? []),
+    [...new Set(read.items.map((item) => item.owner))],
+  );
+  return read;
 }
 
 function createFixtureItem(input: NewCardInput): number {
@@ -180,6 +264,7 @@ function createFixtureItem(input: NewCardInput): number {
     pr: null,
     questions: [],
     wait: null,
+    workers: null,
   });
   fixtureCreatedDetails.set(uid, {
     id: uid,
@@ -206,6 +291,7 @@ function createFixtureItem(input: NewCardInput): number {
     ),
     questions: [],
     wait: null,
+    workers: null,
     version: 1,
     prs: [],
     links: [],
@@ -284,6 +370,7 @@ function alignedFixtureDetail(item: ItemDetail): ItemDetail {
   if (cardAt === null) return item;
   const shift = cardAt - item.changedAt;
   if (shift === 0) return item;
+  const shiftTime = (at: number | null) => (at === null ? null : at + shift);
   return {
     ...item,
     changedAt: cardAt,
@@ -304,6 +391,13 @@ function alignedFixtureDetail(item: ItemDetail): ItemDetail {
       ...entry,
       at: entry.id.startsWith("e-fixture-") ? entry.at : entry.at + shift,
     })),
+    workers:
+      item.workers?.map((worker) => ({
+        ...worker,
+        startedAt: shiftTime(worker.startedAt),
+        settledAt: shiftTime(worker.settledAt),
+        noteAt: shiftTime(worker.noteAt),
+      })) ?? null,
   };
 }
 
@@ -321,7 +415,9 @@ async function loadDetail(uid: string): Promise<ItemDetail> {
       : detail;
     return withFixtureUploads(uid, answered);
   }
-  return fetchItemDetail(run, uid, { deadlineMs: TIMEOUT_MS });
+  const detail = await fetchItemDetail(run, uid, { deadlineMs: TIMEOUT_MS });
+  await enrichWorkerSummaries([detail.workers ?? []], [detail.owner]);
+  return detail;
 }
 
 async function loadAutomation(id: string): Promise<AutomationDetail> {

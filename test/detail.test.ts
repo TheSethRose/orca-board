@@ -170,6 +170,7 @@ describe("parseItemDetail with partial data", () => {
       },
       questions: [],
       wait: null,
+      workers: null,
       version: null,
       prs: [],
       links: [],

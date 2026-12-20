@@ -22,6 +22,8 @@ export interface Item {
   questions: PendingQuestion[];
   /** The item's active wait (note, start time, linked automations), or null when the list reply carries none. */
   wait: WaitSummary | null;
+  /** Workers linked to the item, each once by latest dispatch, or null when none link and the owning bot is not doing it itself. */
+  workers: WorkerSummary[] | null;
 }
 
 /** One quick-reply option of a pending question: its label, any detail text, and whether it is the recommended pick. */
@@ -290,6 +292,318 @@ export function validTime(value: unknown): number | null {
   return ms === null || ms <= 0 || ms > MAX_DATE_MS ? null : ms;
 }
 
+/** How a linked worker reads: active, the owning bot itself, a failed finish, an undetermined state, or a good finish. */
+export type WorkerState = "running" | "self" | "failed" | "unknown" | "finished";
+
+/** The plain word for each worker state. Unknown is its own word, never a failure word. */
+export const WORKER_STATE_LABELS: Record<WorkerState, string> = {
+  running: "Working",
+  self: "Self work",
+  failed: "Failed",
+  unknown: "State unknown",
+  finished: "Finished",
+};
+
+/**
+ * One worker linked to an item, shown once by its latest dispatch. `note` is the latest
+ * progress note when one is known; `reportSubject` and `reportBody` are the final report
+ * when the worker finished; `reason` is the failure reason when it failed. All text is
+ * plain text. A null dispatch id is self work by the owning bot itself, with no dispatch
+ * behind it. No summary exists for an item with no linked workers that is not self work:
+ * those items stay unclassified and show no worker line.
+ */
+export interface WorkerSummary {
+  dispatchId: string | null;
+  agent: string | null;
+  title: string | null;
+  state: WorkerState;
+  stateLabel: string;
+  note: string | null;
+  noteAt: number | null;
+  reportSubject: string | null;
+  reportBody: string | null;
+  reason: string | null;
+  startedAt: number | null;
+  settledAt: number | null;
+  pr: { number: number; url: string } | null;
+}
+
+/**
+ * A worker or dispatch time as the CLI sends it: epoch ms, or a date string such as
+ * "2026-12-20 09:23:07". Anything else reads as no time.
+ */
+export function workerTime(value: unknown): number | null {
+  const ms = validTime(value);
+  if (ms !== null) return ms;
+  const text = str(value);
+  if (text === null) return null;
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) && parsed > 0 && parsed <= MAX_DATE_MS ? parsed : null;
+}
+
+const WORKER_RUNNING = new Set(["working", "running", "active", "in_progress", "dispatched"]);
+const WORKER_FAILED = new Set([
+  "failed",
+  "failure",
+  "error",
+  "stopped",
+  "canceled",
+  "cancelled",
+  "aborted",
+]);
+const WORKER_FINISHED = new Set(["completed", "succeeded", "success", "done", "finished"]);
+
+/** Classifies one raw worker state word. A word the board does not know is unknown, never failed. */
+export function classifyWorkerState(rawState: string | null): WorkerState {
+  const state = rawState?.trim().toLowerCase().replaceAll("-", "_") ?? "";
+  if (WORKER_RUNNING.has(state)) return "running";
+  if (WORKER_FAILED.has(state)) return "failed";
+  if (WORKER_FINISHED.has(state)) return "finished";
+  return "unknown";
+}
+
+interface WorkerLinkRow {
+  ref: string | null;
+  latest: string | null;
+  state: string | null;
+  agent: string | null;
+  title: string | null;
+  startedAt: number | null;
+  settledAt: number | null;
+  reportSubject: string | null;
+  reportBody: string | null;
+  reason: string | null;
+  note: string | null;
+  noteAt: number | null;
+  pr: { number: number; url: string } | null;
+  index: number;
+}
+
+function workerPrOf(link: Raw): { number: number; url: string } | null {
+  if (!isObject(link.pr)) return null;
+  const url = str(link.pr.url);
+  return url && /^https?:\/\//.test(url) ? { number: num(link.pr.number) ?? 0, url } : null;
+}
+
+/** One dispatch link row as the item data carries it, or null when the row is not a dispatch link. */
+function workerLinkRow(raw: unknown, index: number): WorkerLinkRow | null {
+  if (!isObject(raw) || raw.kind !== "dispatch") return null;
+  const report = isObject(raw.report) ? raw.report : null;
+  return {
+    ref: str(raw.ref),
+    latest: str(raw.latest),
+    state: str(raw.state),
+    agent: str(raw.agent),
+    title: str(raw.title),
+    startedAt: workerTime(raw.startedAt),
+    settledAt: workerTime(raw.settledAt),
+    reportSubject: report ? str(report.subject) : null,
+    reportBody: report ? str(report.body) : typeof raw.report === "string" ? str(raw.report) : null,
+    reason: str(raw.reason),
+    note: str(raw.progressNote) ?? str(raw.note),
+    noteAt: workerTime(raw.progressUpdatedAt) ?? workerTime(raw.noteAt),
+    pr: workerPrOf(raw),
+    index,
+  };
+}
+
+const rowTime = (row: WorkerLinkRow) => row.settledAt ?? row.startedAt ?? 0;
+
+/** The self-work summary for an item the owning bot is doing itself, with no dispatch behind it. */
+function selfWorkerSummary(): WorkerSummary {
+  return {
+    dispatchId: null,
+    agent: null,
+    title: null,
+    state: "self",
+    stateLabel: WORKER_STATE_LABELS.self,
+    note: null,
+    noteAt: null,
+    reportSubject: null,
+    reportBody: null,
+    reason: null,
+    startedAt: null,
+    settledAt: null,
+    pr: null,
+  };
+}
+
+/**
+ * The workers linked to one item, each shown once by its latest dispatch. Link rows prove
+ * sameness only through their own ids: an original dispatch (`ref`) and its latest or home
+ * dispatch (`latest`) are the same worker, and rows naming a shared id are one worker whose
+ * evidence merges, most recent row winning each field. Rows with no dispatch id prove no
+ * worker and are dropped, never merged by name. With no provable workers, an In progress
+ * item held by its owning bot itself reads as self work; anything else stays unclassified
+ * (null), so no worker is invented for it.
+ */
+export function summarizeWorkers(
+  links: unknown,
+  context: { owner: string; assigneeIsSelf: boolean; status: Status },
+): WorkerSummary[] | null {
+  const rows = (
+    Array.isArray(links) ? links.flatMap((link, index) => workerLinkRow(link, index) ?? []) : []
+  ).filter((row) => row.ref !== null || row.latest !== null);
+  const parent = new Map<string, string>();
+  const find = (id: string): string => {
+    let root = id;
+    while (parent.get(root) !== root) root = parent.get(root) as string;
+    let at = id;
+    while (parent.get(at) !== root) {
+      const next = parent.get(at) as string;
+      parent.set(at, root);
+      at = next;
+    }
+    return root;
+  };
+  for (const row of rows) {
+    const ids = [row.ref, row.latest].filter((id): id is string => id !== null);
+    for (const id of ids) if (!parent.has(id)) parent.set(id, id);
+    const first = ids[0] as string;
+    for (const id of ids.slice(1)) parent.set(find(id), find(first));
+  }
+  const groups = new Map<string, WorkerLinkRow[]>();
+  for (const row of rows) {
+    const key = find((row.latest ?? row.ref) as string);
+    const group = groups.get(key) ?? [];
+    group.push(row);
+    groups.set(key, group);
+  }
+  const summaries: WorkerSummary[] = [...groups.values()].map((group) => {
+    const ordered = [...group].sort((a, b) => rowTime(a) - rowTime(b) || a.index - b.index);
+    const latestRow = [...ordered].reverse().find((row) => row.latest !== null) ?? null;
+    const newest = ordered[ordered.length - 1] as WorkerLinkRow;
+    const pick = <K extends keyof WorkerLinkRow>(key: K): WorkerLinkRow[K] | null => {
+      for (let i = ordered.length - 1; i >= 0; i--) {
+        const value = (ordered[i] as WorkerLinkRow)[key];
+        if (value !== null && value !== undefined) return value;
+      }
+      return null;
+    };
+    const state = classifyWorkerState(newest.state);
+    const started = ordered.flatMap((row) => (row.startedAt === null ? [] : [row.startedAt]));
+    const settled = ordered.flatMap((row) => (row.settledAt === null ? [] : [row.settledAt]));
+    return {
+      dispatchId: latestRow?.latest ?? newest.latest ?? newest.ref,
+      agent: pick("agent") as string | null,
+      title: pick("title") as string | null,
+      state,
+      stateLabel: WORKER_STATE_LABELS[state],
+      note: pick("note") as string | null,
+      noteAt: pick("noteAt") as number | null,
+      reportSubject: pick("reportSubject") as string | null,
+      reportBody: pick("reportBody") as string | null,
+      reason: pick("reason") as string | null,
+      startedAt: started.length ? Math.min(...started) : null,
+      settledAt: settled.length ? Math.max(...settled) : null,
+      pr: pick("pr") as WorkerSummary["pr"],
+    };
+  });
+  if (!summaries.length) {
+    return context.status === "in_progress" && context.assigneeIsSelf
+      ? [selfWorkerSummary()]
+      : null;
+  }
+  return summaries.sort(compareWorkers);
+}
+
+/** Card pick order: running first, then failed, then the latest finish, then the rest. */
+const WORKER_RANK: Record<WorkerState, number> = {
+  running: 0,
+  failed: 1,
+  finished: 2,
+  unknown: 3,
+  self: 4,
+};
+
+const workerRecency = (worker: WorkerSummary) =>
+  worker.settledAt ?? worker.noteAt ?? worker.startedAt ?? 0;
+
+/** Orders workers for display lists and the card pick: rank first, then most recent first. */
+export function compareWorkers(a: WorkerSummary, b: WorkerSummary): number {
+  const rank = WORKER_RANK[a.state] - WORKER_RANK[b.state];
+  if (rank !== 0) return rank;
+  const recency = workerRecency(b) - workerRecency(a);
+  if (recency !== 0) return recency;
+  return (a.dispatchId ?? "").localeCompare(b.dispatchId ?? "");
+}
+
+/** The identity a card names for one worker: self work is the owning bot; otherwise the agent, else the work title. */
+export function workerCardIdentity(worker: WorkerSummary, owner: string): string {
+  if (worker.state === "self") return owner;
+  return worker.agent ?? worker.title ?? "Worker";
+}
+
+/** The one worker a card names: running first, then failed, then the latest finish. */
+export function primaryWorker(
+  workers: readonly WorkerSummary[] | null | undefined,
+): WorkerSummary | null {
+  if (!workers?.length) return null;
+  return [...workers].sort(compareWorkers)[0] ?? null;
+}
+
+/** One row of `orca bot work list --bot <name> --json`: a worker a bot started. */
+export interface BotWorkRow {
+  dispatchId: string;
+  state: string | null;
+  agent: string | null;
+  title: string | null;
+  startedAt: number | null;
+  pr: { number: number; url: string } | null;
+  workspace: string | null;
+}
+
+/** Parses the stdout of `orca bot work list --json`. Throws ParseError like parsePage. Rows without a dispatch id are dropped. */
+export function parseBotWorkList(stdout: string): BotWorkRow[] {
+  const result = successResult(stdout, "The Orca CLI could not list the bot's work.");
+  if (!Array.isArray(result.items)) {
+    throw new ParseError("The Orca CLI returned a work list without workers.");
+  }
+  const rows: BotWorkRow[] = [];
+  for (const raw of result.items) {
+    if (!isObject(raw)) continue;
+    const dispatchId = str(raw.dispatchId);
+    if (!dispatchId) continue;
+    rows.push({
+      dispatchId,
+      state: str(raw.state),
+      agent: str(raw.agent),
+      title: str(raw.title),
+      startedAt: workerTime(raw.startedAt),
+      pr: workerPrOf(raw),
+      workspace: str(raw.workspace),
+    });
+  }
+  return rows;
+}
+
+/** The progress fields of one dispatch, from `orca orchestration worker-show --json --full`. */
+export interface WorkerProgress {
+  dispatchId: string | null;
+  note: string | null;
+  noteAt: number | null;
+  status: string | null;
+  lastFailure: string | null;
+  terminationReason: string | null;
+}
+
+/** Parses a worker-show reply's dispatch record. Throws ParseError like parsePage. */
+export function parseWorkerProgress(stdout: string): WorkerProgress {
+  const result = successResult(stdout, "The Orca CLI could not show the worker.");
+  if (!isObject(result.dispatch)) {
+    throw new ParseError("The Orca CLI returned a worker without a dispatch.");
+  }
+  const dispatch = result.dispatch;
+  return {
+    dispatchId: str(dispatch.id) ?? str(dispatch.dispatchId),
+    note: str(dispatch.progressNote),
+    noteAt: workerTime(dispatch.progressUpdatedAt),
+    status: str(dispatch.status),
+    lastFailure: str(dispatch.lastFailure),
+    terminationReason: str(dispatch.terminationReason),
+  };
+}
+
 function toStatus(value: unknown): Status | null {
   const s = str(value)?.toLowerCase().replaceAll("-", "_");
   if (s === "cancelled") return "canceled";
@@ -328,6 +642,8 @@ export function normalizeItem(raw: unknown): Item | null {
     const name = raw.assignee.kind === "owner" ? "You" : str(raw.assignee.name);
     if (name && name !== owner) assignee = name;
   }
+  const assigneeIsSelf =
+    isObject(raw.assignee) && raw.assignee.kind === "bot" && str(raw.assignee.name) === owner;
   return {
     id,
     number: itemNumber(raw.number),
@@ -344,6 +660,7 @@ export function normalizeItem(raw: unknown): Item | null {
     pr: toPr(raw.links),
     questions: parsePendingQuestions(raw.question),
     wait: parseWait(raw.wait, raw.links),
+    workers: summarizeWorkers(raw.links, { owner, assigneeIsSelf, status }),
   };
 }
 
@@ -707,6 +1024,7 @@ export function chainOpenTarget(items: readonly Item[], prerequisite: ResolvedDe
     pr: null,
     questions: [],
     wait: null,
+    workers: null,
   };
 }
 

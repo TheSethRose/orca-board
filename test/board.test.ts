@@ -155,6 +155,24 @@ describe("parsePage", () => {
         pr: { number: 12, url: "https://github.com/acme/web/pull/12" },
         questions: [],
         wait: null,
+        // In progress with the owner bot itself assigned and no dispatch link: self work.
+        workers: [
+          {
+            dispatchId: null,
+            agent: null,
+            title: null,
+            state: "self",
+            stateLabel: "Self work",
+            note: null,
+            noteAt: null,
+            reportSubject: null,
+            reportBody: null,
+            reason: null,
+            startedAt: null,
+            settledAt: null,
+            pr: null,
+          },
+        ],
       },
     ]);
   });
@@ -182,6 +200,7 @@ describe("parsePage edge cases", () => {
         pr: null,
         questions: [],
         wait: null,
+        workers: null,
       },
     ]);
   });
@@ -283,6 +302,7 @@ const item = (over: Partial<Item>): Item => ({
   closedAt: null,
   pr: null,
   questions: [],
+  workers: null,
   ...over,
   description: over.description ?? null,
   snoozedUntil: over.snoozedUntil ?? null,

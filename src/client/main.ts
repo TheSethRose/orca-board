@@ -26,14 +26,17 @@ import {
   parseDoneClear,
   partitionPlanned,
   plannedBlocked,
+  primaryWorker,
   type ResolvedDependency,
   setBotHidden,
   setColumnHidden,
   setPlannedBlockedOpen,
   statusDisplayLabel,
   untilLabel,
+  type WorkerSummary,
   waitingOnLabels,
   waitState,
+  workerCardIdentity,
 } from "../board";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
@@ -161,6 +164,8 @@ const signature = (item: Item, dependencies?: DependencyState) =>
       : null,
     // Answer feedback survives redraws, so it is part of what the card shows.
     answerFeedback(item.id),
+    // Worker line: a changed worker (new note, new state) must re-render the card.
+    item.workers ?? null,
   ]);
 
 /** A wait time that the board ticker keeps current: started times read back, wakes read as "in ...". */
@@ -195,6 +200,43 @@ function renderWaitLines(item: Item): HTMLElement[] {
   }
   lines.push(el("p", { className: "card-wait" }, parts));
   return lines;
+}
+
+/** The worker identity a card names first: the agent, else the work title. */
+function workerIdentity(worker: WorkerSummary, owner: string): string {
+  return workerCardIdentity(worker, owner);
+}
+
+/**
+ * The one compact worker line on a card: the most relevant worker (running, then failed,
+ * then latest finish), its state, and its latest progress note with relative time. Other
+ * workers count only here; details list each one. No workers means no line at all. All
+ * worker text is plain text nodes, never markup.
+ */
+function renderWorkerLine(item: Item): HTMLElement | null {
+  const workers = item.workers ?? [];
+  const worker = primaryWorker(workers);
+  if (!worker) return null;
+  const parts: (Node | string)[] = [
+    el("span", { className: "worker-name" }, [workerIdentity(worker, item.owner)]),
+    " · ",
+    el("span", { className: "worker-state" }, [worker.stateLabel]),
+  ];
+  if (worker.note) {
+    parts.push(" · ", el("span", { className: "worker-note" }, [worker.note]));
+  }
+  if (worker.noteAt !== null) {
+    const noteTime = document.createElement("time");
+    setTime(noteTime, worker.noteAt);
+    parts.push(" · ", noteTime);
+  }
+  const others = workers.length - 1;
+  if (others > 0) parts.push(" · ", el("span", { className: "worker-more" }, [`+${others} more`]));
+  const line = el("p", { className: `card-worker is-${worker.state}` }, parts);
+  line.title = [workerIdentity(worker, item.owner), worker.stateLabel, worker.note ?? ""]
+    .filter(Boolean)
+    .join(" · ");
+  return line;
 }
 
 function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
@@ -235,6 +277,8 @@ function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
       meta,
     ],
   );
+  const workerLine = renderWorkerLine(item);
+  if (workerLine) card.append(workerLine);
   if (blocked) {
     card.append(
       el("p", { className: "card-blocked" }, [

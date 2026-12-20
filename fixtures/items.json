@@ -95,6 +95,36 @@
                 "title": "Fix login redirect",
                 "checkedAt": 1799999280000
               }
+            },
+            {
+              "kind": "dispatch",
+              "ref": "ctx_fixture_orig_102",
+              "latest": "ctx_fixture_run_102",
+              "title": "Fix login redirect",
+              "state": "working",
+              "agent": "opencode",
+              "host": null,
+              "startedAt": 1799998800000,
+              "settledAt": null,
+              "report": null,
+              "reason": null,
+              "pr": null
+            },
+            {
+              "kind": "dispatch",
+              "ref": "ctx_fixture_run_102",
+              "latest": "ctx_fixture_run_102",
+              "title": "Fix login redirect",
+              "state": "working",
+              "agent": "opencode",
+              "host": null,
+              "startedAt": 1799999000000,
+              "settledAt": null,
+              "report": null,
+              "reason": null,
+              "pr": null,
+              "progressNote": "Fixing the redirect in auth.ts; the first new tests pass",
+              "progressUpdatedAt": 1799999700000
             }
           ],
           "updatedAt": 1799999280000,
@@ -186,6 +216,23 @@
                 "title": "Upgrade the image pipeline",
                 "checkedAt": 1799964000000
               }
+            },
+            {
+              "kind": "dispatch",
+              "ref": "ctx_fixture_done_104",
+              "latest": "ctx_fixture_done_104",
+              "title": "Upgrade the image pipeline",
+              "state": "completed",
+              "agent": "opencode",
+              "host": null,
+              "startedAt": 1799960000000,
+              "settledAt": 1799964000000,
+              "report": {
+                "subject": "Image pipeline upgraded",
+                "body": "All thumbnails build with the new resizer."
+              },
+              "reason": null,
+              "pr": null
             }
           ],
           "updatedAt": 1799964000000,
@@ -747,6 +794,51 @@
                 "title": "Review the search index PR",
                 "checkedAt": 1799999580000
               }
+            },
+            {
+              "kind": "dispatch",
+              "ref": "ctx_fixture_fail_301",
+              "latest": "ctx_fixture_fail_301",
+              "title": "Review the search index PR",
+              "state": "failed",
+              "agent": "codex",
+              "host": null,
+              "startedAt": 1799998000000,
+              "settledAt": 1799999000000,
+              "report": null,
+              "reason": "CI setup timed out after 120 seconds; the review never started.",
+              "pr": null
+            },
+            {
+              "kind": "dispatch",
+              "ref": "ctx_fixture_mystery_301",
+              "latest": null,
+              "title": "Review the search index PR (retry)",
+              "state": "mystery",
+              "agent": "opencode",
+              "host": null,
+              "startedAt": 1799999500000,
+              "settledAt": null,
+              "report": null,
+              "reason": null,
+              "pr": null
+            },
+            {
+              "kind": "dispatch",
+              "ref": "ctx_fixture_done_301",
+              "latest": "ctx_fixture_done_301",
+              "title": "Review the search index PR (first pass)",
+              "state": "completed",
+              "agent": "codex",
+              "host": null,
+              "startedAt": 1799997000000,
+              "settledAt": 1799997600000,
+              "report": {
+                "subject": "First review pass posted",
+                "body": "Posted the first review pass on the search index PR with two blocking notes.\n\nThe index rebuild drops its lock file on timeout, which leaves the next run waiting. The ranking change also needs a test with an empty index.\n\nBoth notes are on the PR now; the thread stays open until the lock handling lands."
+              },
+              "reason": null,
+              "pr": null
             }
           ],
           "updatedAt": 1799999580000,
