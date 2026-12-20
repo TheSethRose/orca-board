@@ -219,7 +219,12 @@ class FakeElement {
 
   focus(options?: unknown) {
     this.focusOptions = options;
+    // A browser fires focus when an element gains it; mirror that here so
+    // focus-driven listeners (the search box opening on focus) run in tests
+    // the way they run live, including programmatic focus returns.
+    if (this.doc.activeElement === this) return;
     this.doc.activeElement = this;
+    this.dispatchEvent({ type: "focus" });
   }
 
   blur() {
@@ -944,6 +949,41 @@ try {
   await flush();
   checkBoardIntact("decisions-to-search escape close:");
 
+  // Open a result, close its details (focus returns to the row, panel open),
+  // then ONE Escape from the row must close the panel without the focus
+  // return reopening it, and the preset board must read intact.
+  const rowSearchInput = byId("board-search");
+  rowSearchInput.value = "Forgotten";
+  rowSearchInput.dispatchEvent({ type: "input" });
+  await flush();
+  const resultButtons = byId("search-list").querySelectorAll(".search-open");
+  check("search result rows", resultButtons.length, 1);
+  (resultButtons[0] as FakeElement).dispatchEvent(click);
+  await flush();
+  check("detail open from search row", detailEl.open, true);
+  detailEl.open = false;
+  detailEl.dispatchEvent({ type: "openchangecomplete", detail: { value: false } });
+  await flush();
+  check("panel still open after detail close", byId("search-panel").hidden, false);
+  check("focus returned to the result row", (doc.activeElement as FakeElement | null)?.dataset?.id, "itm_stale");
+  doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  await flush();
+  check("panel closed by one row Escape", byId("search-panel").hidden, true);
+  check("closed panel did not reopen into the box", doc.activeElement, rowSearchInput);
+  checkBoardIntact("row escape close:");
+  console.log("STEP row-escape-closes-panel");
+
+  focusSearchAndType("login");
+  await flush();
+  check("search reopened after row escape", byId("search-panel").hidden, false);
+  check("reopen typed text lands", rowSearchInput.value, "login");
+  check("reopen focus in the box", doc.activeElement, rowSearchInput);
+  console.log("STEP search-reopen-after-row-escape");
+
+  doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  await flush();
+  checkBoardIntact("reopen escape close:");
+
   byId("stale-open").dispatchEvent(click);
   await flush();
   check("stale row before refresh", byId("stale-list").querySelectorAll(".stale-open").length, 1);
@@ -1008,6 +1048,8 @@ describe("stale view through the real client entry", () => {
       expect(stdout).toContain("STEP snoozed-to-stale-close-restores-board");
       expect(stdout).toContain("STEP stale-to-search-focus-kept");
       expect(stdout).toContain("STEP decisions-to-search-focus-kept");
+      expect(stdout).toContain("STEP row-escape-closes-panel");
+      expect(stdout).toContain("STEP search-reopen-after-row-escape");
       expect(stdout).toContain("STEP filter-set-atlas planned=0 in-progress=2");
       expect(stdout).toContain("STEP refresh-recomputes-open-list");
       expect(stdout).toContain("DONE");

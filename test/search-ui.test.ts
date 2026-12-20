@@ -238,6 +238,30 @@ describe("header search panel", () => {
     expect(world.panel.hidden).toBe(true);
   });
 
+  test("Escape from a result row closes the panel in one press and the focus return does not reopen it", () => {
+    const world = makeWorld();
+    initSearch({ getItems: () => [oldDone], openItem: () => {} });
+    type(world, "106");
+    const button = rowButtons(world)[0] as FakeElement;
+    button.focus();
+    expect((world.doc as unknown as { activeElement: unknown }).activeElement).toBe(button);
+    world.doc.dispatchEvent({
+      type: "keydown",
+      key: "Escape",
+      preventDefault() {},
+    });
+    // The fake focus() sends no event; a browser fires focus on the box when
+    // the close returns focus to it. Send that event the way the browser
+    // would have during the same press: the panel must stay closed.
+    world.input.dispatchEvent({ type: "focus" });
+    expect(world.panel.hidden).toBe(true);
+    expect((world.doc as unknown as { activeElement: unknown }).activeElement).toBe(world.input);
+    // Typing again still opens the panel with the box focused.
+    type(world, "106");
+    expect(world.panel.hidden).toBe(false);
+    expect((world.doc as unknown as { activeElement: unknown }).activeElement).toBe(world.input);
+  });
+
   test("Escape closes the panel and returns focus to the search box", () => {
     const world = makeWorld();
     initSearch({ getItems: () => [oldDone], openItem: () => {} });

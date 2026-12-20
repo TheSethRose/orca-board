@@ -53,6 +53,13 @@ export function initSearch(config: SearchConfig): {
 
   let lastOpenedId: string | null = null;
   let detailOpen = false;
+  /**
+   * Set when closePanel returns focus to the box: the focus event that return
+   * fires is the close finishing, not a new opening, so the focus listener
+   * consumes this flag instead of reopening the panel it just closed. A real
+   * opening (typing, or a later click focus) clears it through showPanel.
+   */
+  let ignoreNextFocusOpen = false;
 
   const isOpen = () => !searchPanel.hidden;
 
@@ -65,6 +72,7 @@ export function initSearch(config: SearchConfig): {
   }
 
   function showPanel() {
+    ignoreNextFocusOpen = false;
     if (!searchPanel.hidden) {
       render();
       return;
@@ -83,8 +91,15 @@ export function initSearch(config: SearchConfig): {
 
   function closePanel(returnFocus: boolean) {
     if (searchPanel.hidden) return;
+    if (returnFocus) {
+      // Focus first, while the panel still reads open, and mark that focus
+      // event as the return (see ignoreNextFocusOpen): hiding first would
+      // let the input's own focus listener reopen the panel in the same
+      // press, which is exactly the Escape-from-a-row miss.
+      ignoreNextFocusOpen = true;
+      searchInput.focus({ preventScroll: true });
+    }
     searchPanel.hidden = true;
-    if (returnFocus) searchInput.focus({ preventScroll: true });
   }
 
   function render() {
@@ -169,6 +184,10 @@ export function initSearch(config: SearchConfig): {
 
   searchInput.addEventListener("input", showPanel);
   searchInput.addEventListener("focus", () => {
+    if (ignoreNextFocusOpen) {
+      ignoreNextFocusOpen = false;
+      return;
+    }
     if (!isOpen()) showPanel();
   });
   document.addEventListener(
