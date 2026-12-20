@@ -1398,6 +1398,14 @@ function stripLinkDestinations(text: string): string {
     let j = start + 2;
     while (j < text.length && depth > 0) {
       const ch = text[j] as string;
+      const next = text[j + 1] ?? "";
+      // An escaped parenthesis neither opens nor closes depth: `\(` and `\)` inside a
+      // destination are literal characters, so the destination ends only at the real
+      // closing paren that balances the opening one.
+      if (ch === "\\" && (next === "(" || next === ")")) {
+        j += 2;
+        continue;
+      }
       if (ch === "(") depth += 1;
       else if (ch === ")") depth -= 1;
       j += 1;
@@ -1443,18 +1451,28 @@ function qualifiedMessageKeys(
   owners: readonly string[],
 ): { keys: Set<string>; rest: string } {
   const keys = new Set<string>();
-  let rest = text;
-  for (const owner of owners) {
-    const source = `${escapeRegExp(owner)}\\s+(?:#\\s*|item\\b\\s*[:#]?\\s*)(\\d+)`;
-    for (const match of rest.matchAll(new RegExp(source, "gi"))) {
-      // A bot name glued to a preceding word character is the suffix of another word
-      // ("xatlas #101"), not this bot: it earns no key, and its span is blanked below
-      // either way so the number cannot fall through to bare matching in that mention.
-      const before = match.index > 0 ? (rest[match.index - 1] as string) : "";
+  const sources = owners.map(
+    (owner) => `${escapeRegExp(owner)}\\s+(?:#\\s*|item\\b\\s*[:#]?\\s*)(\\d+)`,
+  );
+  // Decide qualified matches against the original text first, for every bot, before
+  // any span is blanked. A bot name glued to a preceding word character is the suffix
+  // of another word ("xatlas #101" for atlas), not that bot: it earns no key. Deciding
+  // on the unblanked text keeps the result independent of processing order: with both
+  // atlas and xatlas present, "xatlas #101" is xatlas's mention however the bots are
+  // ordered, and atlas's rejected suffix span cannot blank it away first.
+  owners.forEach((owner, index) => {
+    const source = sources[index] as string;
+    for (const match of text.matchAll(new RegExp(source, "gi"))) {
+      const before = match.index > 0 ? (text[match.index - 1] as string) : "";
       if (/[A-Za-z0-9_-]/.test(before)) continue;
       const number = Number(match[1]);
       if (Number.isSafeInteger(number) && number > 0) keys.add(`${owner.toLowerCase()}#${number}`);
     }
+  });
+  // Every qualified-shaped span, accepted or rejected, then comes out of the text the
+  // bare-matching pass sees, so its number is never re-read as a standalone token.
+  let rest = text;
+  for (const source of sources) {
     rest = rest.replace(new RegExp(source, "gi"), " ");
   }
   return { keys, rest };

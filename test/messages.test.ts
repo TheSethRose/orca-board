@@ -32,6 +32,7 @@ const nova54: MessageCardRef = { id: "itm_nova_54", owner: "nova", number: 54 };
 const eng37: MessageCardRef = { id: "itm_eng_37", owner: "Eng-Lead", number: 37 };
 const atlas101: MessageCardRef = { id: "itm_101", owner: "atlas", number: 101 };
 const pr54: MessageCardRef = { id: "itm_pr_54", owner: "PR", number: 54 };
+const xatlas101: MessageCardRef = { id: "itm_xatlas_101", owner: "xatlas", number: 101 };
 const allCards = [atlas54, nova54, eng37, atlas101];
 
 const message = (overrides: Partial<BotMessage>): BotMessage => ({
@@ -296,6 +297,37 @@ describe("the naming rule", () => {
     expect(
       messageNamesCard(message({ body: "see itm_101 in the report" }), atlas101, allCards),
     ).toBe(true);
+  });
+
+  test("an escaped parenthesis does not end a link destination early", () => {
+    expect(
+      messageNamesCard(
+        message({ body: "[notes](https://example.com/a\\)b/itm_101)" }),
+        atlas101,
+        allCards,
+      ),
+    ).toBe(false);
+    expect(
+      messageNamesCard(
+        message({ body: "[guide](https://example.com/a\\)b #101)" }),
+        atlas101,
+        allCards,
+      ),
+    ).toBe(false);
+    expect(
+      messageNamesCard(message({ body: "see itm_101 in the report" }), atlas101, allCards),
+    ).toBe(true);
+  });
+
+  test("xatlas #101 badges only xatlas's card in both processing orders", () => {
+    const got = message({ body: "xatlas #101 shipped" });
+    for (const cards of [
+      [atlas101, xatlas101],
+      [xatlas101, atlas101],
+    ]) {
+      expect(messageNamesCard(got, xatlas101, cards)).toBe(true);
+      expect(messageNamesCard(got, atlas101, cards)).toBe(false);
+    }
   });
 
   test("a glued bot suffix keeps its number out of bare matching, a standalone number counts", () => {
