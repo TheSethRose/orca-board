@@ -661,6 +661,18 @@ function isBound(detail: ItemDetail, questionId: string | null, requireVersion: 
 }
 
 /**
+ * Whether the item's current ask is a malformed declaration (a decision that arrived
+ * without a usable prompt or shape, non-array decisions included). The current ask
+ * decides routing: a malformed ask is known read-only, so it refuses plainly before
+ * any history fallback can turn it uncertain or resolve partial links from an older
+ * event. Asks whose declaration is genuinely gone or already answered carry no
+ * malformed entry and keep the history fallback below.
+ */
+function hasMalformedAsk(detail: ItemDetail): boolean {
+  return detail.questions.some((question) => question.malformed === true);
+}
+
+/**
  * Handles POST /api/items/:uid/answers with the same guards as a save: rejects foreign
  * origins and non-JSON bodies before reading the body. The item is then re-read fresh
  * (never from cache) and the submission must name the currently pending question by
@@ -752,6 +764,12 @@ async function answerCard(req: Request, uid: string): Promise<Response> {
     }
 
     if (!isBound(detail, input.questionId, true)) {
+      if (hasMalformedAsk(detail)) {
+        // The current ask itself is malformed and read-only: refuse plainly,
+        // before the ledger or history fallback can call it uncertain, mint a
+        // receipt, or resolve partial links from the older ask event.
+        return conflict();
+      }
       const entry = ledgerEntry(uid, input.questionId, input.answer);
       if (entry?.outcome === "waking") {
         // The wake for this exact answer is already sending; mint nothing.

@@ -1080,6 +1080,15 @@ async function writeFakeOrca(
     ),
     itm_baddec: fakeDetail(
       fakeItem({ uid: "itm_baddec", number: 20, question: badDecisionsQuestion }),
+      [
+        {
+          id: "e1",
+          kind: "commented",
+          actor: { kind: "bot", botId: "bot_atlas" },
+          data: { text: "Who should own the support rota this week?" },
+          at: 1_700_000_000_000,
+        },
+      ],
     ),
   };
   const cli = join(dir, "fake-orca");
@@ -1591,7 +1600,8 @@ describe("POST /api/items/:uid/answers with a stubbed orca executable", () => {
       expect(
         (await postAnswer(board, "itm_bad1", { answer: "Red", questionId: "e1" })).status,
       ).toBe(409);
-      // Present non-array decisions with valid text: malformed, never text-only.
+      // Present non-array decisions with valid text, ask event in history:
+      // malformed, never text-only, and never uncertain from the history fallback.
       expect(
         (await postAnswer(board, "itm_baddec", { answer: "nova", questionId: "e1" })).status,
       ).toBe(409);
