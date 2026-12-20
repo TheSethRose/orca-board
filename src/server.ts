@@ -95,9 +95,49 @@ const fixtureCreatedDetails = new Map<string, ItemDetail>();
 const fixtureAnswered = new Set<string>();
 /** Fixture answers by uid, so a retry of the same submission is wake-only, never a conflict. */
 const fixtureAnswers = new Map<string, { answer: string; questionId: string | null }>();
-/** Files uploaded in fixture mode, kept in memory only: nothing is ever written to a real item. */
-const fixtureAttachments = new Map<string, { bytes: Uint8Array; filename: string; type: string }>();
+/**
+ * Files uploaded in fixture mode, keyed by `<uid> <attachmentId>`, kept in memory only:
+ * nothing is ever written to a real item. They survive page reloads for the life of this
+ * server process (loadDetail appends them to the item's history) and are lost on restart.
+ */
+const fixtureAttachments = new Map<
+  string,
+  { bytes: Uint8Array; filename: string; type: string; at: number }
+>();
 let fixtureAttachmentSeq = 0;
+
+/** The fixture detail with this session's uploads appended as comment history entries. */
+function withFixtureUploads(uid: string, detail: ItemDetail): ItemDetail {
+  const prefix = `${uid} `;
+  const uploaded = [...fixtureAttachments.entries()].filter(([key]) => key.startsWith(prefix));
+  if (!uploaded.length) return detail;
+  return {
+    ...detail,
+    history: [
+      ...detail.history,
+      ...uploaded.map(([key, kept]) => {
+        const attachmentId = key.slice(prefix.length);
+        return {
+          id: attachmentId.split("__")[0] ?? attachmentId,
+          kind: "comment" as const,
+          author: detail.owner,
+          authorKind: "bot" as const,
+          at: kept.at,
+          text: "",
+          attachments: [
+            {
+              id: attachmentId,
+              kind: kept.type.startsWith("image/") ? ("image" as const) : ("file" as const),
+              name: kept.filename,
+              type: kept.type,
+              bytes: kept.bytes.length,
+            },
+          ],
+        };
+      }),
+    ],
+  };
+}
 
 async function load(): Promise<ReadResult> {
   if (FIXTURE) {
@@ -243,15 +283,16 @@ function alignedFixtureDetail(item: ItemDetail): ItemDetail {
 async function loadDetail(uid: string): Promise<ItemDetail> {
   if (FIXTURE) {
     const made = fixtureCreatedDetails.get(uid);
-    if (made) return made;
+    if (made) return withFixtureUploads(uid, made);
   }
   if (FIXTURE && DETAIL_FIXTURE) {
     // Served as-is here; alignedFixtureDetail shifts it per reply from a cached snapshot.
     const details = await Bun.file(DETAIL_FIXTURE).text();
     const detail = readDetailFixture(details, uid, null);
-    return fixtureAnswered.has(uid)
+    const answered = fixtureAnswered.has(uid)
       ? { ...detail, status: "in_progress" as const, statusLabel: "In progress", question: null }
       : detail;
+    return withFixtureUploads(uid, answered);
   }
   return fetchItemDetail(run, uid, { deadlineMs: TIMEOUT_MS });
 }
@@ -1030,6 +1071,7 @@ async function attachCard(req: Request, uid: string): Promise<Response> {
       bytes: upload.bytes,
       filename: upload.filename,
       type: upload.type,
+      at: Date.now(),
     });
     invalidate();
     return json(201, {

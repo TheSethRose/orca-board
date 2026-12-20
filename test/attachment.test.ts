@@ -808,5 +808,16 @@ describe("fixture-mode attachments with no CLI at all", () => {
     const back = await getRaw(board, `/api/items/itm_att/attachments/${body.attachmentId}`);
     expect(back.status).toBe(200);
     expect(back.body.toString()).toBe("uploaded in fixture mode");
+
+    // A fresh detail read (what a page reload does) still lists the upload: fixture
+    // uploads persist in this server process's memory, appended to the item's history.
+    const reloaded = await getRaw(board, "/api/items/itm_att");
+    const again = JSON.parse(reloaded.body.toString());
+    const entry = again.item.history.find((h: { attachments?: { id: string }[] }) =>
+      h.attachments?.some((a) => a.id === body.attachmentId),
+    );
+    expect(entry?.attachments).toEqual([
+      { id: body.attachmentId, kind: "file", name: "notes.txt", type: "text/plain", bytes: 24 },
+    ]);
   });
 });
