@@ -53,6 +53,7 @@ import {
 } from "../decisions";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
+import { matchesSearch } from "../search";
 import { parseStaleDays, STALE_DAYS_KEY } from "../stale";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { lastViewed } from "../unseen";
@@ -183,7 +184,7 @@ let columnDrag: ColumnDrag | null = null;
 /** The global decisions view, wired at startup; renderColumns refreshes its count. */
 let decisionsView: ReturnType<typeof initDecisions> | null = null;
 
-/** The header search, wired at startup; renderColumns refreshes its open results. */
+/** The header search box, wired at startup; renderColumns reads its query live. */
 let searchView: ReturnType<typeof initSearch> | null = null;
 
 /** The stale view, wired at startup; renderColumns refreshes its count and open list. */
@@ -611,13 +612,29 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
 function renderColumns() {
   const spot = focusSpot();
   const before = document.activeElement;
-  const board = buildBoard(items, {
+  let board = buildBoard(items, {
     now: Date.now(),
     snoozeNow: snoozedAt ?? undefined,
     bots,
     doneClear,
     columnSettings,
   });
+  // The search box filters the cards the other board filters already show,
+  // in place: bot chips, hidden columns and bots, the Done window and Clear
+  // state, and the Snoozed list all keep their say, and the query only narrows
+  // each column's cards. Column counts below read the filtered lists, so they
+  // show the visible counts while searching and the other-filter counts again
+  // once the box is cleared. An empty box matches every card.
+  const searchQuery = searchView?.getQuery() ?? "";
+  if (searchQuery.trim() !== "") {
+    board = {
+      ...board,
+      columns: board.columns.map((column) => ({
+        ...column,
+        items: column.items.filter((item) => matchesSearch(item, searchQuery)),
+      })),
+    };
+  }
   knownBots = board.bots;
   snoozedItems = board.snoozed;
   snoozedButtonEl.textContent = board.snoozed.length
@@ -718,13 +735,6 @@ function renderColumns() {
   // Decisions is optional: its update runs last and can never break this render.
   try {
     decisionsView?.update();
-  } catch {
-    // The view itself also guards its update; this keeps the board rendering regardless.
-  }
-  // Search results refresh the same way: an open panel re-renders from the new
-  // loaded list, and a failure here never breaks the board render.
-  try {
-    searchView?.update();
   } catch {
     // The view itself also guards its update; this keeps the board rendering regardless.
   }
@@ -1675,11 +1685,13 @@ try {
 }
 
 // Search is an optional add-on like Decisions: a failure to start it leaves the board working without it.
+// Every keystroke re-renders the loaded board with the query applied in place;
+// the input itself is never rebuilt, so focus and caret survive the render.
 try {
   searchView = initSearch({
-    getItems: () => items,
-    openItem: (item) =>
-      openDetail(item, statusDisplayLabel(item.status), () => refresh(), openPrerequisite, items),
+    onQueryChange: () => {
+      if (loadedAt !== null) renderColumns();
+    },
     onOpen: () => closePeerViews(),
   });
 } catch (error) {

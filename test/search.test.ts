@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { buildBoard, type Item } from "../src/board";
-import { parseItemDetail } from "../src/detail";
 import { readFixture } from "../src/fixture";
-import { closeSummary, closeTimeOf, isFinished, searchItems } from "../src/search";
+import { matchesSearch } from "../src/search";
 
 const NOW = 1_800_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;
@@ -52,40 +51,43 @@ const openWork = item({
   pr: { number: 214, url: "https://github.com/acme/web/pull/214" },
 });
 const loaded = [openWork, oldDone, canceled];
+const visible = loaded.filter(
+  (candidate) => candidate.status !== "canceled" && candidate !== oldDone,
+);
 
-const ids = (query: string, items: readonly Item[] = loaded) =>
-  searchItems(items, query).map((i) => i.id);
+const matches = (query: string, items: readonly Item[] = loaded) =>
+  items.filter((candidate) => matchesSearch(candidate, query)).map((candidate) => candidate.id);
 
-describe("search matching", () => {
+describe("in-place search matching", () => {
   test("finds by a title word, case-insensitively", () => {
-    expect(ids("analytics")).toEqual(["itm_106"]);
-    expect(ids("MIGRATE")).toEqual(["itm_106"]);
-    expect(ids("old analytics")).toEqual(["itm_106"]);
-    expect(ids("pricing")).toEqual(["itm_101"]);
+    expect(matches("analytics")).toEqual(["itm_106"]);
+    expect(matches("MIGRATE")).toEqual(["itm_106"]);
+    expect(matches("old analytics")).toEqual(["itm_106"]);
+    expect(matches("pricing")).toEqual(["itm_101"]);
   });
 
   test("finds by bare number and by #number", () => {
-    expect(ids("106")).toEqual(["itm_106"]);
-    expect(ids("#106")).toEqual(["itm_106"]);
-    expect(ids(" #105 ")).toEqual(["itm_105"]);
+    expect(matches("106")).toEqual(["itm_106"]);
+    expect(matches("#106")).toEqual(["itm_106"]);
+    expect(matches(" #105 ")).toEqual(["itm_105"]);
   });
 
   test("finds by bot name", () => {
-    expect(ids("atlas")).toContain("itm_106");
-    expect(ids("atlas")).toContain("itm_105");
-    expect(ids("ATLAS")).toContain("itm_101");
-    expect(ids("nova")).toEqual([]);
+    expect(matches("atlas")).toContain("itm_106");
+    expect(matches("atlas")).toContain("itm_105");
+    expect(matches("ATLAS")).toContain("itm_101");
+    expect(matches("nova")).toEqual([]);
   });
 
   test("finds by qualified bot and number label", () => {
-    expect(ids("atlas #106")).toEqual(["itm_106"]);
+    expect(matches("atlas #106")).toEqual(["itm_106"]);
   });
 
   test("finds by pull request reference", () => {
-    expect(ids("PR #214")).toEqual(["itm_101"]);
-    expect(ids("pr 214")).toEqual(["itm_101"]);
-    expect(ids("#214")).toEqual(["itm_101"]);
-    expect(ids("214")).toEqual(["itm_101"]);
+    expect(matches("PR #214")).toEqual(["itm_101"]);
+    expect(matches("pr 214")).toEqual(["itm_101"]);
+    expect(matches("#214")).toEqual(["itm_101"]);
+    expect(matches("214")).toEqual(["itm_101"]);
   });
 
   test("a bare number that is both an item number and a PR number finds both", () => {
@@ -98,24 +100,26 @@ describe("search matching", () => {
       pr: { number: 201, url: "https://github.com/acme/web/pull/201" },
       changedAt: NOW - 100,
     });
-    expect(searchItems([byItemNumber, byPrNumber], "201").map((i) => i.id)).toContain("itm_104");
-    expect(searchItems([byItemNumber, byPrNumber], "201").map((i) => i.id)).toContain("itm_201");
-    expect(searchItems([byItemNumber, byPrNumber], "PR #201").map((i) => i.id)).toEqual([
-      "itm_104",
-    ]);
+    expect(matches("201", [byItemNumber, byPrNumber])).toContain("itm_104");
+    expect(matches("201", [byItemNumber, byPrNumber])).toContain("itm_201");
+    expect(matches("PR #201", [byItemNumber, byPrNumber])).toEqual(["itm_104"]);
   });
 
-  test("empty and unmatched queries find nothing", () => {
-    expect(searchItems(loaded, "")).toEqual([]);
-    expect(searchItems(loaded, "   ")).toEqual([]);
-    expect(searchItems(loaded, "no such words anywhere")).toEqual([]);
+  test("an empty or blank query matches every card, so clearing restores the board", () => {
+    expect(matches("")).toEqual(["itm_101", "itm_106", "itm_105"]);
+    expect(matches("   ")).toEqual(["itm_101", "itm_106", "itm_105"]);
   });
 
-  test("a lone # with no digit yet finds nothing, and digits after it match again", () => {
-    expect(searchItems(loaded, "#")).toEqual([]);
-    expect(searchItems(loaded, " # ")).toEqual([]);
-    expect(ids("#106")).toEqual(["itm_106"]);
-    expect(ids("106")).toEqual(["itm_106"]);
+  test("unmatched queries match nothing", () => {
+    expect(matches("no such words anywhere")).toEqual([]);
+    expect(matches("nova")).toEqual([]);
+  });
+
+  test("a lone # with no digit yet matches nothing, and digits after it match again", () => {
+    expect(matches("#")).toEqual([]);
+    expect(matches(" # ")).toEqual([]);
+    expect(matches("#106")).toEqual(["itm_106"]);
+    expect(matches("106")).toEqual(["itm_106"]);
   });
 
   test("a pure number query matches by equality only, in bare and # forms", () => {
@@ -129,17 +133,17 @@ describe("search matching", () => {
     const titled = item({ id: "itm_titled", number: 999, title: "Release 106 notes" });
     const pool = [bigger, prBigger, titled, oldDone];
     for (const query of ["106", "#106", " #106 "]) {
-      expect(ids(query, pool)).toEqual(["itm_106"]);
+      expect(matches(query, pool)).toEqual(["itm_106"]);
     }
-    expect(ids("1060", pool)).toEqual(expect.arrayContaining(["itm_1060", "itm_pr1060"]));
-    expect(ids("PR #1060", pool)).toEqual(["itm_pr1060"]);
+    expect(matches("1060", pool)).toEqual(expect.arrayContaining(["itm_1060", "itm_pr1060"]));
+    expect(matches("PR #1060", pool)).toEqual(["itm_pr1060"]);
     // A title carrying the digits as words is found by its words (a text
     // query), while the pure number query above never substring-matches it.
-    expect(ids("release", pool)).toEqual(["itm_titled"]);
-    expect(ids("106 notes", pool)).toEqual(["itm_titled"]);
+    expect(matches("release", pool)).toEqual(["itm_titled"]);
+    expect(matches("106 notes", pool)).toEqual(["itm_titled"]);
   });
 
-  test("invalid numeric queries return nothing, never a title fallback", () => {
+  test("invalid numeric queries match nothing, never a title fallback", () => {
     const zeroTitled = item({ id: "itm_zero", number: 999, title: "Release 0 notes" });
     const hugeTitled = item({
       id: "itm_huge",
@@ -153,118 +157,74 @@ describe("search matching", () => {
     });
     const pool = [zeroTitled, hugeTitled, precisionTitled, oldDone];
     for (const query of ["#0", "0", " 0 "]) {
-      expect(ids(query, pool)).toEqual([]);
+      expect(matches(query, pool)).toEqual([]);
     }
-    expect(ids("99999999999999999999", pool)).toEqual([]);
-    expect(ids("#99999999999999999999", pool)).toEqual([]);
-    expect(ids("9007199254740993", pool)).toEqual([]);
+    expect(matches("99999999999999999999", pool)).toEqual([]);
+    expect(matches("#99999999999999999999", pool)).toEqual([]);
+    expect(matches("9007199254740993", pool)).toEqual([]);
     // Valid forms and mixed text queries behave as before.
-    expect(ids("#106", pool)).toEqual(["itm_106"]);
-    expect(ids("106", pool)).toEqual(["itm_106"]);
-    expect(ids("0 notes", pool)).toEqual(["itm_zero"]);
+    expect(matches("#106", pool)).toEqual(["itm_106"]);
+    expect(matches("106", pool)).toEqual(["itm_106"]);
+    expect(matches("0 notes", pool)).toEqual(["itm_zero"]);
   });
 
-  test("exact number matches sort newest change first", () => {
-    const older = item({ id: "itm_old214", number: 214, title: "Older 214", changedAt: NOW - DAY });
-    const newer = item({ id: "itm_new214", number: 214, title: "Newer 214", changedAt: NOW });
-    expect(searchItems([older, newer, openWork], "214").map((i) => i.id)).toEqual([
-      "itm_new214",
-      "itm_101",
-      "itm_old214",
-    ]);
-  });
-
-  test("searching never mutates the loaded items", () => {
+  test("filtering never mutates the loaded items", () => {
     const before = JSON.stringify(loaded);
-    searchItems(loaded, "atlas");
-    searchItems(loaded, "106");
-    closeSummary(oldDone, NOW);
+    matchesSearch(openWork, "atlas");
+    matchesSearch(oldDone, "106");
     expect(JSON.stringify(loaded)).toBe(before);
   });
 });
 
-describe("finished items outside the visible window", () => {
-  test("the fixture loads old Done and Canceled items the board columns hide, and search finds them", async () => {
+describe("search scope is the visible board only", () => {
+  test("finished work outside the visible window is not in search scope", async () => {
     const text = await Bun.file(new URL("../fixtures/items.json", import.meta.url)).text();
     const { items } = readFixture(text, NOW);
     const board = buildBoard(items, { now: NOW });
-    const shown = board.columns.flatMap((c) => c.items.map((i) => i.id));
-    // Loaded, but outside the 24-hour Done window or Canceled, so no column shows them.
-    expect(items.map((i) => i.id)).toContain("itm_106");
-    expect(items.map((i) => i.id)).toContain("itm_105");
-    expect(shown).not.toContain("itm_106");
-    expect(shown).not.toContain("itm_105");
-
-    expect(searchItems(items, "106").map((i) => i.id)).toEqual(["itm_106"]);
-    expect(searchItems(items, "#105").map((i) => i.id)).toEqual(["itm_105"]);
-    expect(searchItems(items, "Migrate").map((i) => i.id)).toEqual(["itm_106"]);
-    expect(searchItems(items, "beta flag").map((i) => i.id)).toEqual(["itm_105"]);
-
-    const found = searchItems(items, "106")[0] as Item;
-    expect(found.status).toBe("done");
-    // The row shows only evidenced closure data: the finish time from closedAt.
-    // No close note is read from the list reply, so none is promised here.
-    expect(closeSummary(found, NOW)).toBe("Closed 12d ago");
+    const shown = board.columns.flatMap((column) => column.items);
+    // Loaded, but outside the 24-hour Done window or Canceled, so no column
+    // shows them and the in-place filter never sees them. The old search
+    // pop-up found these; finding a finished card beyond the visible window
+    // is no longer claimed by search.
+    expect(items.map((candidate) => candidate.id)).toContain("itm_106");
+    expect(shown.map((candidate) => candidate.id)).not.toContain("itm_106");
+    expect(shown.map((candidate) => candidate.id)).not.toContain("itm_105");
+    expect(matches("106", shown)).toEqual([]);
+    expect(matches("Migrate", shown)).toEqual([]);
+    expect(matches("beta flag", shown)).toEqual([]);
   });
 
-  test("searching leaves the board the window and a Done clear produce unchanged", async () => {
+  test("filtering the visible columns leaves the board the window and a Done clear produce unchanged", async () => {
     const text = await Bun.file(new URL("../fixtures/items.json", import.meta.url)).text();
     const { items } = readFixture(text, NOW);
     const doneClear = { at: NOW - DAY, ids: ["itm_104"] };
     const before = buildBoard(items, { now: NOW, doneClear });
-    searchItems(items, "106");
-    searchItems(items, "atlas");
+    const shown = before.columns.flatMap((column) => column.items);
+    matches("106", shown);
+    matches("atlas", shown);
     const after = buildBoard(items, { now: NOW, doneClear });
-    expect(after.columns.map((c) => [c.key, c.items.map((i) => i.id)])).toEqual(
-      before.columns.map((c) => [c.key, c.items.map((i) => i.id)]),
+    expect(
+      after.columns.map((column) => [column.key, column.items.map((candidate) => candidate.id)]),
+    ).toEqual(
+      before.columns.map((column) => [column.key, column.items.map((candidate) => candidate.id)]),
     );
   });
-});
 
-describe("evidenced close data in results", () => {
-  test("a finished item with a finish time reads Closed plus that time only", () => {
-    expect(isFinished(oldDone)).toBe(true);
-    expect(isFinished(canceled)).toBe(true);
-    expect(isFinished(openWork)).toBe(false);
-    expect(closeTimeOf(oldDone)).toBe(NOW - 12 * DAY);
-    expect(closeSummary(oldDone, NOW)).toBe("Closed 12d ago");
-    expect(closeSummary(canceled, NOW)).toBe("Closed 2d ago");
-  });
-
-  test("a finished item with no finish time never labels its last activity as a close time", () => {
-    const noFinish = item({
-      id: "itm_nofinish",
-      status: "canceled",
-      closedAt: null,
-      changedAt: NOW - 3 * DAY,
-    });
-    expect(closeTimeOf(noFinish)).toBeNull();
-    expect(closeSummary(noFinish, NOW)).toBeNull();
-  });
-
-  test("an open item has no close line", () => {
-    expect(closeSummary(openWork, NOW)).toBeNull();
-    expect(closeTimeOf(openWork)).toBeNull();
-  });
-
-  test("the close note is read from the detail reply shape, and bad values read as none", () => {
-    const rawItem = {
-      uid: "itm_a1",
-      number: 1,
-      owner: { botId: "bot_1", name: "atlas" },
-      title: "Finished work",
-      status: "done",
-      links: [],
-      updatedAt: 1_000,
-    };
-    const noteOf = (closeNote: unknown) =>
-      parseItemDetail(
-        JSON.stringify({ ok: true, result: { item: { ...rawItem, closeNote }, events: [] } }),
-      ).closeNote;
-    expect(noteOf("Shipped.")).toBe("Shipped.");
-    expect(noteOf(null)).toBeNull();
-    expect(noteOf(undefined)).toBeNull();
-    expect(noteOf(42)).toBeNull();
-    expect(noteOf("   ")).toBeNull();
+  test("the visible set the filter narrows keeps matching cards in their own columns", () => {
+    const board = buildBoard(visible, { now: NOW });
+    const kept = board.columns.map((column) => [
+      column.key,
+      column.items
+        .filter((candidate) => matchesSearch(candidate, "pricing"))
+        .map((candidate) => candidate.id),
+    ]);
+    expect(kept).toContainEqual(["needs_you", ["itm_101"]]);
+    const cleared = board.columns.map((column) => [
+      column.key,
+      column.items
+        .filter((candidate) => matchesSearch(candidate, ""))
+        .map((candidate) => candidate.id),
+    ]);
+    expect(cleared).toContainEqual(["needs_you", ["itm_101"]]);
   });
 });

@@ -74,13 +74,10 @@ describe("phone list views fill the screen with an internal scroll", () => {
   });
 });
 
-describe("phone search results end inside the viewport", () => {
-  test("the results panel is capped below the input and scrolls inside", () => {
-    const body = ruleBody(phoneCss, ".search-panel");
-    // Removing this max-height bound fails this assertion: the panel then
-    // runs from below the input to past the bottom of an 844px viewport.
-    expect(body).toContain("max-height: calc(100dvh - 9rem - env(safe-area-inset-bottom, 0px))");
-    expect(ruleBody(baseCss, ".search-panel")).toContain("overflow-y: auto");
+describe("phone search has no results panel to fit", () => {
+  test("typing filters the board in place, so no search panel rules remain", () => {
+    expect(phoneCss).not.toContain(".search-panel");
+    expect(baseCss).not.toContain(".search-panel");
   });
 });
 
@@ -128,9 +125,7 @@ describe("desktop lists are unchanged above the breakpoint", () => {
     expect(ruleBody(baseCss, ".orphans-list")).not.toContain("overflow-y: auto");
   });
 
-  test("the desktop search cap is untouched", () => {
-    expect(ruleBody(baseCss, ".search-panel")).toContain(
-      "max-height: calc(100dvh - var(--space-4))",
-    );
+  test("the desktop search box keeps its base styling", () => {
+    expect(baseCss.indexOf(".search-input {\n  width: 100%")).toBeGreaterThanOrEqual(0);
   });
 });

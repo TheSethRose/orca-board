@@ -69,10 +69,10 @@ describe("top-bar markup", () => {
     expect(css).toContain(".view-menu[hidden]");
   });
 
-  test("the search input keeps its one identity and label", () => {
+  test("the search input keeps its one identity and label, with no results panel", () => {
     expect(header.split('id="board-search"')).toHaveLength(2);
     expect(header).toContain('for="board-search"');
-    expect(header).toContain('id="search-panel"');
+    expect(header).not.toContain('id="search-panel"');
   });
 
   test("header padding and border keep the 16px by 24px box", () => {

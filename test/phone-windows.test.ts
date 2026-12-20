@@ -117,12 +117,9 @@ describe("other phone windows fit the viewport", () => {
     expect(ruleBody(phoneCss, ".new-card-dialog .detail-head")).toContain("padding-block");
   });
 
-  test("messages, search, columns and snoozed panels stay inside the viewport", () => {
+  test("messages, columns and snoozed panels stay inside the viewport", () => {
     expect(ruleBody(phoneCss, ".messages-panel")).toContain("env(safe-area-inset-top");
     expect(ruleBody(phoneCss, ".messages-panel")).toContain("env(safe-area-inset-bottom");
-    expect(ruleBody(phoneCss, ".search-panel")).toContain(
-      "width: calc(100vw - 2 * var(--space-4))",
-    );
     expect(ruleBody(phoneCss, ".columns-panel")).toContain(
       "max-width: calc(100vw - 2 * var(--space-4))",
     );

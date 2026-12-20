@@ -12,7 +12,8 @@ import { join } from "node:path";
  * for ids the page does not carry), stubs reads routed by URL, fixes the
  * clock, then drives the real header buttons: the Stale count and days box,
  * opening a row and returning to the list, switching between Stale,
- * Decisions, Search, and Snoozed in both orders, a non-default board state
+ * Decisions, and Snoozed in both orders, typing in the search box (which
+ * filters the board in place and closes any open peer view), a non-default board state
  * (a bot filter set and a column hidden) intact on every close, and a
  * refresh while the stale list is open. Deleting the header button from the
  * markup or the stale wiring from the client entry fails this test.
@@ -710,7 +711,7 @@ try {
   if (!byId("snoozed-open").textContent.includes("Snoozed 1")) throw new Error("snoozed count at boot: " + byId("snoozed-open").textContent);
   check("stale hidden at boot", byId("stale-view").hidden, true);
   check("decisions hidden at boot", byId("decisions-view").hidden, true);
-  check("search hidden at boot", byId("search-panel").hidden, true);
+  check("no search panel at boot", doc.getElementById("search-panel") === null, true);
   check("snoozed hidden at boot", byId("snoozed-panel").hidden, true);
   check("waiting column hidden at boot", sectionKeys().includes("waiting"), false);
   check("planned count at boot", countOf("planned"), "1");
@@ -744,7 +745,7 @@ try {
     check(label + " board visible", board.hidden, false);
     check(label + " stale hidden", byId("stale-view").hidden, true);
     check(label + " decisions hidden", byId("decisions-view").hidden, true);
-    check(label + " search hidden", byId("search-panel").hidden, true);
+    check(label + " no search panel", doc.getElementById("search-panel") === null, true);
     check(label + " snoozed hidden", byId("snoozed-panel").hidden, true);
     check(label + " board scrollLeft", board.scrollLeft, 137);
     check(label + " board scrollTop", board.scrollTop, 42);
@@ -840,15 +841,17 @@ try {
   searchInput.value = "Forgotten";
   searchInput.dispatchEvent({ type: "input" });
   await flush();
-  check("search panel open over stale switch", byId("search-panel").hidden, false);
+  check("no search panel over stale switch", doc.getElementById("search-panel") === null, true);
   check("stale closed by search switch", byId("stale-view").hidden, true);
   check("board visible under search", board.hidden, false);
-  if (!byId("search-list").textContent.includes("Forgotten login work")) throw new Error("search results missing the stale card: " + byId("search-list").textContent);
+  check("board filtered by search", countOf("in_progress"), "1");
+  if (!board.textContent.includes("Forgotten login work")) throw new Error("filtered board missing the stale card: " + board.textContent);
+  if (board.textContent.includes("Live worker old card")) throw new Error("non-matching card still on the filtered board");
   console.log("STEP stale-to-search");
 
   doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
   await flush();
-  check("search closed by escape", byId("search-panel").hidden, true);
+  check("search cleared by escape", searchInput.value, "");
   check("focus back in search box", doc.activeElement, searchInput);
   checkBoardIntact("search escape:");
   console.log("STEP search-escape-restores-board");
@@ -856,15 +859,21 @@ try {
   searchInput.value = "Forgotten";
   searchInput.dispatchEvent({ type: "input" });
   await flush();
-  check("search panel reopened", byId("search-panel").hidden, false);
+  check("board filtered again", countOf("in_progress"), "1");
   byId("stale-open").dispatchEvent(click);
   await flush();
   check("stale open after search switch", byId("stale-view").hidden, false);
-  check("search closed by stale switch", byId("search-panel").hidden, true);
+  check("no search panel by stale switch", doc.getElementById("search-panel") === null, true);
+  check("query kept under stale", searchInput.value, "Forgotten");
   check("board hidden under stale after search", board.hidden, true);
   console.log("STEP search-to-stale");
 
   byId("stale-close").dispatchEvent(click);
+  await flush();
+  check("board back still filtered", countOf("in_progress"), "1");
+  check("query kept after stale close", searchInput.value, "Forgotten");
+  searchInput.focus();
+  doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
   await flush();
   checkBoardIntact("search-to-stale close:");
   console.log("STEP search-to-stale-close-restores-board");
@@ -917,14 +926,15 @@ try {
   focusSearchAndType("login");
   await flush();
   const searchInputAfterStale = byId("board-search");
-  check("search panel open from stale click", byId("search-panel").hidden, false);
+  check("no search panel from stale click", doc.getElementById("search-panel") === null, true);
   check("stale closed by search focus", byId("stale-view").hidden, true);
   check("decisions still hidden", byId("decisions-view").hidden, true);
   check("snoozed still hidden", byId("snoozed-panel").hidden, true);
   check("board visible from search focus", board.hidden, false);
   check("typed text lands in the box", searchInputAfterStale.value, "login");
   check("focus stays in the search box", doc.activeElement, searchInputAfterStale);
-  if (!byId("search-list").textContent.includes("Forgotten login work")) throw new Error("search results missing the stale card: " + byId("search-list").textContent);
+  check("board filtered from stale click", countOf("in_progress"), "1");
+  if (!board.textContent.includes("Forgotten login work")) throw new Error("filtered board missing the stale card: " + board.textContent);
   console.log("STEP stale-to-search-focus-kept");
 
   doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
@@ -936,7 +946,7 @@ try {
   focusSearchAndType("login");
   await flush();
   const searchInputAfterDecisions = byId("board-search");
-  check("search panel open from decisions click", byId("search-panel").hidden, false);
+  check("no search panel from decisions click", doc.getElementById("search-panel") === null, true);
   check("decisions closed by search focus", byId("decisions-view").hidden, true);
   check("stale still hidden", byId("stale-view").hidden, true);
   check("snoozed still hidden after decisions", byId("snoozed-panel").hidden, true);
@@ -949,36 +959,44 @@ try {
   await flush();
   checkBoardIntact("decisions-to-search escape close:");
 
-  // Open a result, close its details (focus returns to the row, panel open),
-  // then ONE Escape from the row must close the panel without the focus
-  // return reopening it, and the preset board must read intact.
+  // Open a card from the filtered board, close its details (focus returns
+  // to the card), then ONE Escape in the search box must clear the query
+  // and the preset board must read intact.
   const rowSearchInput = byId("board-search");
+  rowSearchInput.focus();
   rowSearchInput.value = "Forgotten";
   rowSearchInput.dispatchEvent({ type: "input" });
   await flush();
-  const resultButtons = byId("search-list").querySelectorAll(".search-open");
-  check("search result rows", resultButtons.length, 1);
-  (resultButtons[0] as FakeElement).dispatchEvent(click);
+  check("filtered card count", countOf("in_progress"), "1");
+  const staleCard = board.querySelector('.card[data-id="itm_stale"]');
+  if (!staleCard) throw new Error("filtered card itm_stale missing from the board");
+  board.dispatchEvent({ type: "click", target: staleCard, preventDefault() {}, stopPropagation() {} });
   await flush();
-  check("detail open from search row", detailEl.open, true);
+  check("detail open from filtered card", detailEl.open, true);
   detailEl.open = false;
   detailEl.dispatchEvent({ type: "openchangecomplete", detail: { value: false } });
   await flush();
-  check("panel still open after detail close", byId("search-panel").hidden, false);
-  check("focus returned to the result row", (doc.activeElement as FakeElement | null)?.dataset?.id, "itm_stale");
+  check("query kept after detail close", rowSearchInput.value, "Forgotten");
+  check("still filtered after detail close", countOf("in_progress"), "1");
+  check("focus returned to the card", (doc.activeElement as FakeElement | null)?.closest(".card")?.dataset.id, "itm_stale");
   doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
   await flush();
-  check("panel closed by one row Escape", byId("search-panel").hidden, true);
-  check("closed panel did not reopen into the box", doc.activeElement, rowSearchInput);
+  check("escape from card keeps query", rowSearchInput.value, "Forgotten");
+  rowSearchInput.focus();
+  doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  await flush();
+  check("query cleared by box escape", rowSearchInput.value, "");
+  check("box escape focus stays in box", doc.activeElement, rowSearchInput);
   checkBoardIntact("row escape close:");
-  console.log("STEP row-escape-closes-panel");
+  console.log("STEP card-from-filtered-escape-in-box");
 
   focusSearchAndType("login");
   await flush();
-  check("search reopened after row escape", byId("search-panel").hidden, false);
+  check("no search panel after escape", doc.getElementById("search-panel") === null, true);
+  check("board filtered again after escape", countOf("in_progress"), "1");
   check("reopen typed text lands", rowSearchInput.value, "login");
   check("reopen focus in the box", doc.activeElement, rowSearchInput);
-  console.log("STEP search-reopen-after-row-escape");
+  console.log("STEP search-again-after-escape");
 
   doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
   await flush();
@@ -993,7 +1011,7 @@ try {
   const qaInput = byId("board-search");
   qaInput.focus();
   await flush();
-  check("one click into the box opens search", byId("search-panel").hidden, false);
+  check("one click into the box shows no panel", doc.getElementById("search-panel") === null, true);
   check("stale closed by the one click", byId("stale-view").hidden, true);
   check("decisions still hidden in qa sequence", byId("decisions-view").hidden, true);
   check("snoozed still hidden in qa sequence", byId("snoozed-panel").hidden, true);
@@ -1112,8 +1130,8 @@ describe("stale view through the real client entry", () => {
       expect(stdout).toContain("STEP snoozed-to-stale-close-restores-board");
       expect(stdout).toContain("STEP stale-to-search-focus-kept");
       expect(stdout).toContain("STEP decisions-to-search-focus-kept");
-      expect(stdout).toContain("STEP row-escape-closes-panel");
-      expect(stdout).toContain("STEP search-reopen-after-row-escape");
+      expect(stdout).toContain("STEP card-from-filtered-escape-in-box");
+      expect(stdout).toContain("STEP search-again-after-escape");
       expect(stdout).toContain("STEP input-escape-then-stale-search-click");
       expect(stdout).toContain("STEP filter-set-atlas planned=0 in-progress=2");
       expect(stdout).toContain("STEP view-takeover-from-peers");
