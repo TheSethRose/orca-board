@@ -2,6 +2,7 @@ import {
   type BotMessage,
   type MessageItemRef,
   ParseError,
+  parseBotList,
   sortBotMessages,
   validTime,
 } from "./board";
@@ -65,20 +66,28 @@ function timeOf(raw: Raw): number | null {
 }
 
 /**
- * The structured item references in one row's payload. The payload is a JSON string in the
- * full rows and an object in the concise rows; anything else, or item references of no
- * usable shape, read as none. The owning bot comes from `itemOwner.name`.
+ * One row's payload as an object. The payload is a JSON string in the full rows and an
+ * object in the concise rows; anything else reads as no payload.
  */
-function itemRefsOf(payload: unknown): MessageItemRef[] {
+function payloadOf(payload: unknown): Raw | null {
   let data: unknown = payload;
   if (typeof data === "string") {
     try {
       data = JSON.parse(data);
     } catch {
-      return [];
+      return null;
     }
   }
-  if (!isObject(data) || !Array.isArray(data.botItems)) return [];
+  return isObject(data) ? data : null;
+}
+
+/**
+ * The structured item references in one row's payload. Anything missing, or item
+ * references of no usable shape, read as none. The owning bot comes from
+ * `itemOwner.name`.
+ */
+function itemRefsOf(data: Raw | null): MessageItemRef[] {
+  if (!data || !Array.isArray(data.botItems)) return [];
   const owner = isObject(data.itemOwner) ? str(data.itemOwner.name) : null;
   const refs: MessageItemRef[] = [];
   for (const raw of data.botItems) {
@@ -90,21 +99,127 @@ function itemRefsOf(payload: unknown): MessageItemRef[] {
   return refs;
 }
 
+/**
+ * The sender bot name the payload itself carries: `botAnswer.from` on an answer and
+ * `botRequest.from` on a handoff or question both name the sending bot. No payload
+ * field names the recipient, so none is read for that side here.
+ */
+function payloadSenderName(data: Raw | null): string | null {
+  if (!data) return null;
+  for (const key of ["botAnswer", "botRequest"] as const) {
+    const named = isObject(data[key]) ? str((data[key] as Raw).from) : null;
+    if (named) return named;
+  }
+  return null;
+}
+
 /** One raw inbox row as a board message, or null when it has no usable id. */
 function normalizeMessage(raw: unknown): BotMessage | null {
   if (!isObject(raw)) return null;
   const id = str(raw.id);
   if (!id) return null;
+  const payload = payloadOf(raw.payload);
+  const fromName = payloadSenderName(payload);
   return {
     id,
     from: str(raw.from) ?? str(raw.from_handle) ?? "Unknown",
     to: str(raw.to) ?? str(raw.to_handle),
+    ...(fromName ? { fromName } : {}),
     subject: str(raw.subject) ?? "",
     body: typeof raw.body === "string" ? raw.body : "",
     at: timeOf(raw),
     type: str(raw.type),
-    itemRefs: itemRefsOf(raw.payload),
+    itemRefs: itemRefsOf(payload),
   };
+}
+
+/** The bare session id inside an `orca_session_id:<uuid>` handle, or null for any other handle. */
+function sessionIdOf(handle: string | null): string | null {
+  if (!handle?.startsWith("orca_session_id:")) return null;
+  const id = handle.slice("orca_session_id:".length).trim();
+  return id === "" ? null : id;
+}
+
+/** Chat ids in one `bot chats --bot <name> --json` reply. A malformed reply names no chats. */
+function chatIdsOf(stdout: string): string[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(stdout);
+  } catch {
+    return [];
+  }
+  if (
+    !isObject(data) ||
+    data.ok !== true ||
+    !isObject(data.result) ||
+    !Array.isArray(data.result.chats)
+  ) {
+    return [];
+  }
+  return data.result.chats.flatMap((chat) => {
+    const id = isObject(chat) ? str(chat.id) : null;
+    return id ? [id] : [];
+  });
+}
+
+/**
+ * Names the session handles in `messages` by bot, best effort. Real inbox handles are
+ * session ids, so a name needs the bot whose chat list holds that session: this lists
+ * the bots, then reads each bot's chats (`orca bot chats --bot <name> --json`, the
+ * same read the board's writes use to find a home chat), and fills `fromName` /
+ * `toName` where a chat id matches. A name the payload already gave wins. Rows with
+ * no session handle skip every extra read, and any failure — a bot that cannot be
+ * listed, one bot's chats failing, a malformed reply — leaves the messages exactly
+ * as read: naming never fails, delays past the caller's deadline, or changes a
+ * message the inbox read itself produced.
+ */
+export async function resolveMessageChatNames(
+  run: Runner,
+  messages: readonly BotMessage[],
+  signal?: AbortSignal,
+): Promise<BotMessage[]> {
+  const wanted = new Set<string>();
+  for (const message of messages) {
+    for (const handle of [message.from, message.to]) {
+      const id = sessionIdOf(handle);
+      if (id) wanted.add(id);
+    }
+  }
+  if (!wanted.size) return [...messages];
+  let bots: string[];
+  try {
+    const listed = await run(["bot", "list", "--json"], signal);
+    if (listed.code !== 0) return [...messages];
+    bots = parseBotList(listed.stdout);
+  } catch {
+    return [...messages];
+  }
+  const settled = await Promise.allSettled(
+    bots.map(async (bot) => {
+      const chats = await run(["bot", "chats", "--bot", bot, "--json"], signal);
+      return chats.code === 0 ? chatIdsOf(chats.stdout).map((id) => [id, bot] as const) : [];
+    }),
+  );
+  const bySession = new Map<string, string>();
+  for (const entry of settled) {
+    if (entry.status !== "fulfilled") continue;
+    for (const [id, bot] of entry.value) {
+      if (wanted.has(id) && !bySession.has(id)) bySession.set(id, bot);
+    }
+  }
+  if (!bySession.size) return [...messages];
+  return messages.map((message) => {
+    const fromId = sessionIdOf(message.from);
+    const toId = sessionIdOf(message.to);
+    const fromName = message.fromName ?? (fromId ? bySession.get(fromId) : undefined);
+    const toName = message.toName ?? (toId ? bySession.get(toId) : undefined);
+    if (!fromName && !toName) return message;
+    return {
+      ...message,
+      ...(fromName ? { fromName } : {}),
+      ...(toName ? { toName } : {}),
+    };
+  });
 }
 
 /**
@@ -163,8 +278,11 @@ function safeCode(error: unknown): string {
 /**
  * Reads recent messages with the read-only `orca orchestration inbox --json --full
  * --limit 100` command. `--full` is what carries the send time, the whole body, and the
- * payload; the concise view previews each body at 200 characters and has no time. A
- * failure throws MessagesFetchError with a safe stage and code only.
+ * payload; the concise view previews each body at 200 characters and has no time. The
+ * handles that come back are session ids, so the read then names them by bot on a
+ * best-effort basis (see resolveMessageChatNames) inside the same deadline; a naming
+ * failure never fails the read. An inbox failure throws MessagesFetchError with a safe
+ * stage and code only.
  */
 export async function fetchRecentMessages(
   run: Runner,
@@ -187,10 +305,18 @@ export async function fetchRecentMessages(
       // read from it here, so a failure stays a plain sanitized failure.
       throw new MessagesFetchError("cli_failed");
     }
+    let messages: BotMessage[];
     try {
-      return parseInbox(out.stdout);
+      messages = parseInbox(out.stdout);
     } catch {
       throw new MessagesFetchError(controller.signal.aborted ? "timeout" : "bad_reply");
+    }
+    try {
+      return await resolveMessageChatNames(run, messages, controller.signal);
+    } catch {
+      // Naming is best effort only: the inbox read already succeeded, so its
+      // messages stand unnamed rather than failing over a display label.
+      return messages;
     }
   } finally {
     clearTimeout(timer);

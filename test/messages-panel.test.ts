@@ -38,7 +38,7 @@ const messages: BotMessage[] = [
   botMessage({ id: "m-other", subject: "Lunch", body: "no card here" }),
 ];
 
-function setup() {
+function setup(msgList: BotMessage[] = messages) {
   const elements = {
     button: doc.createElement("button"),
     panel: doc.createElement("aside"),
@@ -56,7 +56,7 @@ function setup() {
   let loads = 0;
   const panel = createMessagesPanel({
     ...elements,
-    getMessages: () => messages,
+    getMessages: () => msgList,
     getItems: () => [eng37, atlas101],
     isFailed: () => false,
     loadMessages: () => {
@@ -100,6 +100,41 @@ describe("messages panel handlers", () => {
     elements.button.dispatchEvent(clickEvent());
     expect(elements.filterBar.hidden).toBe(true);
     expect(elements.list.children).toHaveLength(3);
+  });
+
+  test("session handles render as names or the plain fallback, never as ids", () => {
+    const eng = "orca_session_id:296f876f-dd04-4f15-bff0-f72c5533a688";
+    const chief = "orca_session_id:2b8e48be-3fdb-4114-8705-76bfab1410cb";
+    const shaped = [
+      botMessage({
+        id: "m-shot",
+        from: eng,
+        to: chief,
+        fromName: "Eng-Lead",
+        toName: "Chief",
+        subject: "Re: Cancel CLI-gaps card and plan board card drag, status, and owner changes",
+        body: "Item 79 is planned.",
+      }),
+      // The pre-existing stored shape: raw session handles and no resolved names.
+      botMessage({
+        id: "m-old",
+        from: eng,
+        to: chief,
+        subject: "Old stored heading",
+        body: "older",
+      }),
+    ];
+    const { elements } = setup(shaped);
+    elements.button.dispatchEvent(clickEvent());
+    expect(elements.panel.hidden).toBe(false);
+    const text = elements.list.textContent;
+    expect(text).toContain("Eng-Lead → Chief");
+    expect(text).toContain("Another bot");
+    expect(text).toContain(
+      "Re: Cancel CLI-gaps card and plan board card drag, status, and owner changes",
+    );
+    expect(text).not.toContain("orca_session_id");
+    expect(text).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
   });
 
   test("backdrop click closes and header button toggles shut", () => {

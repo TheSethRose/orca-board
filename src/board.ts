@@ -2108,21 +2108,79 @@ export interface MessageItemRef {
 
 /**
  * One bot-to-bot message from `orca orchestration inbox --json --full`, as the board
- * serves it. `from` is the display sender (the concise `from`, else the full `from_handle`)
- * and `to` the same for the recipient, or null when the row names none. `at` is the send
- * time in ms from the full row's `created_at`, or null when the row carries no usable
- * time. `body` is the whole body with `--full`; the concise view's 200-character preview
- * is only ever a fallback. `itemRefs` are the structured references read from the payload.
+ * serves it. `from` is the sender handle (the concise `from`, else the full
+ * `from_handle`) and `to` the same for the recipient, or null when the row names none.
+ * In real inbox data those handles are machine ids (`orca_session_id:<uuid>`,
+ * `structworker_<uuid>`, `run:<id>`), never names to show a person: `fromName` and
+ * `toName` carry the resolved bot name for each side when one is known (from the
+ * payload's own sender name, or the bot whose chat list holds the session), and are
+ * absent when nobody could name that side. Handles stay in `from`/`to` for internal
+ * use; only the names are labels to read. `at` is the send time in ms from the full
+ * row's `created_at`, or null when the row carries no usable time. `body` is the whole
+ * body with `--full`; the concise view's 200-character preview is only ever a fallback.
+ * `itemRefs` are the structured references read from the payload.
  */
 export interface BotMessage {
   id: string;
   from: string;
   to: string | null;
+  /** The sender bot's name, when known. Absent on rows read without a name source. */
+  fromName?: string | null;
+  /** The recipient bot's name, when known. Absent on rows read without a name source. */
+  toName?: string | null;
   subject: string;
   body: string;
   at: number | null;
   type: string | null;
   itemRefs: MessageItemRef[];
+}
+
+const UUID_TOKEN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const HANDLE_PREFIX = /^[A-Za-z][A-Za-z0-9_-]*:/;
+
+/**
+ * Whether a sender or recipient value reads as a machine handle rather than a name a
+ * person can read: a prefixed handle (`orca_session_id:...`, `run:...`), anything
+ * carrying a UUID (a bare session id, `structworker_<uuid>`), a `structworker_` token,
+ * or the "Unknown" placeholder a row gets when it names nobody. Plain bot names carry
+ * none of these shapes.
+ */
+export function isMessageHandle(value: string): boolean {
+  const text = value.trim();
+  return (
+    text === "" ||
+    text === "Unknown" ||
+    UUID_TOKEN.test(text) ||
+    HANDLE_PREFIX.test(text) ||
+    /^structworker[_-]/i.test(text)
+  );
+}
+
+/** A name a person can read, or null when the value is empty or handle-shaped. */
+function plainName(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const name = value.trim();
+  return name === "" || isMessageHandle(name) ? null : name;
+}
+
+/**
+ * The one route label every message list shows for a message: who sent it and who it
+ * went to, as names. A known bot name wins on each side; a plain (non-handle) handle
+ * is already a name and shows as itself. An unknown side never shows its raw handle:
+ * an unknown recipient is left off, an unknown sender reads as "Another bot", and a
+ * message known on neither side reads as just "Another bot". A self-addressed message
+ * names that bot once. This runs at render time on whatever handles a row carries,
+ * so messages stored before names were resolved still read cleanly.
+ */
+export function messageRouteLabel(
+  message: Pick<BotMessage, "from" | "to" | "fromName" | "toName">,
+): string {
+  const from = plainName(message.fromName) ?? plainName(message.from);
+  const to = message.to === null ? null : (plainName(message.toName) ?? plainName(message.to));
+  if (from && to && from !== to) return `${from} → ${to}`;
+  if (from) return from;
+  if (to) return `Another bot → ${to}`;
+  return "Another bot";
 }
 
 /** Body of GET /api/messages. */

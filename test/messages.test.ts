@@ -8,6 +8,7 @@ import {
   isRecentMessage,
   type MessageCardRef,
   messageNamesCard,
+  messageRouteLabel,
   messagesForCard,
   panelFilterForOpen,
   recentMessageCount,
@@ -20,6 +21,7 @@ import {
   MessagesFetchError,
   parseInbox,
   readMessagesFixture,
+  resolveMessageChatNames,
 } from "../src/messages";
 import type { Runner } from "../src/orca";
 
@@ -109,6 +111,55 @@ describe("parseInbox", () => {
       itemRefs: [{ uid: "itm_101", owner: "atlas", number: 101 }],
     });
     expect(bare?.itemRefs).toEqual([]);
+  });
+
+  test("reads the sender name a botAnswer or botRequest payload carries", () => {
+    const [answered, requested] = parseInbox(
+      fullReply([
+        {
+          id: "msg_ans",
+          from_handle: "orca_session_id:296f876f-dd04-4f15-bff0-f72c5533a688",
+          to_handle: "orca_session_id:2b8e48be-3fdb-4114-8705-76bfab1410cb",
+          subject: "Re: Cancel CLI-gaps card and plan board card drag, status, and owner changes",
+          body: "the new card is planned",
+          type: "status",
+          payload: JSON.stringify({ botAnswer: { from: "Eng-Lead", answers: "your handoff" } }),
+          created_at: "2026-01-15T12:50:00Z",
+        },
+        {
+          id: "msg_req",
+          from: "orca_session_id:fa0c314a-e628-4e11-8dc1-072a2c2cc31f",
+          subject: "Question: did it land?",
+          body: "preview",
+          payload: { botRequest: { from: "Chief", kind: "question: answer it" } },
+        },
+      ]),
+    );
+    expect(answered?.fromName).toBe("Eng-Lead");
+    // The payload names no recipient, and the raw handles stay for internal use.
+    expect(answered?.toName).toBeUndefined();
+    expect(answered?.from).toBe("orca_session_id:296f876f-dd04-4f15-bff0-f72c5533a688");
+    expect(requested?.fromName).toBe("Chief");
+  });
+
+  test("an itemOwner payload name is not read as a sender or recipient name", () => {
+    const [got] = parseInbox(
+      fullReply([
+        {
+          id: "msg_items",
+          from_handle: "structworker_265a006c-6e62-4763-9e60-e4773c1593ca",
+          to_handle: "orca_session_id:fa0c314a-e628-4e11-8dc1-072a2c2cc31f",
+          subject: "item linked",
+          body: "linked",
+          payload:
+            '{"botItems":[{"uid":"itm_1","number":81,"kind":"linked"}],"itemOwner":{"name":"Chief"}}',
+          created_at: "2026-01-15T12:50:00Z",
+        },
+      ]),
+    );
+    expect(got?.fromName).toBeUndefined();
+    expect(got?.toName).toBeUndefined();
+    expect(got?.itemRefs).toEqual([{ uid: "itm_1", owner: "Chief", number: 81 }]);
   });
 
   test("sorts newest first with timeless rows last and skips rows with no id", () => {
@@ -569,6 +620,75 @@ describe("panelFilterForOpen", () => {
   });
 });
 
+describe("messageRouteLabel", () => {
+  const ENG = "orca_session_id:296f876f-dd04-4f15-bff0-f72c5533a688";
+  const CHIEF = "orca_session_id:2b8e48be-3fdb-4114-8705-76bfab1410cb";
+  const UUID_SHAPE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+  test("known sender and recipient names show, with no session id or UUID", () => {
+    const label = messageRouteLabel(
+      message({ from: ENG, to: CHIEF, fromName: "Eng-Lead", toName: "Chief" }),
+    );
+    expect(label).toBe("Eng-Lead → Chief");
+    expect(label).not.toContain("orca_session_id");
+    expect(label).not.toMatch(UUID_SHAPE);
+  });
+
+  test("a pre-existing stored heading of two session ids reads as another bot", () => {
+    const label = messageRouteLabel(message({ from: ENG, to: CHIEF }));
+    expect(label).toBe("Another bot");
+    expect(label).not.toMatch(UUID_SHAPE);
+  });
+
+  test("plain name handles show as themselves", () => {
+    expect(messageRouteLabel(message({ from: "nova", to: "atlas" }))).toBe("nova → atlas");
+    expect(messageRouteLabel(message({ from: "Chief", to: "Eng-Lead" }))).toBe("Chief → Eng-Lead");
+  });
+
+  test("an unknown recipient is left off; an unknown sender reads as another bot", () => {
+    expect(messageRouteLabel(message({ from: ENG, to: CHIEF, fromName: "Eng-Lead" }))).toBe(
+      "Eng-Lead",
+    );
+    expect(messageRouteLabel(message({ from: ENG, to: CHIEF, toName: "Chief" }))).toBe(
+      "Another bot → Chief",
+    );
+  });
+
+  test("worker and run handles are never names", () => {
+    const label = messageRouteLabel(
+      message({
+        from: "structworker_265a006c-6e62-4763-9e60-e4773c1593ca",
+        to: "run:run_4ad1b90b4829",
+      }),
+    );
+    expect(label).toBe("Another bot");
+    expect(label).not.toMatch(UUID_SHAPE);
+  });
+
+  test("no recipient shows the sender side only", () => {
+    expect(messageRouteLabel(message({ from: ENG, to: null, fromName: "Eng-Lead" }))).toBe(
+      "Eng-Lead",
+    );
+    expect(messageRouteLabel(message({ from: ENG, to: null }))).toBe("Another bot");
+    expect(messageRouteLabel(message({ from: "Unknown", to: null }))).toBe("Another bot");
+  });
+
+  test("a self-addressed message names that bot once", () => {
+    expect(
+      messageRouteLabel(
+        message({ from: ENG, to: CHIEF, fromName: "Eng-Lead", toName: "Eng-Lead" }),
+      ),
+    ).toBe("Eng-Lead");
+  });
+
+  test("a handle-shaped known name never wins over a plain handle or the fallback", () => {
+    expect(messageRouteLabel(message({ from: "nova", to: null, fromName: ENG }))).toBe("nova");
+    expect(messageRouteLabel(message({ from: ENG, to: null, fromName: CHIEF }))).toBe(
+      "Another bot",
+    );
+  });
+});
+
 describe("fetchRecentMessages", () => {
   const reply = fullReply([
     { id: "m", subject: "s", body: "b", created_at: "2026-01-15T12:00:00Z" },
@@ -611,6 +731,132 @@ describe("fetchRecentMessages", () => {
     expect(badError).toBeInstanceOf(MessagesFetchError);
     expect((badError as MessagesFetchError).code).toBe("bad_reply");
     expect((badError as Error).message).not.toContain("SECRET");
+  });
+
+  const ENG_SESSION = "296f876f-dd04-4f15-bff0-f72c5533a688";
+  const CHIEF_SESSION = "2b8e48be-3fdb-4114-8705-76bfab1410cb";
+  const OTHER_SESSION = "11111111-2222-4333-8444-555555555555";
+  const handleReply = fullReply([
+    {
+      id: "m-known",
+      from_handle: `orca_session_id:${ENG_SESSION}`,
+      to_handle: `orca_session_id:${CHIEF_SESSION}`,
+      subject: "Re: Cancel CLI-gaps card and plan board card drag, status, and owner changes",
+      body: "the new card is planned",
+      type: "status",
+      payload: JSON.stringify({ botAnswer: { from: "Eng-Lead" } }),
+      created_at: "2026-01-15T12:00:00Z",
+    },
+    {
+      id: "m-chats",
+      from_handle: `orca_session_id:${ENG_SESSION}`,
+      to_handle: `orca_session_id:${CHIEF_SESSION}`,
+      subject: "second",
+      body: "second body",
+      type: "handoff",
+      created_at: "2026-01-15T11:00:00Z",
+    },
+    {
+      id: "m-unknown",
+      from_handle: `orca_session_id:${OTHER_SESSION}`,
+      to_handle: "run:run_4ad1b90b4829",
+      subject: "third",
+      body: "third body",
+      type: "worker_done",
+      created_at: "2026-01-15T10:00:00Z",
+    },
+  ]);
+
+  const namingRunner =
+    (seen: string[][]): Runner =>
+    async (args) => {
+      seen.push([...args]);
+      if (args[0] === "orchestration") return { stdout: handleReply, stderr: "", code: 0 };
+      if (args[0] === "bot" && args[1] === "list") {
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            result: { bots: [{ name: "Chief" }, { name: "Eng-Lead" }] },
+          }),
+          stderr: "",
+          code: 0,
+        };
+      }
+      if (args[0] === "bot" && args[1] === "chats") {
+        const bot = args[args.indexOf("--bot") + 1];
+        const chats =
+          bot === "Eng-Lead"
+            ? [{ id: ENG_SESSION }]
+            : bot === "Chief"
+              ? [{ id: CHIEF_SESSION }]
+              : [];
+        return { stdout: JSON.stringify({ ok: true, result: { chats } }), stderr: "", code: 0 };
+      }
+      return { stdout: "", stderr: "unexpected call", code: 1 };
+    };
+
+  test("session handles are named from the payload and each bot's chats", async () => {
+    const seen: string[][] = [];
+    const got = await fetchRecentMessages(namingRunner(seen));
+    const byId = new Map(got.map((item) => [item.id, item]));
+    // Payload name for the sender, chat-list name for the Chief recipient session.
+    expect(byId.get("m-known")).toMatchObject({ fromName: "Eng-Lead", toName: "Chief" });
+    expect(byId.get("m-known")?.from).toBe(`orca_session_id:${ENG_SESSION}`);
+    expect(byId.get("m-chats")).toMatchObject({ fromName: "Eng-Lead", toName: "Chief" });
+    // A session no bot's chat list holds, and a run handle, stay unnamed.
+    expect(byId.get("m-unknown")?.fromName).toBeUndefined();
+    expect(byId.get("m-unknown")?.toName).toBeUndefined();
+    expect(seen).toContainEqual(["bot", "list", "--json"]);
+    expect(seen).toContainEqual(["bot", "chats", "--bot", "Eng-Lead", "--json"]);
+    expect(seen).toContainEqual(["bot", "chats", "--bot", "Chief", "--json"]);
+  });
+
+  test("rows with plain name handles make no naming reads", async () => {
+    const seen: string[][] = [];
+    const plainReply = fullReply([
+      {
+        id: "m-plain",
+        from_handle: "nova",
+        to_handle: "atlas",
+        subject: "s",
+        body: "b",
+        created_at: "2026-01-15T12:00:00Z",
+      },
+    ]);
+    const run: Runner = async (args) => {
+      seen.push([...args]);
+      return { stdout: plainReply, stderr: "", code: 0 };
+    };
+    const got = await fetchRecentMessages(run);
+    expect(got.map((item) => item.id)).toEqual(["m-plain"]);
+    expect(seen).toEqual([
+      ["orchestration", "inbox", "--json", "--full", "--limit", String(MESSAGES_LIMIT)],
+    ]);
+  });
+
+  test("a naming failure leaves the inbox messages standing, payload names kept", async () => {
+    const run: Runner = async (args) => {
+      if (args[0] === "orchestration") return { stdout: handleReply, stderr: "", code: 0 };
+      throw new Error("spawn /secret/orca ENOENT");
+    };
+    const got = await fetchRecentMessages(run);
+    const known = got.find((item) => item.id === "m-known");
+    expect(known?.fromName).toBe("Eng-Lead");
+    expect(known?.toName).toBeUndefined();
+    // The same best-effort rule holds when chats fail after the bot list lands.
+    const chatsFail: Runner = async (args) => {
+      if (args[0] === "orchestration") return { stdout: handleReply, stderr: "", code: 0 };
+      if (args[1] === "list") {
+        return {
+          stdout: JSON.stringify({ ok: true, result: { bots: [{ name: "Chief" }] } }),
+          stderr: "",
+          code: 0,
+        };
+      }
+      return { stdout: "", stderr: "boom", code: 1 };
+    };
+    const named = await resolveMessageChatNames(chatsFail, parseInbox(handleReply));
+    expect(named.find((item) => item.id === "m-known")?.toName).toBeUndefined();
   });
 });
 

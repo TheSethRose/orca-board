@@ -13,6 +13,9 @@ import { join } from "node:path";
 // Workers badge reads checking ("…") in the browser at every count. Its
 // known-zero hiding and found-above-zero states are covered by the
 // fake-element unit tests in orphans-ui.test.ts and topbar-header.test.ts.
+// The positive run uses a derived copy of the shipped fixture in a temp
+// folder, with one added planned card whose last activity is eight days
+// before the fixture's newest time. The shipped fixtures are not changed.
 // The zero run uses a one-card fixture written to a temp folder: no Needs
 // you items, nothing stale, and no messages.
 
@@ -31,6 +34,8 @@ interface BadgeState {
   text: string;
   hidden: boolean;
   rendered: boolean;
+  width: number;
+  height: number;
 }
 
 async function waitForServer(port: number, proc: ReturnType<typeof Bun.spawn>): Promise<void> {
@@ -64,10 +69,13 @@ async function badgeStates(page: {
   return page.evaluate(`(() => {
     const state = (id) => {
       const el = document.getElementById(id);
+      const rect = el ? el.getBoundingClientRect() : null;
       return {
         text: el ? el.textContent.trim() : "",
         hidden: el ? el.hidden : true,
         rendered: el ? el.getClientRects().length > 0 : false,
+        width: rect ? rect.width : 0,
+        height: rect ? rect.height : 0,
       };
     };
     return {
@@ -87,11 +95,65 @@ describe("header badges in a real browser", () => {
       const servers: ReturnType<typeof Bun.spawn>[] = [];
       let chrome: ReturnType<typeof Bun.spawn> | undefined;
       try {
-        // Zero fixture: one fresh planned card, no messages.
         const items = JSON.parse(
           await Bun.file(join(repoRoot, "fixtures/items.json")).text(),
         ) as Array<Record<string, unknown>>;
         const firstPage = items[0] as { result: { items: Array<Record<string, unknown>> } };
+
+        // Positive fixture: a derived copy of the shipped fixture with one
+        // added planned card. The copy reuses the shipped clean planned
+        // shape (no links, no wait, no question, no snooze), so no stale
+        // exclusion applies, and moves only its genuine activity times to
+        // eight days before the fixture newest time; fixture shifting
+        // keeps that gap in the browser. The shipped file stays untouched.
+        const dayMs = 24 * 60 * 60 * 1000;
+        const allCards = items.flatMap((page) => {
+          const result = page.result as { items?: Array<Record<string, unknown>> } | undefined;
+          return Array.isArray(result?.items) ? result.items : [];
+        });
+        const newestAt = Math.max(
+          0,
+          ...allCards.flatMap((entry) =>
+            [entry.lastActivityAt, entry.updatedAt, entry.createdAt].filter(
+              (value): value is number => typeof value === "number" && Number.isFinite(value),
+            ),
+          ),
+        );
+        const plannedTemplate = allCards.find(
+          (entry) =>
+            entry.status === "planned" && Array.isArray(entry.links) && entry.links.length === 0,
+        );
+        if (!plannedTemplate) throw new Error("fixture has no clean planned card to copy");
+        const staleAt = newestAt - 8 * dayMs;
+        const staleCard: Record<string, unknown> = { ...plannedTemplate };
+        staleCard.uid = "itm_browser_stale8";
+        staleCard.number = 980;
+        staleCard.title = "Browser stale check planned work";
+        staleCard.status = "planned";
+        staleCard.links = [];
+        staleCard.assignee = null;
+        staleCard.closedAt = null;
+        staleCard.createdAt = staleAt - dayMs;
+        staleCard.updatedAt = staleAt;
+        staleCard.lastActivityAt = staleAt;
+        delete staleCard.question;
+        delete staleCard.wait;
+        delete staleCard.snoozedUntil;
+        const positiveItems = items.map((page, index) => {
+          if (index !== 0) return page;
+          const result = page.result as { items: Array<Record<string, unknown>> };
+          return { ...page, result: { ...result, items: [...result.items, staleCard] } };
+        });
+        const aboveDir = join(dir, "above");
+        const aboveFixture = join(aboveDir, "items.json");
+        await mkdir(aboveDir, { recursive: true });
+        await writeFile(aboveFixture, JSON.stringify(positiveItems));
+        await writeFile(
+          join(aboveDir, "messages.json"),
+          await Bun.file(join(repoRoot, "fixtures/messages.json")).text(),
+        );
+
+        // Zero fixture: one fresh planned card, no messages.
         const card = { ...firstPage.result.items[0] } as Record<string, unknown>;
         card.status = "planned";
         delete card.question;
@@ -106,7 +168,7 @@ describe("header badges in a real browser", () => {
           JSON.stringify({ ok: true, result: { messages: [] } }),
         );
 
-        const mainServer = startServer(4397, join(repoRoot, "fixtures/items.json"));
+        const mainServer = startServer(4397, aboveFixture);
         servers.push(mainServer);
         await waitForServer(4397, mainServer);
         const zeroServer = startServer(4398, zeroFixture);
@@ -197,8 +259,11 @@ describe("header badges in a real browser", () => {
           const above = await badgeStates({ evaluate });
           expect(above.decisions?.rendered).toBe(true);
           expect(Number(above.decisions?.text)).toBeGreaterThan(0);
-          expect(above.stale?.rendered).toBe(false);
-          expect(above.stale?.hidden).toBe(true);
+          expect(above.stale?.rendered).toBe(true);
+          expect(above.stale?.hidden).toBe(false);
+          expect(Number(above.stale?.text)).toBeGreaterThan(0);
+          expect(above.stale?.width).toBeGreaterThan(0);
+          expect(above.stale?.height).toBeGreaterThan(0);
           // Workers reads checking in fixture mode; it stays rendered.
           expect(above.orphans?.rendered).toBe(true);
           expect(above.orphans?.text).toBe("…");
