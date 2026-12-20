@@ -387,6 +387,62 @@ describe("the naming rule", () => {
     expect(messageNamesCard(got, atlas101, cards)).toBe(true);
   });
 
+  test("an unmatched opener in a bare URL leaves the following reference as prose", () => {
+    const cards = [atlas101, nova202];
+    expect(
+      messageNamesCard(
+        message({ body: "notes at https://example.test/notes(#202 today" }),
+        nova202,
+        cards,
+      ),
+    ).toBe(true);
+    expect(
+      messageNamesCard(message({ body: "see https://example.test/notes(#202" }), nova202, cards),
+    ).toBe(true);
+    expect(
+      messageNamesCard(
+        message({ body: "notes at https://example.test/notes(#202 today" }),
+        atlas101,
+        cards,
+      ),
+    ).toBe(false);
+  });
+
+  test("a destination at end of text and before a genuine reference masks exactly its span", () => {
+    expect(
+      messageNamesCard(
+        message({ body: "see [notes](https://example.test/itm_101)" }),
+        atlas101,
+        allCards,
+      ),
+    ).toBe(false);
+    const cards = [atlas101, nova202];
+    const got = message({ body: "[notes](https://example.test/page)#202" });
+    expect(messageNamesCard(got, nova202, cards)).toBe(true);
+    expect(messageNamesCard(got, atlas101, cards)).toBe(false);
+  });
+
+  test("masked pull request prose cannot join surrounding tokens into a qualified pair", () => {
+    const ambiguous = message({ body: "atlas PR #99 #202" });
+    const both202 = [atlas202, nova202];
+    expect(messageNamesCard(ambiguous, atlas202, both202)).toBe(false);
+    expect(messageNamesCard(ambiguous, nova202, both202)).toBe(false);
+    // Original-text reading: the PR span masks "PR #99" only; the following 101 stands
+    // alone with no # or item: attached (the word "item" sits across the masked span),
+    // so it is no bare reference at all, in either card order.
+    const item101 = message({ body: "item PR #99 101" });
+    for (const cards of [[atlas101], [atlas101, nova202], [nova202, atlas101]]) {
+      expect(messageNamesCard(item101, atlas101, cards)).toBe(false);
+    }
+  });
+
+  test("a digit-glued uid after pull request prose stays inside the mask", () => {
+    const cards = [atlas101, nova202];
+    const got = message({ body: "PR #99itm_nova_202" });
+    expect(messageNamesCard(got, nova202, cards)).toBe(false);
+    expect(messageNamesCard(got, atlas101, cards)).toBe(false);
+  });
+
   test("atlas #101-bot #202 reads the same in both bot orders", () => {
     const got = message({ body: "atlas #101-bot #202" });
     for (const cards of [

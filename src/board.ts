@@ -1425,34 +1425,43 @@ function maskMessageText(text: string): string {
       while (j < text.length && depth > 0) {
         const ch = text[j] as string;
         if (ch === "\\") {
-          j += 2;
+          j = Math.min(j + 2, text.length);
           continue;
         }
         if (ch === "(") depth += 1;
         else if (ch === ")") depth -= 1;
         j += 1;
       }
-      out += MASK_PLACEHOLDER.repeat(Math.max(0, j - (i + 2))) + ")";
+      // The closer is consumed exactly once: placeholders cover the interior only, and
+      // the real closing paren (when the walk found one) is emitted as itself. No span
+      // runs past the text end; an unbalanced destination simply ends at the text end.
+      const interiorEnd = depth === 0 ? j - 1 : j;
+      out += MASK_PLACEHOLDER.repeat(Math.max(0, interiorEnd - (i + 2)));
+      if (depth === 0) out += ")";
       i = j;
       continue;
     }
     if (isBareUrlStart(text, i)) {
       let j = i;
-      let depth = 0;
+      const openers: number[] = [];
       while (j < text.length) {
         const ch = text[j] as string;
         if (ch === "\\") {
-          j += 2;
+          j = Math.min(j + 2, text.length);
           continue;
         }
         if (isUrlStop(ch) || ch === "[" || ch === "]") break;
-        if (ch === "(") depth += 1;
+        if (ch === "(") openers.push(j);
         else if (ch === ")") {
-          if (depth === 0) break;
-          depth -= 1;
+          if (openers.length === 0) break;
+          openers.pop();
         }
         j += 1;
       }
+      // An opener still unmatched at the token boundary is prose again: the token ends
+      // before the first unmatched opener, and it with everything after it reads as
+      // ordinary text (a #reference there is a real mention, not URL content).
+      if (openers.length > 0) j = openers[0] as number;
       out += MASK_PLACEHOLDER.repeat(j - i);
       i = j;
       continue;
@@ -1464,13 +1473,19 @@ function maskMessageText(text: string): string {
 }
 
 /**
- * Message text with pull request prose ("PR #54", "Pull request #54") blanked. That
- * wording is about a pull request, never a card, and wins over bot-name matching even
- * when a bot is literally named PR. A differently shaped reference to such a bot (for
- * example "PR item:54") carries no `#` right after the word and survives.
+ * Message text with pull request prose ("PR #54", "Pull request #54") masked in the
+ * same same-length way as URLs: one placeholder per character, offsets preserved, so
+ * the surrounding tokens can never join across the span and read as a qualified pair.
+ * A word glued straight after the PR number ("PR #99itm_1") is inside the mask too,
+ * suffix and all. That wording is about a pull request, never a card, and wins over
+ * bot-name matching even when a bot is literally named PR. A differently shaped
+ * reference to such a bot (for example "PR item:54") carries no `#` right after the
+ * word and survives.
  */
-function stripPullRequestProse(text: string): string {
-  return text.replace(/\b(?:PR|pull\s+request)\s*#\s*\d+/gi, " ");
+function maskPullRequestProse(text: string): string {
+  return text.replace(/\b(?:PR|pull\s+request)\s*#\s*\d+[A-Za-z0-9_-]*/gi, (matched) =>
+    MASK_PLACEHOLDER.repeat(matched.length),
+  );
 }
 
 /** Whether `uid` appears in `text` as a whole token, not as a prefix or slice of a longer id. */
@@ -1547,7 +1562,7 @@ function blankSpans(text: string, spans: readonly (readonly [number, number])[])
  * never count here.
  */
 function bareMessageNumbers(text: string): Set<number> {
-  const cleaned = text.replace(/\b(?:PR|pull\s+request)\s*#\s*\d+/gi, " ");
+  const cleaned = maskPullRequestProse(text);
   const numbers = new Set<number>();
   for (const match of cleaned.matchAll(/(?:^|[^A-Za-z0-9/])#(\d+)/g)) {
     const number = Number(match[1]);
@@ -1636,7 +1651,7 @@ function analyzeMessage(message: BotMessage, owners: readonly string[]): Analyze
   // the collected spans once. The UID scan reads the stage 1 masked text, where every
   // original token boundary still stands; bare matching reads the stage 3 result. The
   // protections hold through the mask rather than through later passes.
-  const masked = stripPullRequestProse(maskMessageText(`${message.subject}\n${message.body}`));
+  const masked = maskPullRequestProse(maskMessageText(`${message.subject}\n${message.body}`));
   const { keys, rest } = qualifiedMessageKeys(masked, owners);
   return { message, text: masked, qualifiedKeys: keys, bareNumbers: bareMessageNumbers(rest) };
 }
