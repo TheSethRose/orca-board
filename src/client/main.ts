@@ -17,7 +17,7 @@ import {
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
-import { renderAnswerControls } from "./answer";
+import { answerFeedback, renderAnswerControls } from "./answer";
 import { openDetail } from "./detail";
 import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
 import { ARROW_ICON, PR_ICON, STATUS_ICONS } from "./icons";
@@ -71,6 +71,8 @@ const signature = (item: Item) =>
     item.assignee,
     item.pr,
     item.question,
+    // Answer feedback survives redraws, so it is part of what the card shows.
+    answerFeedback(item.id),
   ]);
 
 function renderCard(item: Item): HTMLElement {
@@ -107,11 +109,11 @@ function renderCard(item: Item): HTMLElement {
       meta,
     ],
   );
-  if (item.status === "needs_you" && item.question) {
+  if (answerFeedback(item.id) || (item.status === "needs_you" && item.question)) {
     card.append(
       renderAnswerControls({
         itemId: item.id,
-        question: item.question,
+        question: item.status === "needs_you" ? item.question : null,
         onSent: () => refresh(),
         onUncertain: () => refresh(),
       }),

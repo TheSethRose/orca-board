@@ -120,7 +120,7 @@ On a Needs you card with a pending question, the card and its details show the q
 orca bot item set --id <uid> --comment <answer> --status in-progress --json
 ```
 
-Like a save, the write runs as the owning bot's home chat (its id passed only to that CLI call), and the endpoint only accepts requests from your own machine. In fixture mode the answer is kept in memory only: nothing is written and no bot is woken.
+Like a save, the write runs as the owning bot's home chat (its id passed only to that CLI call), and the endpoint only accepts requests from your own machine. An answer sent from the board is recorded on the item as a comment by the owning bot's session and moves the item to In progress, so the item history credits the bot rather than naming you as the comment author. In fixture mode the answer is kept in memory only: nothing is written and no bot is woken.
 
 ## Tests
 

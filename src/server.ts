@@ -114,6 +114,7 @@ function createFixtureItem(input: NewCardInput): number {
     doneMeans: CHIEF_DONE_MEANS,
     description: input.details.trim() ? input.details : null,
     question: null,
+    version: 1,
     prs: [],
     links: [],
     history: [
@@ -315,33 +316,99 @@ function logAnswerFailure(
 }
 
 /**
- * True when a fresh detail read shows this exact answer already recorded for the
- * named question: a comment after the ask event carrying the answer text, with the
- * question no longer pending. A retry then re-delivers only the wake.
+ * The specific recorded-answer comment event for a question, when a fresh read
+ * establishes one: the comment after the ask event carrying the answer text and
+ * immediately followed by the move out of Needs you. A lookalike comment (before
+ * the ask, or with no such move after it) never counts. Returns its event id.
  */
-function answerAlreadyRecorded(detail: ItemDetail, questionId: string | null, answer: string) {
-  if (questionId === null) return false;
-  if (detail.question && detail.question.id === questionId) return false;
+function specificRecordedComment(
+  detail: ItemDetail,
+  questionId: string | null,
+  answer: string,
+): string | null {
+  if (questionId === null) return null;
   const askAt = detail.history.findIndex((entry) => entry.id === questionId);
-  if (askAt < 0) return false;
-  return detail.history
-    .slice(askAt + 1)
-    .some((entry) => entry.kind === "comment" && entry.text.trim() === answer);
+  if (askAt < 0) return null;
+  for (let i = askAt + 1; i < detail.history.length; i++) {
+    const entry = detail.history[i] as ItemDetail["history"][number];
+    if (entry.kind !== "comment" || entry.text.trim() !== answer) continue;
+    const next = detail.history[i + 1];
+    if (next?.kind === "status" && next.text.startsWith("Needs you →")) return entry.id;
+  }
+  return null;
+}
+
+/** One wake-retry receipt: bound to one recorded answer, single-use, short-lived. */
+interface WakeReceipt {
+  uid: string;
+  questionId: string;
+  answerHash: string;
+  commentEventId: string | null;
+  owner: string;
+  number: number | null;
+  answer: string;
+  expiresAt: number;
+}
+
+const wakeReceipts = new Map<string, WakeReceipt>();
+const WAKE_RECEIPT_TTL_MS = 10 * 60_000;
+
+function hashAnswer(answer: string): string {
+  return new Bun.CryptoHasher("sha256").update(answer).digest("hex");
+}
+
+/**
+ * Issues a fresh wake receipt for one recorded answer, replacing any earlier
+ * receipt for the same binding so only the newest retry link works.
+ */
+function issueWakeReceipt(binding: Omit<WakeReceipt, "expiresAt">): string {
+  const now = Date.now();
+  for (const [token, receipt] of wakeReceipts) {
+    if (
+      receipt.expiresAt <= now ||
+      (receipt.uid === binding.uid &&
+        receipt.questionId === binding.questionId &&
+        receipt.answerHash === binding.answerHash)
+    ) {
+      wakeReceipts.delete(token);
+    }
+  }
+  const token = crypto.randomUUID();
+  wakeReceipts.set(token, { ...binding, expiresAt: now + WAKE_RECEIPT_TTL_MS });
+  return token;
+}
+
+const UNCERTAIN_MESSAGE =
+  "This answer may already have been recorded. Check the board before trying again.";
+
+/** The pending question is bound to this submission only when both ids are present and equal. */
+function isBound(detail: ItemDetail, questionId: string | null, requireVersion: boolean): boolean {
+  return (
+    detail.status === "needs_you" &&
+    detail.question !== null &&
+    detail.question.id !== null &&
+    questionId !== null &&
+    questionId === detail.question.id &&
+    (!requireVersion || detail.version !== null)
+  );
 }
 
 /**
  * Handles POST /api/items/:uid/answers with the same guards as a save: rejects foreign
- * origins and non-JSON bodies before reading the body. The item is then re-read
- * fresh (never from cache) and the submission is bound to the question it names: a
- * stale or already-answered question is a plain conflict with no write, unless the
- * same answer is already recorded for it, in which case only the wake is retried.
- * Records through the CLI (or, in fixture mode, in memory only) and drops every
- * cached read of the item.
+ * origins and non-JSON bodies before reading the body. The item is then re-read fresh
+ * (never from cache) and the submission must name the currently pending question by
+ * id, with the write version-checked against that same read: a missing id, a stale
+ * or already-answered question is a plain conflict with no write. This route never
+ * wakes by itself on a retry: when the specific recorded comment for the named
+ * question is established, it issues a wake receipt for the wake-only endpoint and
+ * writes nothing. Records through the CLI (or, in fixture mode, in memory only) and
+ * drops every cached read of the item.
  */
 async function answerCard(req: Request, uid: string): Promise<Response> {
   const headers = { "cache-control": "no-store" };
   const json = (status: number, body: AnswerResponse) => Response.json(body, { status, headers });
   const conflict = () => json(409, { ok: false, error: "That item is not waiting for an answer." });
+  const uncertain = () => json(502, { ok: false, error: UNCERTAIN_MESSAGE, code: "uncertain" });
   if (hasForeignOrigin(req)) {
     return json(403, { ok: false, error: "This answer did not come from the board page." });
   }
@@ -363,18 +430,28 @@ async function answerCard(req: Request, uid: string): Promise<Response> {
     detailCache.delete(uid);
     detailInFlight.delete(uid);
   };
+  const recordedNotWoken = (
+    commentEventId: string | null,
+    owner: string,
+    number: number | null,
+  ) => {
+    const receipt = issueWakeReceipt({
+      uid,
+      questionId: input.questionId as string,
+      answerHash: hashAnswer(input.answer),
+      commentEventId,
+      owner,
+      number,
+      answer: input.answer,
+    });
+    invalidate();
+    return json(200, { ok: true, state: "recorded_not_woken", receipt });
+  };
 
   if (FIXTURE) {
-    const stored = fixtureAnswers.get(uid);
-    if (stored) {
-      // A retry of the recorded submission needs no new write and wakes nobody.
-      return stored.answer === input.answer &&
-        (input.questionId === null ||
-          stored.questionId === null ||
-          stored.questionId === input.questionId)
-        ? json(200, { ok: true, state: "answered" })
-        : conflict();
-    }
+    // In fixture mode the recorded answer needs no wake and this route is never a
+    // wake retry: a second submission for the item is a plain conflict.
+    if (fixtureAnswers.has(uid)) return conflict();
     let detail: ItemDetail;
     try {
       detail = await loadDetail(uid);
@@ -384,16 +461,8 @@ async function answerCard(req: Request, uid: string): Promise<Response> {
       }
       throw error;
     }
-    const pending = detail.question;
-    const bound =
-      detail.status === "needs_you" &&
-      pending !== null &&
-      (input.questionId === null || pending.id === null || input.questionId === pending.id);
-    if (!bound) return conflict();
-    fixtureAnswers.set(uid, {
-      answer: input.answer,
-      questionId: input.questionId ?? pending.id,
-    });
+    if (!isBound(detail, input.questionId, false)) return conflict();
+    fixtureAnswers.set(uid, { answer: input.answer, questionId: input.questionId });
     fixtureAnswered.add(uid);
     invalidate();
     return json(200, { ok: true, state: "answered" });
@@ -409,66 +478,144 @@ async function answerCard(req: Request, uid: string): Promise<Response> {
     console.error("[orca-board] answer_failed stage=lookup code=unavailable");
     return json(502, { ok: false, error: "Could not send the answer. Try again." });
   }
-  const pending = detail.question;
-  const bound =
-    detail.status === "needs_you" &&
-    pending !== null &&
-    (input.questionId === null || pending.id === null || input.questionId === pending.id);
 
-  if (!bound && !answerAlreadyRecorded(detail, input.questionId, input.answer)) {
+  if (!isBound(detail, input.questionId, true)) {
+    const commentEventId = specificRecordedComment(detail, input.questionId, input.answer);
+    if (commentEventId !== null) {
+      // Already recorded for this question: no write and no wake from this route,
+      // only a receipt for the wake-only endpoint.
+      return recordedNotWoken(commentEventId, detail.owner, detail.number);
+    }
+    if (
+      input.questionId !== null &&
+      detail.history.some((entry) => entry.id === input.questionId)
+    ) {
+      // The named question exists in history but its recorded answer cannot be
+      // established from this read: stay uncertain rather than waking on a lookalike.
+      invalidate();
+      return uncertain();
+    }
     return conflict();
   }
 
-  const wakeOnly = async (): Promise<Response> => {
-    try {
-      await wakeItemOwner(run, {
-        owner: detail.owner,
-        number: detail.number,
-        answer: input.answer,
-      });
-    } catch (error) {
-      if (!(error instanceof AnswerWakeError)) throw error;
-      logAnswerFailure("answer_wake_failed", error);
-      invalidate();
-      return json(200, { ok: true, state: "recorded_not_woken" });
-    }
-    invalidate();
-    return json(200, { ok: true, state: "answered" });
-  };
-  if (!bound) return wakeOnly();
-
+  const version = detail.version as number;
+  let fromWrite: string | null = null;
   try {
-    await answerItem(run, {
+    fromWrite = await answerItem(run, {
       uid,
       owner: detail.owner,
       number: detail.number,
       answer: input.answer,
+      expectedVersion: version,
     });
   } catch (error) {
     if (error instanceof AnswerWakeError) {
-      // Recorded, but the wake mail failed: say so distinctly so the client can retry
-      // the wake alone, and log only the fixed stage and code.
+      // Recorded, but the wake mail failed: issue a wake receipt (bound to the
+      // specific recorded comment when a fresh read establishes it) and log only
+      // the fixed stage and code.
       logAnswerFailure("answer_wake_failed", error);
-      invalidate();
-      return json(200, { ok: true, state: "recorded_not_woken" });
+      let established: string | null = null;
+      try {
+        established = specificRecordedComment(
+          await loadDetail(uid),
+          input.questionId,
+          input.answer,
+        );
+      } catch {
+        established = null;
+      }
+      return recordedNotWoken(established ?? fromWrite, detail.owner, detail.number);
     }
     if (!(error instanceof AnswerFailedError)) throw error;
     logAnswerFailure("answer_failed", error);
     if (error.stage === "record" && error.code === "timeout") {
       // The write may have committed before the CLI stopped answering. Refresh the
-      // board behind the client's draft; a retry re-reads fresh and at most wakes.
+      // board behind the client's draft; a retry re-reads fresh and at most issues
+      // a wake receipt, never a second write.
       invalidate();
-      return json(502, {
-        ok: false,
-        error: "This answer may already have been recorded. Check the board before trying again.",
-        code: "uncertain",
-      });
+      return uncertain();
+    }
+    if (error.stage === "record") {
+      // A failed write may mean the question or version moved under the fresh read.
+      // Re-read: still bound at the same version is a plain failure; anything else
+      // (new question, moved status, bumped version) is the conflict path.
+      let moved = false;
+      try {
+        const fresh = await loadDetail(uid);
+        moved = !isBound(fresh, input.questionId, true) || fresh.version !== version;
+      } catch {
+        moved = false;
+      }
+      if (moved) {
+        invalidate();
+        return conflict();
+      }
     }
     return json(502, { ok: false, error: "Could not send the answer. Try again." });
   }
   invalidate();
   return json(200, { ok: true, state: "answered" });
 }
+
+/**
+ * Handles POST /api/items/:uid/answers/wake behind the same guards as an answer:
+ * the only authorised wake retry. It needs a live receipt issued by the answers
+ * route for this exact recorded answer; the receipt is single-use, so a failed
+ * delivery consumes it and the reply carries a fresh one. It can send the wake
+ * mail and nothing else: no item write is reachable from this route.
+ */
+async function wakeCard(req: Request, uid: string): Promise<Response> {
+  const headers = { "cache-control": "no-store" };
+  const json = (status: number, body: AnswerResponse) => Response.json(body, { status, headers });
+  const invalid = () => json(404, { ok: false, error: "That wake link is no longer valid." });
+  if (hasForeignOrigin(req)) {
+    return json(403, { ok: false, error: "This answer did not come from the board page." });
+  }
+  if (!isJsonRequest(req)) {
+    return json(415, { ok: false, error: "Send the answer as JSON." });
+  }
+  const body: unknown = await req.json().catch(() => null);
+  const receipt =
+    isRecord(body) && typeof body.receipt === "string" && body.receipt.trim() !== ""
+      ? body.receipt.trim()
+      : null;
+  if (receipt === null || receipt.length > 128) return invalid();
+  const record = wakeReceipts.get(receipt);
+  // Consume before sending: a failed delivery must not leave a reusable link.
+  wakeReceipts.delete(receipt);
+  if (!record || record.expiresAt <= Date.now() || record.uid !== uid) return invalid();
+  const invalidate = () => {
+    invalidateReads();
+    detailCache.delete(uid);
+    detailInFlight.delete(uid);
+  };
+  try {
+    await wakeItemOwner(run, {
+      owner: record.owner,
+      number: record.number,
+      answer: record.answer,
+    });
+  } catch (error) {
+    if (!(error instanceof AnswerWakeError)) throw error;
+    logAnswerFailure("answer_wake_failed", error);
+    const fresh = issueWakeReceipt({
+      uid: record.uid,
+      questionId: record.questionId,
+      answerHash: record.answerHash,
+      commentEventId: record.commentEventId,
+      owner: record.owner,
+      number: record.number,
+      answer: record.answer,
+    });
+    invalidate();
+    return json(200, { ok: true, state: "recorded_not_woken", receipt: fresh });
+  }
+  invalidate();
+  return json(200, { ok: true, state: "answered" });
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
  * Blocks DNS rebinding: a page on another site can point its own hostname at 127.0.0.1, but the
@@ -547,6 +694,17 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
           return Response.json(body, { status: 400, headers: { "cache-control": "no-store" } });
         }
         return answerCard(req, uid);
+      },
+    },
+    "/api/items/:uid/answers/wake": {
+      POST: async (req: BunRequest<string>) => {
+        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        const uid = req.params.uid ?? "";
+        if (!isValidUid(uid)) {
+          const body: AnswerResponse = { ok: false, error: "That item id is not valid." };
+          return Response.json(body, { status: 400, headers: { "cache-control": "no-store" } });
+        }
+        return wakeCard(req, uid);
       },
     },
   },

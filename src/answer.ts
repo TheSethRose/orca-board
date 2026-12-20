@@ -3,12 +3,14 @@ import { CreateFailedError, parseBotHomeChatId } from "./new-card";
 import { CliError, type Runner, type RunResult } from "./orca";
 
 /**
- * Body of POST /api/items/:uid/answers. `state:"answered"` is recorded and woken;
- * `state:"recorded_not_woken"` is recorded but the wake mail failed, so the client
- * can offer a wake retry. `code:"uncertain"` marks a write that may have landed.
+ * Body of POST /api/items/:uid/answers and .../answers/wake. `state:"answered"` is
+ * recorded and woken; `state:"recorded_not_woken"` is recorded but the wake mail
+ * failed and carries a one-use `receipt` for the wake-only retry endpoint.
+ * `code:"uncertain"` marks a write that may have landed.
  */
 export type AnswerResponse =
-  | { ok: true; state: "answered" | "recorded_not_woken" }
+  | { ok: true; state: "answered" }
+  | { ok: true; state: "recorded_not_woken"; receipt: string }
   | { ok: false; error: string; code?: "uncertain" };
 
 export interface AnswerInput {
@@ -137,6 +139,38 @@ function isFailureEnvelope(stdout: string): boolean {
 }
 
 /**
+ * The recorded comment's event id from a write reply, when the reply carries one
+ * (an events list or an explicit field). Null when it does not; the receipt binding
+ * then rests on the item, question, and answer hash alone.
+ */
+function commentEventIdOf(stdout: string): string | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!isObject(data) || !isObject(data.result)) return null;
+  const result = data.result;
+  if (typeof result.commentEventId === "string" && result.commentEventId.trim() !== "") {
+    return result.commentEventId;
+  }
+  if (Array.isArray(result.events)) {
+    for (const event of result.events) {
+      if (
+        isObject(event) &&
+        event.kind === "commented" &&
+        typeof event.id === "string" &&
+        event.id.trim() !== ""
+      ) {
+        return event.id;
+      }
+    }
+  }
+  return null;
+}
+
+/**
  * Records an answer on a Needs-you item and wakes the owning bot.
  *
  * There is no supported CLI owner-answer operation: the CLI item handlers are only
@@ -145,15 +179,23 @@ function isFailureEnvelope(stdout: string): boolean {
  * step is the closest supported write, run as the owning bot's home chat (the CLI
  * accepts item writes only from a bot's own chat, named by ORCA_AGENT_SESSION_ID;
  * the board has no bot session of its own), with the answer text passed inline as
- * `--comment=<text>` so dash-leading text stays data. Exit zero counts as committed
+ * `--comment=<text>` so dash-leading text stays data, version-checked with
+ * `--expected-version` from the caller's fresh read so a moved question fails
+ * instead of taking a stale answer. Exit zero counts as committed
  * even when stdout cannot be parsed; only an `ok:false` envelope at exit zero is a
  * definite failure. The wake step then mails the owning bot a handoff about its
  * item. A failed wake throws AnswerWakeError: the answer is already recorded.
  */
 export async function answerItem(
   run: Runner,
-  input: { uid: string; owner: string; number: number | null; answer: string },
-): Promise<void> {
+  input: {
+    uid: string;
+    owner: string;
+    number: number | null;
+    answer: string;
+    expectedVersion: number;
+  },
+): Promise<string | null> {
   const chats = await runAnswerCall(
     run,
     ["bot", "chats", "--bot", input.owner, "--json"],
@@ -188,6 +230,8 @@ export async function answerItem(
       `--comment=${input.answer}`,
       "--status",
       "in-progress",
+      "--expected-version",
+      String(input.expectedVersion),
       "--json",
     ],
     "record",
@@ -210,6 +254,7 @@ export async function answerItem(
     });
   }
   await wakeItemOwner(run, input);
+  return commentEventIdOf(recorded.stdout);
 }
 
 /**

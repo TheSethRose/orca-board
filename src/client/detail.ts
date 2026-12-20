@@ -2,7 +2,7 @@ import { type Item, itemLabel } from "../board";
 import type { ItemDetail, ItemDetailResponse } from "../detail";
 import { historyRows, safeHref } from "../detail-view";
 import { renderMarkdown } from "../markdown";
-import { renderAnswerControls } from "./answer";
+import { answerFeedback, renderAnswerControls } from "./answer";
 import { el, renderAvatar, renderCopyButton, setTime } from "./dom";
 import { ARROW_ICON, CLOSE_ICON, PR_ICON } from "./icons";
 
@@ -100,11 +100,11 @@ function renderDetail(item: ItemDetail, onAnswered?: () => void, onUncertain?: (
   const parts: Node[] = [
     summary(item.statusLabel, item.status, item.owner, item.number, item.assignee, item.changedAt),
   ];
-  if (item.status === "needs_you" && item.question) {
+  if (answerFeedback(item.id) || (item.status === "needs_you" && item.question)) {
     parts.push(
       renderAnswerControls({
         itemId: item.id,
-        question: item.question,
+        question: item.status === "needs_you" ? item.question : null,
         onSent: () => onAnswered?.(),
         onUncertain: () => onUncertain?.(),
         onSendingChange: (sending) => setDetailLocked(sending),

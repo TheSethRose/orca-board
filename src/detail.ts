@@ -57,6 +57,8 @@ export interface ItemDetail {
   description: string | null;
   /** The bot's pending question on a Needs-you item, or null when none is waiting. */
   question: PendingQuestion | null;
+  /** The item's version from the detail reply, for a version-checked answer write. */
+  version: number | null;
   prs: DetailPr[];
   links: DetailLink[];
   /** Oldest first. */
@@ -79,6 +81,12 @@ const str = (value: unknown): string | null =>
 
 const num = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
+
+/** A usable item version: a positive safe integer, nothing else. */
+const itemVersion = (value: unknown): number | null => {
+  const n = num(value);
+  return n !== null && Number.isSafeInteger(n) && n > 0 ? n : null;
+};
 
 const isHttp = (url: string | null): url is string => url !== null && /^https?:\/\//i.test(url);
 
@@ -293,6 +301,7 @@ export function parseItemDetail(stdout: string): ItemDetail {
     doneMeans: item.doneMeans,
     description: str(rawItem.description),
     question: parsePendingQuestion(rawItem.question),
+    version: itemVersion(rawItem.version),
     ...readLinks(rawItem.links),
     history: readHistory(rawEvents, botNames),
   };

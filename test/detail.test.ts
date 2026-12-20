@@ -125,6 +125,7 @@ describe("parseItemDetail with partial data", () => {
       doneMeans: null,
       description: null,
       question: null,
+      version: null,
       prs: [],
       links: [],
       history: [],
