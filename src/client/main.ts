@@ -1184,6 +1184,11 @@ function createPicker(config: {
   button: HTMLButtonElement;
   list: HTMLElement;
   render: () => void;
+  /**
+   * Called as this picker opens, before it renders, so the board wiring can
+   * close a peer overlay view first (decisions, workers) through its restore.
+   */
+  onOpen?: () => void;
 }): Picker {
   const picker: Picker = {
     panel: config.panel,
@@ -1205,6 +1210,7 @@ function createPicker(config: {
     for (const other of pickers) {
       if (other !== picker) other.close(false);
     }
+    config.onOpen?.();
     config.render();
     positionPicker(config.panel, config.button);
     const first = config.list.querySelector<HTMLInputElement>('input[type="checkbox"]');
@@ -1251,11 +1257,14 @@ createPicker({
   list: hideBotsListEl,
   render: renderHideBotsPicker,
 });
-createPicker({
+/** The Snoozed picker, kept so peer overlay views can close it through the shared hook. */
+let snoozedPicker: Picker | null = null;
+snoozedPicker = createPicker({
   panel: snoozedPanelEl,
   button: snoozedButtonEl,
   list: snoozedListEl,
   render: renderSnoozedList,
+  onOpen: () => closePeerViews(),
 });
 
 function clearDropIndicator() {
@@ -1508,6 +1517,20 @@ initNewCard(
   () => knownBots,
 );
 
+/**
+ * The one peer-switch hook: opening any header view (decisions, snoozed,
+ * search, workers) closes the others through their own close-and-restore, so
+ * the board comes back exactly once and no peer button is left disabled
+ * trapping the user in the open view. Each close is a no-op when its view is
+ * not open, including the opener itself, which calls this before it opens.
+ */
+function closePeerViews(): void {
+  decisionsView?.close();
+  orphansView?.close();
+  searchView?.close();
+  snoozedPicker?.close(false);
+}
+
 /** Disables the header controls a full overlay view replaces, closing any open picker. Shared by decisions and orphans. */
 function setViewControlsDisabled(disabled: boolean) {
   filterEl.toggleAttribute("disabled", disabled);
@@ -1570,7 +1593,7 @@ try {
     boardEl,
     openItem: (item) => openDetailReadOnly(readOnlyDetail(item, items)),
     setControlsDisabled: setViewControlsDisabled,
-    onOpen: () => orphansView?.close(),
+    onOpen: () => closePeerViews(),
     captureState: captureBoardViewState,
     applyState: applyBoardViewState,
   });
@@ -1585,17 +1608,8 @@ try {
   orphansView = initOrphans({
     getReport: () => orphanReport,
     boardEl,
-    setControlsDisabled: (disabled) => {
-      setViewControlsDisabled(disabled);
-      snoozedButtonEl.disabled = disabled;
-      const searchInputEl = document.getElementById("board-search") as HTMLInputElement | null;
-      if (searchInputEl) searchInputEl.disabled = disabled;
-    },
-    closeOtherViews: () => {
-      decisionsView?.close();
-      const searchPanelEl = document.getElementById("search-panel");
-      if (searchPanelEl) searchPanelEl.hidden = true;
-    },
+    setControlsDisabled: setViewControlsDisabled,
+    closeOtherViews: () => closePeerViews(),
     captureState: captureBoardViewState,
     applyState: applyBoardViewState,
   });
@@ -1611,6 +1625,7 @@ try {
     getItems: () => items,
     openItem: (item) =>
       openDetail(item, statusDisplayLabel(item.status), () => refresh(), openPrerequisite, items),
+    onOpen: () => closePeerViews(),
   });
 } catch (error) {
   console.error(

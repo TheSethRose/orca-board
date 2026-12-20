@@ -36,6 +36,8 @@ const CHECKING_TEXT =
   "Checking for running workers without a card. Results usually appear within a few seconds of the board loading.";
 const ALL_CLEAR_TEXT = "No running workers without a card.";
 const FOUND_NONE_TEXT = "No workers without a card found so far.";
+const CHECKED_TEXT = "Checked";
+const PENDING_TEXT = "Checking again for newer results.";
 
 /**
  * The workers-without-a-card view: every running worker no card links to,
@@ -157,6 +159,23 @@ export function initOrphans(config: OrphansConfig): {
     }
     const rows = report.orphans.map(orphanRow);
     const parts: HTMLElement[] = [];
+    // The report's own age, never silently current: when the server stamps when
+    // the comparison finished, the view shows that time beside the board, and a
+    // pending newer check says so instead of letting the last result pass for
+    // the newest cards.
+    if (report.comparedAt !== undefined || report.pending === true) {
+      const checkedParts: (Node | string)[] = [];
+      if (report.comparedAt !== undefined) {
+        const checkedAt = document.createElement("time");
+        setTime(checkedAt, report.comparedAt);
+        checkedParts.push(`${CHECKED_TEXT} `, checkedAt);
+      }
+      if (report.pending === true) {
+        if (checkedParts.length) checkedParts.push(" · ");
+        checkedParts.push(PENDING_TEXT);
+      }
+      parts.push(el("p", { className: "orphans-checked" }, checkedParts));
+    }
     if (!report.complete) {
       parts.push(
         el("p", { className: "orphans-banner", role: "status" }, [incompleteBanner(report)]),
@@ -194,9 +213,11 @@ export function initOrphans(config: OrphansConfig): {
       return;
     }
     if (!report.complete) {
-      // No total conclusion: the count is only what was found so far.
+      // No total conclusion: the count is only what was found so far, and the
+      // badge says so visibly with the same ellipsis the checking state uses,
+      // so it never reads as a complete total.
       const found = report.orphans.length;
-      if (countEl) countEl.textContent = found ? String(found) : "…";
+      if (countEl) countEl.textContent = found ? `${found}…` : "…";
       openButtonEl?.setAttribute(
         "aria-label",
         found

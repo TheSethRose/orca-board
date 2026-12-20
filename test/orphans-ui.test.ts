@@ -123,6 +123,8 @@ const workRow = (over: Partial<BotWorkRow> = {}): BotWorkRow => ({
   workspace: "ws-a",
   source: "Home",
   server: null,
+  retryOf: null,
+  followUpOf: null,
   ...over,
 });
 
@@ -208,7 +210,8 @@ describe("workers without a card view", () => {
     expect("total" in report).toBe(false);
     h.setReport(report);
     h.view.update();
-    expect(h.world.count.textContent).toBe("1");
+    // The visible badge carries the partial ellipsis, never a bare total look.
+    expect(h.world.count.textContent).toBe("1…");
     expect(h.world.openButton.getAttribute("aria-label")).toContain("found so far");
     expect(h.world.openButton.getAttribute("aria-label")).toContain("did not finish");
 
@@ -228,9 +231,30 @@ describe("workers without a card view", () => {
       ]),
     );
     h.view.update();
+    // Complete coverage drops the partial marker: the badge is the bare total.
+    expect(h.world.count.textContent).toBe("1");
     const completed = h.world.list.textContent;
     expect(completed).not.toContain("did not finish");
     expect(completed).toContain("No card work");
+  });
+
+  test("a retained report shows its checked time, and pending says a newer check is running", () => {
+    const h = makeHarness();
+    const base = findOrphanWorkers(LINKED, [
+      { bot: "atlas", rows: [workRow({ dispatchId: "ctx_orphan", title: "No card work" })] },
+    ]);
+    h.setReport({ ...base, comparedAt: NOW - 120_000, pending: true });
+    h.view.update();
+    h.world.openButton.dispatchEvent(clickEvent());
+    const checked = findByClass(h.world.list, "orphans-checked");
+    expect(checked?.textContent).toContain("Checked");
+    expect(checked?.textContent).toContain("Checking again for newer results.");
+    // A fresh complete report replaces the pending notice cleanly.
+    h.setReport({ ...base, comparedAt: NOW, pending: false });
+    h.view.update();
+    const fresh = findByClass(h.world.list, "orphans-checked");
+    expect(fresh?.textContent).toContain("Checked");
+    expect(fresh?.textContent).not.toContain("Checking again");
   });
 
   test("incomplete coverage with nothing found still never reads as an all-clear", () => {

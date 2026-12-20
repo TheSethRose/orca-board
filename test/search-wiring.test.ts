@@ -388,6 +388,11 @@ detailEl.api = {
 };
 doc.getElementById("search-panel");
 (doc.getElementById("search-panel") as FakeElement).hidden = true;
+(doc.getElementById("decisions-view") as FakeElement).hidden = true;
+(doc.getElementById("orphans-view") as FakeElement).hidden = true;
+(doc.getElementById("snoozed-panel") as FakeElement).hidden = true;
+(doc.getElementById("columns-panel") as FakeElement).hidden = true;
+(doc.getElementById("hide-bots-panel") as FakeElement).hidden = true;
 
 function makeItem(over: Record<string, unknown>) {
   return {
@@ -440,7 +445,37 @@ const itemsPayload = {
       changedAt: T0 - 2 * DAY,
       closedAt: T0 - 2 * DAY,
     }),
-    makeItem({ id: "itm_102", number: 102, title: "Fix login redirect", changedAt: T0 - 7200000 }),
+    makeItem({
+      id: "itm_102",
+      number: 102,
+      title: "Fix login redirect",
+      changedAt: T0 - 7200000,
+      workers: [
+        {
+          dispatchId: "ctx_latest",
+          agent: "opencode",
+          title: "Stub work",
+          state: "running",
+          stateLabel: "Running",
+          note: null,
+          noteAt: null,
+          reportSubject: null,
+          reportBody: null,
+          reason: null,
+          startedAt: T0 - 7200000,
+          settledAt: null,
+          pr: null,
+        },
+      ],
+    }),
+    makeItem({
+      id: "itm_snoozed",
+      number: 107,
+      title: "Snoozed stub card",
+      status: "planned",
+      snoozedUntil: T0 + 3 * 3600000,
+      changedAt: T0 - 3600000,
+    }),
     makeItem({
       id: "itm_201",
       number: 201,
@@ -508,9 +543,12 @@ const detailPayload = {
   },
 };
 
+let orphansPayload: unknown = undefined;
+
 function bodyFor(url: string) {
   const path = url.split("?")[0];
-  if (path === "/api/items") return itemsPayload;
+  if (path === "/api/items")
+    return orphansPayload === undefined ? itemsPayload : { ...itemsPayload, orphans: orphansPayload };
   if (path === "/api/items/itm_106") return detailPayload;
   if (url === "/api/messages") return { ok: true, messages: [], fetchedAt: T0 };
   throw new Error("unexpected read " + url);
@@ -711,6 +749,168 @@ try {
     throw new Error("lone hash hint missing: " + byId("search-state").textContent);
   }
   console.log("STEP lone-hash hint");
+
+  // Workers without a card, through the same real entry: absent, incomplete,
+  // and complete payloads in turn, then peer switching with the board intact.
+  const orphansCount = () => byId("orphans-count").textContent;
+  const orphansAria = () => byId("orphans-open").getAttribute("aria-label") ?? "";
+  check("absent badge", orphansCount(), "…");
+  if (!orphansAria().includes("not yet known")) {
+    throw new Error("absent aria should say not yet known: " + orphansAria());
+  }
+  byId("orphans-open").dispatchEvent(click);
+  await flush();
+  check("absent view open", byId("orphans-view").hidden, false);
+  if (!byId("orphans-list").textContent.includes("Checking for running workers")) {
+    throw new Error("absent view should say checking: " + byId("orphans-list").textContent);
+  }
+  byId("orphans-close").dispatchEvent(click);
+  await flush();
+  check("absent close board back", byId("board").hidden, false);
+  console.log("STEP workers-absent checking-not-zero");
+
+  const orphanRow = {
+    dispatchId: "ctx_orphan",
+    bot: "atlas",
+    agent: "opencode",
+    title: "No card work",
+    state: "working",
+    startedAt: T0 - 3600000,
+    pr: null,
+    source: "Home",
+    workspace: "stub-ws",
+    server: "srv-1",
+  };
+  orphansPayload = {
+    complete: false,
+    orphans: [orphanRow],
+    incompleteBots: ["nova"],
+    comparedAt: T0 - 120000,
+    pending: true,
+  };
+  byId("board-refresh").dispatchEvent(click);
+  await flush();
+  check("incomplete badge", orphansCount(), "1…");
+  byId("orphans-open").dispatchEvent(click);
+  await flush();
+  // The fake DOM registers the list flat under the body, so read the list
+  // element itself, the way the search steps above read search-list.
+  const incompleteText =
+    byId("orphans-list").textContent + " " + byId("orphans-open").textContent + " " + orphansAria();
+  if (!incompleteText.includes("did not finish for nova")) {
+    throw new Error("incomplete banner missing nova: " + incompleteText);
+  }
+  if (!incompleteText.includes("No card work")) {
+    throw new Error("incomplete view missing found orphan: " + incompleteText);
+  }
+  if (!incompleteText.includes("Source: Home") || !incompleteText.includes("Workspace: stub-ws")) {
+    throw new Error("incomplete row missing source/workspace: " + incompleteText);
+  }
+  if (incompleteText.includes("No running workers without a card.")) {
+    throw new Error("incomplete view showed an all-clear: " + incompleteText);
+  }
+  if (incompleteText.toLowerCase().includes("total")) {
+    throw new Error("incomplete view showed a total: " + incompleteText);
+  }
+  if (!byId("orphans-list").textContent.includes("Checking again for newer results.")) {
+    throw new Error("pending retained report not shown: " + byId("orphans-list").textContent);
+  }
+  if (!byId("orphans-list").textContent.includes("Checked")) {
+    throw new Error("checked time not shown: " + byId("orphans-list").textContent);
+  }
+  byId("orphans-close").dispatchEvent(click);
+  await flush();
+  check("incomplete close board back", byId("board").hidden, false);
+  console.log("STEP workers-incomplete banner badge-pending-checked");
+
+  orphansPayload = {
+    complete: true,
+    orphans: [orphanRow],
+    total: 1,
+    incompleteBots: [],
+    comparedAt: T0,
+    pending: false,
+  };
+  byId("board-refresh").dispatchEvent(click);
+  await flush();
+  check("complete badge", orphansCount(), "1");
+  byId("orphans-open").dispatchEvent(click);
+  await flush();
+  check("complete rows", byId("orphans-list").querySelectorAll(".orphan-row").length, 1);
+  if (byId("orphans-list").textContent.includes("Checking again")) {
+    throw new Error("fresh report still pending: " + byId("orphans-list").textContent);
+  }
+  byId("orphans-close").dispatchEvent(click);
+  await flush();
+  console.log("STEP workers-complete badge-total");
+
+  // Peer switching: every header view closes the others through restore, and
+  // closing returns to the board with filter, columns, counts, scroll, and
+  // focus intact.
+  doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  await flush();
+  check("search closed before peers", byId("search-panel").hidden, true);
+  const card102Button = byId("board").querySelector(
+    '.card[data-id="itm_102"] button.card-open',
+  ) as FakeElement | null;
+  if (!card102Button) throw new Error("no card button for itm_102");
+  board.scrollLeft = 137;
+  board.scrollTop = 42;
+  card102Button.focus();
+  byId("orphans-open").dispatchEvent(click);
+  await flush();
+  check("workers over board", byId("board").hidden, true);
+  check("snoozed enabled under workers", byId("snoozed-open").disabled, false);
+  check("search enabled under workers", byId("board-search").disabled, false);
+  byId("snoozed-open").dispatchEvent(click);
+  await flush();
+  check("workers hidden after snoozed", byId("orphans-view").hidden, true);
+  check("board back after snoozed", byId("board").hidden, false);
+  check("snoozed panel open", byId("snoozed-panel").hidden, false);
+  if (!byId("snoozed-list").textContent.includes("Snoozed stub card")) {
+    throw new Error("snoozed panel missing card: " + byId("snoozed-list").textContent);
+  }
+  console.log("STEP peer workers-to-snoozed");
+  byId("orphans-open").dispatchEvent(click);
+  await flush();
+  check("snoozed hidden after workers", byId("snoozed-panel").hidden, true);
+  check("workers open again", byId("orphans-view").hidden, false);
+  console.log("STEP peer snoozed-to-workers");
+  const peerSearch = byId("board-search");
+  peerSearch.value = "Migrate";
+  peerSearch.dispatchEvent({ type: "input" });
+  await flush();
+  check("workers hidden after search", byId("orphans-view").hidden, true);
+  check("board back after search", byId("board").hidden, false);
+  check("search panel open", byId("search-panel").hidden, false);
+  check("focus back in search", doc.activeElement === peerSearch, true);
+  console.log("STEP peer workers-to-search");
+  card102Button.focus();
+  byId("orphans-open").dispatchEvent(click);
+  await flush();
+  check("search hidden after workers", byId("search-panel").hidden, true);
+  check("workers open over search", byId("orphans-view").hidden, false);
+  console.log("STEP peer search-to-workers");
+  byId("orphans-close").dispatchEvent(click);
+  await flush();
+  check("final board visible", byId("board").hidden, false);
+  check("final decisions hidden", byId("decisions-view").hidden, true);
+  check("final orphans hidden", byId("orphans-view").hidden, true);
+  check("final snoozed hidden", byId("snoozed-panel").hidden, true);
+  check("final search hidden", byId("search-panel").hidden, true);
+  check("final scrollLeft", board.scrollLeft, 137);
+  check("final scrollTop", board.scrollTop, 42);
+  check("final window scrollY", (globals.window as { scrollY: number }).scrollY, 55);
+  check("final planned count", countOf("planned"), "1");
+  check("final waiting hidden", sectionKeys().includes("waiting"), false);
+  check("final done count", countOf("done"), "0");
+  check("final snoozed label", byId("snoozed-open").textContent, "Snoozed 1");
+  check("final decisions count", byId("decisions-count").textContent, "0");
+  check("final workers badge", orphansCount(), "1");
+  const restoredFocus = doc.activeElement as FakeElement | null;
+  check("final focus card", restoredFocus?.closest(".card")?.dataset.id, "itm_102");
+  console.log("STEP peer-restore board-intact");
+
   console.log("DONE");
 } catch (error) {
   console.error(error instanceof Error ? error.stack : String(error));
@@ -718,8 +918,8 @@ try {
 }
 `;
 
-describe("header search through the real client entry", () => {
-  test("open-result and return keep Clear state, Done window, filter, hidden column, and scroll", async () => {
+describe("header search and workers views through the real client entry", () => {
+  test("search return and workers peer switches keep board state, filter, columns, counts, scroll, and focus", async () => {
     const dir = await mkdtemp(join(tmpdir(), "search-wiring-"));
     try {
       const driver = join(dir, "driver.ts");
@@ -746,6 +946,14 @@ describe("header search through the real client entry", () => {
         "STEP return-state clear=unchanged filter=atlas window=done0 hidden=waiting scroll=137,42",
       );
       expect(stdout).toContain("STEP lone-hash hint");
+      expect(stdout).toContain("STEP workers-absent checking-not-zero");
+      expect(stdout).toContain("STEP workers-incomplete banner badge-pending-checked");
+      expect(stdout).toContain("STEP workers-complete badge-total");
+      expect(stdout).toContain("STEP peer workers-to-snoozed");
+      expect(stdout).toContain("STEP peer snoozed-to-workers");
+      expect(stdout).toContain("STEP peer workers-to-search");
+      expect(stdout).toContain("STEP peer search-to-workers");
+      expect(stdout).toContain("STEP peer-restore board-intact");
       expect(stdout).toContain("DONE");
     } finally {
       await rm(dir, { recursive: true, force: true });

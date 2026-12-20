@@ -931,6 +931,12 @@ button {
   font-weight: 550;
 }
 
+.orphans-checked {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+}
+
 .orphans-banner + .orphans-found-none {
   margin-top: var(--space-3);
 }

@@ -193,6 +193,14 @@ const RETAINED_WORKER_LIMIT = 1_000;
  * key at all (not checked yet, never an all-clear).
  */
 let retainedOrphanReport: OrphanReport | null = null;
+/**
+ * True while the newest board-load comparison is still running: bodies then
+ * carry the retained report with `pending: true` and its last `comparedAt`, so
+ * a worker matched by a newer card cannot linger looking current. Bumped per
+ * comparison start so only the newest check owns the retained slot.
+ */
+let orphanCheckPending = false;
+let orphanCompareSeq = 0;
 
 function retainWorker(summary: WorkerSummary): void {
   if (!summary.dispatchId) return;
@@ -249,34 +257,49 @@ function logWorkerFailure(stage: "list" | "progress", error: unknown) {
 async function enrichWorkerSummaries(
   groups: WorkerSummary[][],
   bots: string[],
-  orphanCompare?: { linkedIds: Iterable<string> },
+  orphanCompare?: { linkedIds: Iterable<string>; incompleteBots?: readonly string[] },
 ): Promise<void> {
   const summaries = groups.flat();
   // The orphan comparison needs the work lists even when no card links a worker.
   if (!summaries.length && !orphanCompare) return;
+  const compareSeq = orphanCompare ? ++orphanCompareSeq : 0;
+  if (orphanCompare) orphanCheckPending = true;
   try {
     const workRows = new Map<string, BotWorkRow>();
     const lists = await Promise.allSettled(
       bots.map((bot) => fetchBotWorkList(run, bot, AbortSignal.timeout(WORKER_FETCH_TIMEOUT_MS))),
     );
     const perBot: BotWorkList[] = [];
-    const failedBots: string[] = [];
+    // Seeded with bots whose card read was partial this cycle: their cards may
+    // miss a linked dispatch, so their coverage is incomplete before any
+    // work-list result, exactly like a failed or partial work-list page below.
+    const failedBots: string[] = [...(orphanCompare?.incompleteBots ?? [])];
     lists.forEach((list, index) => {
       const bot = bots[index] as string;
       if (list.status === "fulfilled") {
-        perBot.push({ bot, rows: list.value });
-        for (const row of list.value) workRows.set(row.dispatchId, row);
+        perBot.push({ bot, rows: list.value.rows });
+        for (const row of list.value.rows) workRows.set(row.dispatchId, row);
+        if (list.value.partial) {
+          failedBots.push(bot);
+          console.error("[orca-board] worker_failed stage=list code=partial");
+        }
       } else {
         failedBots.push(bot);
         logWorkerFailure("list", list.reason);
       }
     });
     // Same reads, second use: the board load path compares every fetched work list with
-    // the dispatch ids the loaded items link. A failed page (failure or timeout above)
-    // marks the report incomplete, which suppresses its count conclusion. The detail
-    // path passes no comparison, so its single-bot read never publishes a global report.
-    if (orphanCompare) {
-      retainedOrphanReport = findOrphanWorkers(orphanCompare.linkedIds, perBot, failedBots);
+    // the dispatch ids the loaded items link. A failed page (failure or timeout above),
+    // a partial card read, or a partial work-list reply marks the report incomplete,
+    // which suppresses its count conclusion. The detail path passes no comparison, so
+    // its single-bot read never publishes a global report. Only the newest check owns
+    // the retained slot, and it stamps when it finished.
+    if (orphanCompare && compareSeq === orphanCompareSeq) {
+      retainedOrphanReport = {
+        ...findOrphanWorkers(orphanCompare.linkedIds, perBot, failedBots),
+        comparedAt: Date.now(),
+      };
+      orphanCheckPending = false;
     }
     for (const summary of summaries) {
       if (!summary.dispatchId) continue;
@@ -328,6 +351,7 @@ async function enrichWorkerSummaries(
     });
   } catch (error) {
     logWorkerFailure("list", error);
+    if (orphanCompare && compareSeq === orphanCompareSeq) orphanCheckPending = false;
   }
   // Whatever landed is kept for the next payload, across cache windows.
   for (const summary of summaries) retainWorker(summary);
@@ -355,6 +379,7 @@ async function load(): Promise<ReadResult> {
   const bots = read.bots?.length ? read.bots : [...new Set(read.items.map((item) => item.owner))];
   void enrichWorkerSummaries(groups, bots, {
     linkedIds: collectLinkedDispatchIds(read.items),
+    incompleteBots: read.partialBots ?? [],
   });
   return read;
 }
@@ -450,9 +475,14 @@ function invalidateReads() {
   inFlight = null;
 }
 
-/** Attaches the retained orphan report to a board body, once any comparison has landed. */
+/**
+ * Attaches the retained orphan report to a board body, once any comparison has
+ * landed, with its pending state: while a newer comparison runs, the carried
+ * report keeps its finished `comparedAt` and says a newer check is pending.
+ */
 function withRetainedOrphans(body: ItemsResponse): ItemsResponse {
-  if (body.ok && retainedOrphanReport !== null) body.orphans = retainedOrphanReport;
+  if (body.ok && retainedOrphanReport !== null)
+    body.orphans = { ...retainedOrphanReport, pending: orphanCheckPending };
   return body;
 }
 

@@ -107,6 +107,77 @@ beforeAll(async () => {
     ok: true,
     result: { botName: "nova", items: [], workspaces: [] },
   });
+  // Served only while the card-cursor marker exists: every atlas page names
+  // the same next cursor, so the card read stops partial with a warning.
+  await write("items-atlas-cursor.json", {
+    ok: true,
+    result: {
+      items: [
+        {
+          uid: "itm_stub1",
+          number: 1,
+          owner: { botId: "bot_atlas", name: "atlas" },
+          assignee: { kind: "bot", botId: "bot_atlas", name: "atlas" },
+          title: "Stub running item",
+          status: "in_progress",
+          links: [
+            {
+              kind: "dispatch",
+              ref: "ctx_orig",
+              latest: "ctx_latest",
+              title: "Stub work",
+              state: "working",
+              agent: "opencode",
+              startedAt: 1_797_758_000_000,
+              settledAt: null,
+              report: null,
+              reason: null,
+              pr: null,
+            },
+          ],
+          lastActivityAt: 1_797_758_600_000,
+          createdAt: 1_797_750_000_000,
+          updatedAt: 1_797_758_600_000,
+          closedAt: null,
+        },
+      ],
+      nextCursor: "loop",
+    },
+  });
+  // Served only while the work-partial marker exists: the atlas rows arrive,
+  // but the reply itself signals a partial read with a warning text.
+  await write("work-atlas-partial.json", {
+    ok: true,
+    result: {
+      botName: "atlas",
+      warning: "showing the first workers only",
+      items: [
+        {
+          dispatchId: "ctx_latest",
+          state: "working",
+          agent: "opencode",
+          title: "Stub work",
+          startedAt: 1_797_758_000_000,
+          pr: null,
+          workspace: "stub-ws",
+          source: { source: "app", title: "Home" },
+          server: null,
+        },
+        {
+          dispatchId: "ctx_orphan",
+          state: "working",
+          agent: "opencode",
+          title: "No card work",
+          startedAt: 1_797_758_100_000,
+          pr: null,
+          workspace: "stub-ws",
+          source: { source: "app", title: "Home" },
+          server: "srv-1",
+        },
+      ],
+      workspaces: [],
+    },
+  });
   await write("progress.json", {
     ok: true,
     result: { dispatch: { id: "ctx_latest", status: "dispatched", progressNote: null } },
@@ -124,13 +195,13 @@ if [ "$1 $2" = "bot work" ]; then
       echo '{"ok":false,"error":{"message":"nova work list unavailable"}}' >&2
       exit 1
       ;;
-    *"--bot atlas"*) cat "$dir/work-atlas.json" ;;
+    *"--bot atlas"*) if [ -f "$dir/work-partial" ]; then cat "$dir/work-atlas-partial.json"; else cat "$dir/work-atlas.json"; fi ;;
     *) echo '{"ok":true,"result":{"items":[],"workspaces":[]}}' ;;
   esac
   exit 0
 fi
 if [ "$1 $2 $3" = "bot item list" ]; then
-  case "$*" in *"--bot atlas"*) cat "$dir/items-atlas.json" ;; *"--bot nova"*) cat "$dir/items-nova.json" ;; *) echo '{"ok":true,"result":{"items":[]}}' ;; esac
+  case "$*" in *"--bot atlas"*) if [ -f "$dir/card-cursor" ]; then cat "$dir/items-atlas-cursor.json"; else cat "$dir/items-atlas.json"; fi ;; *"--bot nova"*) cat "$dir/items-nova.json" ;; *) echo '{"ok":true,"result":{"items":[]}}' ;; esac
   exit 0
 fi
 echo "stub: no canned reply for $*" >&2
@@ -216,5 +287,52 @@ describe("orphan report through the board load cycle", () => {
     const lines = await callLines();
     // Retried on the next cycle, not in a tight loop inside the failed one.
     expect(lines.filter((line) => line.startsWith("bot work list --bot nova")).length).toBe(2);
+  }, 30_000);
+
+  test("a partial card read poisons coverage for that bot, with no total", async () => {
+    await writeFile(join(stubDir, "card-cursor"), "");
+    try {
+      const body = await pollOrphans(
+        (report) => report.complete === false && report.incompleteBots.includes("atlas"),
+      );
+      expect(body.warning).toMatch(/repeated a page cursor/);
+      expect(body.orphans.complete).toBe(false);
+      expect(body.orphans.incompleteBots).toEqual(["atlas"]);
+      expect("total" in body.orphans).toBe(false);
+      // Found orphans still list, and the partial cards still render.
+      expect(
+        body.orphans.orphans.map((orphan: { dispatchId: string }) => orphan.dispatchId),
+      ).toEqual(["ctx_orphan"]);
+      expect(body.items.some((entry: { id: string }) => entry.id === "itm_stub1")).toBe(true);
+    } finally {
+      await rm(join(stubDir, "card-cursor"), { force: true });
+    }
+    const clean = await pollOrphans((report) => report.complete === true);
+    expect(clean.orphans.total).toBe(1);
+  }, 45_000);
+
+  test("a partial work-list reply poisons coverage for that bot, rows still count as found", async () => {
+    await writeFile(join(stubDir, "work-partial"), "");
+    try {
+      const body = await pollOrphans(
+        (report) => report.complete === false && report.incompleteBots.includes("atlas"),
+      );
+      expect(body.orphans.incompleteBots).toEqual(["atlas"]);
+      expect("total" in body.orphans).toBe(false);
+      expect(
+        body.orphans.orphans.map((orphan: { dispatchId: string }) => orphan.dispatchId),
+      ).toEqual(["ctx_orphan"]);
+    } finally {
+      await rm(join(stubDir, "work-partial"), { force: true });
+    }
+    const clean = await pollOrphans((report) => report.complete === true);
+    expect(clean.orphans.total).toBe(1);
+  }, 45_000);
+
+  test("the published report carries when it was compared and its pending state", async () => {
+    const body = await pollOrphans((report) => report.complete === true);
+    expect(typeof body.orphans.comparedAt).toBe("number");
+    expect(body.orphans.comparedAt).toBeGreaterThan(0);
+    expect(typeof body.orphans.pending).toBe("boolean");
   }, 30_000);
 });

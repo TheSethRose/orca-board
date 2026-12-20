@@ -18,6 +18,8 @@ const row = (over: Partial<BotWorkRow> = {}): BotWorkRow => ({
   workspace: "ws-a",
   source: "Home",
   server: null,
+  retryOf: null,
+  followUpOf: null,
   ...over,
 });
 
@@ -246,6 +248,77 @@ describe("coverage and conclusion suppression", () => {
     expect(report.orphans.map((orphan) => orphan.dispatchId)).toEqual(["ctx_other"]);
     expect(report.incompleteBots).toEqual(["nova"]);
     expect("total" in report).toBe(false);
+  });
+});
+
+describe("retry lineage covers predecessors of linked dispatches", () => {
+  const linkedRetry = new Set(["ctx_retry"]);
+
+  test("a running predecessor of a linked retry is not an orphan", () => {
+    const report = findOrphanWorkers(linkedRetry, [
+      {
+        bot: "atlas",
+        rows: [
+          row({ dispatchId: "ctx_retry", retryOf: "ctx_mid" }),
+          row({ dispatchId: "ctx_mid", title: "Earlier attempt" }),
+        ],
+      },
+    ]);
+    expect(report.complete).toBe(true);
+    expect(report.total).toBe(0);
+    expect(report.orphans).toEqual([]);
+  });
+
+  test("a chain longer than one hop is covered transitively, and only along lineage", () => {
+    const report = findOrphanWorkers(linkedRetry, [
+      {
+        bot: "atlas",
+        rows: [
+          row({ dispatchId: "ctx_retry", retryOf: "ctx_mid" }),
+          row({ dispatchId: "ctx_mid", retryOf: "ctx_first" }),
+          row({ dispatchId: "ctx_first" }),
+          row({ dispatchId: "ctx_unrelated", title: "No lineage to any linked dispatch" }),
+        ],
+      },
+    ]);
+    expect(report.orphans.map((orphan) => orphan.dispatchId)).toEqual(["ctx_unrelated"]);
+    expect(report.total).toBe(1);
+  });
+
+  test("a follow-up predecessor of a linked dispatch is covered the same way", () => {
+    const report = findOrphanWorkers(linkedRetry, [
+      {
+        bot: "atlas",
+        rows: [
+          row({ dispatchId: "ctx_retry", followUpOf: "ctx_parent" }),
+          row({ dispatchId: "ctx_parent" }),
+        ],
+      },
+    ]);
+    expect(report.orphans).toEqual([]);
+    expect(report.total).toBe(0);
+  });
+
+  test("lineage ids parse from retryOfDispatchId and a followUpOf object, ids only", () => {
+    const rows = parseBotWorkList(
+      JSON.stringify({
+        ok: true,
+        result: {
+          botName: "atlas",
+          items: [
+            { dispatchId: "ctx_a", state: "working", retryOfDispatchId: "ctx_before" },
+            { dispatchId: "ctx_b", state: "working", followUpOf: { id: "ctx_parent" } },
+            { dispatchId: "ctx_c", state: "working", retryOf: "ctx_named" },
+          ],
+          workspaces: [],
+        },
+      }),
+    );
+    expect(rows.map((entry) => [entry.dispatchId, entry.retryOf, entry.followUpOf])).toEqual([
+      ["ctx_a", "ctx_before", null],
+      ["ctx_b", null, "ctx_parent"],
+      ["ctx_c", "ctx_named", null],
+    ]);
   });
 });
 

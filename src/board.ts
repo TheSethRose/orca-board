@@ -610,6 +610,10 @@ export interface BotWorkRow {
   source: string | null;
   /** The server the work runs under, as one plain label, or null when the row carries none. */
   server: string | null;
+  /** The dispatch id this row retries, when the row carries one, else null. Id only, never a title. */
+  retryOf: string | null;
+  /** The dispatch id this row follows up, when the row carries one, else null. Id only, never a title. */
+  followUpOf: string | null;
 }
 
 /**
@@ -622,8 +626,29 @@ function carriedLabel(value: unknown): string | null {
   return str(value);
 }
 
-/** Parses the stdout of `orca bot work list --json`. Throws ParseError like parsePage. Rows without a dispatch id are dropped: with no id a row has no identity to match or list, and it is never matched by title or name instead. */
-export function parseBotWorkList(stdout: string): BotWorkRow[] {
+/**
+ * A lineage id as a work row may carry it: the id itself as a string, or an object
+ * naming it by `id` or `dispatchId`. Anything else proves no lineage.
+ */
+function lineageId(value: unknown): string | null {
+  if (isObject(value)) return str(value.id) ?? str(value.dispatchId);
+  return str(value);
+}
+
+/** One parsed work-list reply: its rows, plus whether the reply itself says more rows were not read. */
+export interface WorkListRead {
+  rows: BotWorkRow[];
+  /**
+   * True when the reply signals a partial read: a non-empty `warning` text, a
+   * `truncated: true` flag, or a `nextCursor` naming a page this single read did
+   * not follow. Any of these marks the bot's coverage incomplete, like a failed
+   * page, while the rows that did arrive still count as found evidence.
+   */
+  partial: boolean;
+}
+
+/** Parses the stdout of `orca bot work list --json`, keeping the reply's partial signal. Throws ParseError like parsePage. Rows without a dispatch id are dropped: with no id a row has no identity to match or list, and it is never matched by title or name instead. */
+export function parseBotWorkListPage(stdout: string): WorkListRead {
   const result = successResult(stdout, "The Orca CLI could not list the bot's work.");
   if (!Array.isArray(result.items)) {
     throw new ParseError("The Orca CLI returned a work list without workers.");
@@ -643,9 +668,18 @@ export function parseBotWorkList(stdout: string): BotWorkRow[] {
       workspace: carriedLabel(raw.workspace),
       source: carriedLabel(raw.source),
       server: carriedLabel(raw.server),
+      retryOf: lineageId(raw.retryOf) ?? str(raw.retryOfDispatchId),
+      followUpOf: lineageId(raw.followUpOf) ?? str(raw.followUpOfDispatchId),
     });
   }
-  return rows;
+  const partial =
+    str(result.warning) !== null || result.truncated === true || str(result.nextCursor) !== null;
+  return { rows, partial };
+}
+
+/** Parses the stdout of `orca bot work list --json`. Throws ParseError like parsePage. Rows without a dispatch id are dropped: with no id a row has no identity to match or list, and it is never matched by title or name instead. */
+export function parseBotWorkList(stdout: string): BotWorkRow[] {
+  return parseBotWorkListPage(stdout).rows;
 }
 
 /**
@@ -680,6 +714,18 @@ export interface OrphanReport {
   total?: number;
   /** Bots whose work list could not be read this cycle, deduped. Empty when complete. */
   incompleteBots: string[];
+  /**
+   * When this comparison finished, stamped by the server as it publishes the
+   * report. Absent on a comparison that has not been published with a time, so
+   * the client shows no checked time rather than inventing one.
+   */
+  comparedAt?: number;
+  /**
+   * True while a newer comparison is already running: the orphans and
+   * comparedAt above are the last finished check, carried alongside fresher
+   * cards until the newer check lands, never silently current.
+   */
+  pending?: boolean;
 }
 
 /** One bot's successfully read work list, as fetched for the comparison. */
@@ -712,6 +758,11 @@ export function collectLinkedDispatchIds(items: readonly Item[]): Set<string> {
  *   orphans: this view is about running work with no card.
  * - Identity is the dispatch id alone. A row with no usable id is neither matched (never
  *   by title or name similarity) nor listed: unmatched only when active and identifiable.
+ * - A linked dispatch covers its retry and follow-up predecessors too: rows already
+ *   read name them by dispatch id (`retryOf`, `followUpOf`), and coverage walks those
+ *   edges transitively from every linked id, ids only. A running predecessor of a
+ *   linked retry is therefore not an orphan, while a running row with no lineage to
+ *   any linked dispatch still is.
  * - A dispatch id seen twice (one list repeating a row, or two bots listing it) lists
  *   once, first row wins; an id linked from two items is simply in the linked set.
  * - `failedBots` (a page that failed, timed out, or stopped partial) makes coverage
@@ -725,6 +776,30 @@ export function findOrphanWorkers(
   failedBots: readonly string[] = [],
 ): OrphanReport {
   const linked = new Set(linkedIds);
+  // Lineage edges among the rows in hand: each row id to the predecessor ids it
+  // names. Coverage then walks upstream from the linked ids, transitively.
+  const predecessors = new Map<string, Set<string>>();
+  for (const { rows } of perBot) {
+    for (const row of rows) {
+      const dispatchId = str(row.dispatchId);
+      if (dispatchId === null) continue;
+      for (const predecessor of [str(row.retryOf), str(row.followUpOf)]) {
+        if (predecessor === null) continue;
+        const edges = predecessors.get(dispatchId) ?? new Set<string>();
+        edges.add(predecessor);
+        predecessors.set(dispatchId, edges);
+      }
+    }
+  }
+  const covered = new Set(linked);
+  const queue = [...linked];
+  for (let at = 0; at < queue.length; at++) {
+    for (const predecessor of predecessors.get(queue[at] as string) ?? []) {
+      if (covered.has(predecessor)) continue;
+      covered.add(predecessor);
+      queue.push(predecessor);
+    }
+  }
   const incompleteBots = [...new Set(failedBots)];
   const seen = new Set<string>();
   const orphans: OrphanWorker[] = [];
@@ -733,7 +808,7 @@ export function findOrphanWorkers(
       const dispatchId = str(row.dispatchId);
       if (dispatchId === null || seen.has(dispatchId)) continue;
       seen.add(dispatchId);
-      if (linked.has(dispatchId)) continue;
+      if (covered.has(dispatchId)) continue;
       if (classifyWorkerState(row.state) !== "running") continue;
       orphans.push({
         dispatchId,

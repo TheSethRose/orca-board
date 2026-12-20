@@ -15,6 +15,12 @@ export interface SearchConfig {
   getItems: () => readonly Item[];
   /** Opens one item's normal details. Search itself never changes board state. */
   openItem: (item: Item) => void;
+  /**
+   * Called as the panel opens, before it shows, so the board wiring can close
+   * a peer overlay view first (decisions, workers) through its restore. The
+   * panel then takes focus back for the query being typed.
+   */
+  onOpen?: () => void;
 }
 
 /**
@@ -26,14 +32,17 @@ export interface SearchConfig {
  * optional by design: missing elements give a no-op handle, like the
  * decisions view.
  */
-export function initSearch(config: SearchConfig): { update: () => void } {
+export function initSearch(config: SearchConfig): {
+  update: () => void;
+  close: () => void;
+} {
   const input = document.getElementById("board-search") as HTMLInputElement | null;
   const panel = document.getElementById("search-panel") as HTMLElement | null;
   const state = document.getElementById("search-state") as HTMLElement | null;
   const list = document.getElementById("search-list") as HTMLElement | null;
   const detailEl = document.getElementById("detail") as DialogEl | null;
   if (!input || !panel || !state || !list) {
-    return { update: () => {} };
+    return { update: () => {}, close: () => {} };
   }
   const searchInput = input as HTMLInputElement;
   const searchPanel = panel as HTMLElement;
@@ -54,7 +63,11 @@ export function initSearch(config: SearchConfig): { update: () => void } {
   }
 
   function showPanel() {
+    config.onOpen?.();
     searchPanel.hidden = false;
+    // A peer close may restore focus to a board card; the query being typed
+    // keeps the input, without scrolling for it.
+    if (document.activeElement !== searchInput) searchInput.focus({ preventScroll: true });
     render();
   }
 
@@ -188,5 +201,7 @@ export function initSearch(config: SearchConfig): { update: () => void } {
     update: () => {
       if (isOpen()) render();
     },
+    /** Hides the panel without moving focus, for mutual exclusion with peer overlay views. */
+    close: () => closePanel(false),
   };
 }
