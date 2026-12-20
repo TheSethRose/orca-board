@@ -9,6 +9,13 @@ export interface Item {
   owner: string;
   /** Set only when someone other than the owner holds the item. */
   assignee: string | null;
+  /**
+   * Who holds the item: "owner" when it is assigned to you, "bot" when a bot
+   * holds it, or null when nobody other than the owner holds it. The display
+   * name in `assignee` alone cannot tell these apart, so counts that mean
+   * "assigned to you" must read this, never the name.
+   */
+  assigneeKind: "owner" | "bot" | null;
   doneMeans: string | null;
   /** The item description as the list reply carries it, or null when it carries none. Dependencies are read from this text. */
   description: string | null;
@@ -19,6 +26,8 @@ export interface Item {
   lastEventId?: string | null;
   /** The newest event by someone other than the owner, present only when the list reply carries one. */
   othersLastEventId?: string | null;
+  /** When the item was created, or 0 when the CLI gives no usable time. Kept apart from changedAt so oldest-first order means oldest created. */
+  createdAt: number;
   /** When the item was closed (moved to Done or Canceled), or null when the CLI gives no time. */
   closedAt: number | null;
   pr: { number: number; url: string } | null;
@@ -328,9 +337,18 @@ export function normalizeItem(raw: unknown): Item | null {
   if (!id || !status) return null;
   const owner = (isObject(raw.owner) && str(raw.owner.name)) || "unknown";
   let assignee: string | null = null;
+  let assigneeKind: "owner" | "bot" | null = null;
   if (isObject(raw.assignee)) {
-    const name = raw.assignee.kind === "owner" ? "You" : str(raw.assignee.name);
-    if (name && name !== owner) assignee = name;
+    if (raw.assignee.kind === "owner") {
+      assigneeKind = "owner";
+      if (owner !== "You") assignee = "You";
+    } else {
+      const name = str(raw.assignee.name);
+      if (name && name !== owner) {
+        assignee = name;
+        assigneeKind = "bot";
+      }
+    }
   }
   return {
     id,
@@ -339,6 +357,7 @@ export function normalizeItem(raw: unknown): Item | null {
     status,
     owner,
     assignee,
+    assigneeKind,
     doneMeans: str(raw.doneMeans),
     description: str(raw.description),
     snoozedUntil: validTime(raw.snoozedUntil),
@@ -348,6 +367,7 @@ export function normalizeItem(raw: unknown): Item | null {
     // replies without them keep no keys at all.
     ...(str(raw.lastEventId) ? { lastEventId: str(raw.lastEventId) } : {}),
     ...(str(raw.othersLastEventId) ? { othersLastEventId: str(raw.othersLastEventId) } : {}),
+    createdAt: validTime(raw.createdAt) ?? 0,
     closedAt: validTime(raw.closedAt),
     pr: toPr(raw.links),
     questions: parsePendingQuestions(raw.question),
@@ -707,10 +727,12 @@ export function chainOpenTarget(items: readonly Item[], prerequisite: ResolvedDe
     status: prerequisite.status ?? "planned",
     owner: prerequisite.owner,
     assignee: null,
+    assigneeKind: null,
     doneMeans: null,
     description: null,
     snoozedUntil: null,
     changedAt: 0,
+    createdAt: 0,
     closedAt: null,
     pr: null,
     questions: [],
