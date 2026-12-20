@@ -73,6 +73,61 @@ describe("a details load stores the latest event identity", () => {
     expect(tracker.viewed("itm_101")).toBeUndefined();
     expect(tracker.hasUnseen({ id: "itm_101", changedAt: 9_999 })).toBe(false);
   });
+
+  test("a wholly corrupt stored blob degrades to no marks without breaking reads", () => {
+    for (const blob of ["[1,2,3]", '"just a string"', "42", "null"]) {
+      const storage = fakeStorage();
+      storage.setItem(LAST_VIEWED_KEY, blob);
+      const tracker = new UnseenTracker(storage);
+      expect(tracker.viewed("itm_101")).toBeUndefined();
+      expect(
+        tracker.hasUnseen({
+          id: "itm_101",
+          changedAt: 9_999,
+          lastEventId: "e9",
+          othersLastEventId: "e9",
+        }),
+      ).toBe(false);
+    }
+  });
+
+  test("a malformed mark drops only its own item and leaves valid marks intact", () => {
+    const storage = fakeStorage();
+    storage.setItem(
+      LAST_VIEWED_KEY,
+      JSON.stringify({
+        itm_bad_type: { last: { id: 7, at: 2_000 }, others: { id: "e1", at: 1_000 } },
+        itm_bad_missing: { last: { id: "e2" }, others: { id: "e1", at: 1_000 } },
+        itm_bad_pair: { last: { id: "e2", at: null }, others: { id: "e1", at: 1_000 } },
+        itm_bad_shape: "junk",
+        itm_good: { last: { id: "e2", at: 2_000 }, others: { id: "e1", at: 1_000 } },
+      }),
+    );
+    const tracker = new UnseenTracker(storage);
+    for (const id of ["itm_bad_type", "itm_bad_missing", "itm_bad_pair", "itm_bad_shape"]) {
+      expect(tracker.viewed(id)).toBeUndefined();
+      expect(
+        tracker.hasUnseen({
+          id,
+          changedAt: 9_999,
+          lastEventId: "e9",
+          othersLastEventId: "e9",
+        }),
+      ).toBe(false);
+    }
+    expect(tracker.viewed("itm_good")).toEqual({
+      last: { id: "e2", at: 2_000 },
+      others: { id: "e1", at: 1_000 },
+    });
+    expect(
+      tracker.hasUnseen({
+        id: "itm_good",
+        changedAt: 9_999,
+        lastEventId: "e9",
+        othersLastEventId: "e9",
+      }),
+    ).toBe(true);
+  });
 });
 
 describe("hasUnseen", () => {
@@ -88,16 +143,26 @@ describe("hasUnseen", () => {
 
   test("a never-opened card shows no dot, even with a brand-new event", () => {
     const tracker = new UnseenTracker(fakeStorage());
-    expect(tracker.hasUnseen({ id: "itm_1", changedAt: 9_999, othersLastEventId: "e9" })).toBe(
-      false,
-    );
+    expect(
+      tracker.hasUnseen({
+        id: "itm_1",
+        changedAt: 9_999,
+        lastEventId: "e9",
+        othersLastEventId: "e9",
+      }),
+    ).toBe(false);
   });
 
   test("a later payload with a newer event from someone else dots the card", () => {
     const tracker = viewed();
-    expect(tracker.hasUnseen({ id: "itm_1", changedAt: 3_000, othersLastEventId: "e3" })).toBe(
-      true,
-    );
+    expect(
+      tracker.hasUnseen({
+        id: "itm_1",
+        changedAt: 3_000,
+        lastEventId: "e3",
+        othersLastEventId: "e3",
+      }),
+    ).toBe(true);
   });
 
   test("a newer event authored by Seth does not dot the card", () => {
@@ -114,41 +179,83 @@ describe("hasUnseen", () => {
     ).toBe(false);
   });
 
-  test("without event ids, a newer activity time than the stored newest dots the card", () => {
+  test("activity time alone never dots without event ids to prove the actor", () => {
     const tracker = viewed();
-    expect(tracker.hasUnseen({ id: "itm_1", changedAt: 3_000 })).toBe(true);
-    expect(tracker.hasUnseen({ id: "itm_1", changedAt: 2_000 })).toBe(true);
+    // The list payload names no newest event, so a newer activity time cannot
+    // prove the newest event is someone else's and must not dot the card.
+    expect(tracker.hasUnseen({ id: "itm_1", changedAt: 3_000 })).toBe(false);
+    expect(tracker.hasUnseen({ id: "itm_1", changedAt: 3_000, lastEventId: "e3" })).toBe(false);
+  });
+
+  test("an owner event at the head never dots, even with an unseen others event behind it", () => {
+    const tracker = viewed();
+    expect(
+      tracker.hasUnseen({
+        id: "itm_1",
+        changedAt: 4_000,
+        lastEventId: "e4",
+        othersLastEventId: "e3",
+      }),
+    ).toBe(false);
+  });
+
+  test("an older or equal-time others event never dots the card", () => {
+    const tracker = viewed();
+    // Newest overall is the stored others event again, at an older time.
+    expect(
+      tracker.hasUnseen({
+        id: "itm_1",
+        changedAt: 1_500,
+        lastEventId: "e1",
+        othersLastEventId: "e1",
+      }),
+    ).toBe(false);
+    // A different others event at exactly the stored newest time is not strictly newer.
+    expect(
+      tracker.hasUnseen({
+        id: "itm_1",
+        changedAt: 2_000,
+        lastEventId: "e3",
+        othersLastEventId: "e3",
+      }),
+    ).toBe(false);
   });
 
   test("list refresh alone never clears an existing dot", () => {
     const tracker = viewed();
-    const newer = { id: "itm_1", changedAt: 3_000, othersLastEventId: "e3" };
+    const newer = { id: "itm_1", changedAt: 3_000, lastEventId: "e3", othersLastEventId: "e3" };
     expect(tracker.hasUnseen(newer)).toBe(true);
     // Same payload again.
     expect(tracker.hasUnseen(newer)).toBe(true);
     // Older-or-equal newest event (deleted or superseded): the dot stays.
-    expect(tracker.hasUnseen({ id: "itm_1", changedAt: 2_000, othersLastEventId: "e1" })).toBe(
-      true,
-    );
+    expect(
+      tracker.hasUnseen({
+        id: "itm_1",
+        changedAt: 2_000,
+        lastEventId: "e2",
+        othersLastEventId: "e1",
+      }),
+    ).toBe(true);
+    // A later payload whose newest event is the owner's: still dotted until details load.
+    expect(
+      tracker.hasUnseen({
+        id: "itm_1",
+        changedAt: 4_000,
+        lastEventId: "e4",
+        othersLastEventId: "e3",
+      }),
+    ).toBe(true);
   });
 
   test("opening the details again clears the dot on the next look", () => {
     const tracker = viewed();
-    expect(tracker.hasUnseen({ id: "itm_1", changedAt: 3_000, othersLastEventId: "e3" })).toBe(
-      true,
-    );
+    const newer = { id: "itm_1", changedAt: 3_000, lastEventId: "e3", othersLastEventId: "e3" };
+    expect(tracker.hasUnseen(newer)).toBe(true);
     tracker.recordViewed("itm_1", {
       last: { id: "e3", at: 3_000 },
       others: { id: "e3", at: 3_000 },
     });
-    expect(tracker.hasUnseen({ id: "itm_1", changedAt: 3_000, othersLastEventId: "e3" })).toBe(
-      false,
-    );
-  });
-
-  test("an equal activity time does not dot the card", () => {
-    const tracker = viewed();
-    expect(tracker.hasUnseen({ id: "itm_1", changedAt: 2_000 })).toBe(false);
+    expect(tracker.hasUnseen(newer)).toBe(false);
   });
 });
 

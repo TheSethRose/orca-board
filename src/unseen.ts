@@ -6,9 +6,10 @@ import type { HistoryEntry } from "./detail";
  * A details load stores, per item, the newest event overall and the newest
  * event not written by Seth himself ("others") — the same split the CLI item
  * carries as lastEventId and othersLastEventId on detail replies. The board
- * list reply carries no event ids in the fixture shape, so its per-item
- * activity time (changedAt) is the fallback identity: the strongest
- * identifier the list payload actually carries.
+ * comparison reads those same two ids when the list reply carries them: the
+ * newest event overall is someone else's exactly when the two ids agree. A
+ * list reply with no event ids cannot prove whose the newest event is, so
+ * its activity time alone never sets the dot.
  */
 
 /** One stored event mark: its id and time, either or both null when unknown. */
@@ -55,12 +56,20 @@ type Raw = Record<string, unknown>;
 const isObject = (value: unknown): value is Raw =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/**
+ * One stored mark, strictly read: the id and at fields must both be present, the id a
+ * non-empty string or null, the time a positive finite number or null, and the two
+ * standing or falling together, since a mark names one event. Anything else is not a
+ * mark at all, and the caller drops only that item's baseline.
+ */
 const markOf = (value: unknown): SeenMark | null => {
-  if (!isObject(value)) return null;
-  const id = typeof value.id === "string" && value.id.trim() !== "" ? value.id : null;
-  const at =
-    typeof value.at === "number" && Number.isFinite(value.at) && value.at > 0 ? value.at : null;
-  return { id, at };
+  if (!isObject(value) || !("id" in value) || !("at" in value)) return null;
+  const idOk = value.id === null || (typeof value.id === "string" && value.id.trim() !== "");
+  const atOk =
+    value.at === null ||
+    (typeof value.at === "number" && Number.isFinite(value.at) && value.at > 0);
+  if (!idOk || !atOk || (value.id === null) !== (value.at === null)) return null;
+  return { id: value.id as string | null, at: value.at as number | null };
 };
 
 /**
@@ -139,40 +148,38 @@ export class UnseenTracker {
   }
 
   /**
-   * Whether the card shows the new-since-you-looked dot. With no baseline the
-   * card was never opened, so there is no dot. When the payload carries the
-   * newest by-someone-else event id, a different id dots the card and Seth's
-   * own newer events never do, because they leave that id unchanged. Without
-   * event ids the payload's activity time compares against the stored newest
-   * time. Either way, an unseen mark already observed this session keeps the
-   * dot across refreshes with older or equal payloads.
+   * Whether the card shows the new-since-you-looked dot. The newest event overall
+   * decides: the dot shows only when that event is strictly newer than the stored
+   * mark and is someone else's. An owner event at the head never dots, even with an
+   * unseen others event behind it, and an older or equal-time others event never
+   * dots. With no baseline the card was never opened, so there is no dot. When the
+   * payload carries no event ids it cannot prove whose the newest event is, so
+   * activity time alone never dots. Once dotted, the dot stays across refreshes and
+   * redraws until a details load replaces the stored mark: a later payload whose
+   * newest event is the owner's, or older, never silently undots it.
    */
   hasUnseen(item: UnseenItem): boolean {
     const base = this.#viewed.get(item.id);
     if (!base) return false;
-    const memo = this.#unseenSeen.get(item.id);
+    // A dot already earned this session stands until a details load replaces the
+    // baseline (recordViewed clears this), whatever later payloads say.
+    if (this.#unseenSeen.has(item.id)) return true;
+    const lastId =
+      typeof item.lastEventId === "string" && item.lastEventId.trim() !== ""
+        ? item.lastEventId
+        : undefined;
+    if (lastId === undefined) return false;
+    if (lastId === base.last.id) return false;
+    // The newest event overall is someone else's exactly when it is also the
+    // newest by-someone-else event the payload carries.
     const othersId =
       typeof item.othersLastEventId === "string" && item.othersLastEventId.trim() !== ""
         ? item.othersLastEventId
-        : item.othersLastEventId === null
-          ? null
-          : undefined;
-    if (othersId !== undefined) {
-      if (othersId !== null && othersId !== base.others.id) {
-        this.#unseenSeen.set(item.id, othersId);
-        return true;
-      }
-      // The payload names the same others event as the baseline (or none at
-      // all): only an unseen mark remembered from an earlier payload this
-      // session keeps the dot, so a reverted payload never clears it.
-      return memo !== undefined;
-    }
-    if (memo !== undefined) return true;
-    if (base.last.at !== null && item.changedAt > base.last.at) {
-      this.#unseenSeen.set(item.id, `at:${item.changedAt}`);
-      return true;
-    }
-    return false;
+        : null;
+    if (othersId === null || othersId !== lastId) return false;
+    if (base.last.at !== null && item.changedAt <= base.last.at) return false;
+    this.#unseenSeen.set(item.id, lastId);
+    return true;
   }
 }
 
