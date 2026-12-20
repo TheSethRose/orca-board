@@ -18,21 +18,42 @@
   --shadow: light-dark(oklch(0.3 0.02 170 / 0.07), oklch(0 0 0 / 0.3));
 
   --status-in-progress: light-dark(oklch(0.5 0.09 172), oklch(0.8 0.09 172));
-  --status-waiting: light-dark(oklch(0.56 0.12 70), oklch(0.82 0.12 80));
+  --status-waiting: light-dark(oklch(0.53 0.12 70), oklch(0.82 0.12 80));
   --status-planned: light-dark(oklch(0.5 0.08 255), oklch(0.78 0.07 255));
   --status-done: light-dark(oklch(0.52 0.11 150), oklch(0.79 0.11 150));
 
+  /* Spacing scale: 4/8/12/16/24/32px. */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 24px;
+  --space-6: 32px;
   --radius: 10px;
+  --radius-control: 8px;
 
+  --control-height: var(--space-6);
+  --control-height-coarse: 44px;
+
+  --icon-sm: 16px;
+  --icon-md: 20px;
+  --icon-lg: 24px;
+
+  --focus-ring: 2px solid var(--primary);
+  --focus-offset: 2px;
+
+  /* Type scale at the 15px root: 12/13/15/18px. Caption is the floor; nothing below it. */
   --text-xs: 0.8rem;
   --text-sm: 0.867rem;
   --text-md: 1rem;
-  --text-lg: 1.133rem;
+  --text-lg: 1.2rem;
+
+  /* Semantic roles on the scale above: caption 12, meta 13, body/column/card titles 15. */
+  --text-caption: var(--text-xs);
+  --text-meta: var(--text-sm);
+  --text-body: var(--text-md);
+  --text-column-title: var(--text-md);
+  --text-card-title: var(--text-md);
 
   --ui-background: var(--surface);
   --ui-foreground: var(--ink);
@@ -80,8 +101,47 @@ svg {
 }
 
 :focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+/* Base controls. Screen rules may add colour or padding, but height, type and the
+   focus ring come from these tokens. Checkbox and radio inputs keep their own size. */
+button {
+  font: inherit;
+  cursor: pointer;
+  min-height: var(--control-height);
+}
+
+:where(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
+}
+
+/* Icon size scale: the icon() helper adds one of these classes to every wrapper. */
+.icon {
+  flex: none;
+  pointer-events: none;
+}
+
+.icon-sm {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.icon-md {
+  width: var(--icon-md);
+  height: var(--icon-md);
+}
+
+.icon-lg {
+  width: var(--icon-lg);
+  height: var(--icon-lg);
 }
 
 /* Header */
@@ -111,16 +171,16 @@ svg {
 
 .filter [data-slot="toggle"].chip {
   margin: 0;
-  min-height: 32px;
+  min-height: var(--control-height);
   padding: 0 var(--space-3);
-  gap: 6px;
+  gap: var(--space-2);
   border-radius: 999px;
   font-size: var(--text-sm);
   font-weight: 550;
 }
 
 .filter [data-slot="toggle"].chip:has(.avatar) {
-  padding-inline-start: 5px;
+  padding-inline-start: var(--space-1);
 }
 
 .filter [data-slot="toggle"].chip[data-pressed] {
@@ -132,9 +192,9 @@ svg {
 .new-card-button,
 .button-primary,
 .button-secondary {
-  min-height: 32px;
+  min-height: var(--control-height);
   padding: 0 var(--space-3);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--line-strong);
   font: inherit;
   font-size: var(--text-sm);
@@ -166,8 +226,8 @@ svg {
 .new-card-button:focus-visible,
 .button-primary:focus-visible,
 .button-secondary:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
 }
 
 .button-primary:disabled {
@@ -218,7 +278,7 @@ svg {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: 32px;
+  min-height: var(--control-height);
   padding: 0 var(--space-1);
   border-radius: 6px;
   font-size: var(--text-sm);
@@ -344,8 +404,8 @@ svg {
 }
 
 .column-toggle:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
 }
 
 .column-toggle-wrap {
@@ -372,8 +432,8 @@ svg {
 }
 
 .column-clear:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
 }
 
 .column-collapse:not([data-open]) .column-head {
@@ -387,8 +447,8 @@ svg {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: var(--control-height);
+  height: var(--control-height);
   border-radius: 6px;
   color: var(--ink-soft);
   cursor: grab;
@@ -401,8 +461,8 @@ svg {
 }
 
 .column-drag:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
 }
 
 .column-drag:active {
@@ -411,8 +471,8 @@ svg {
 
 .drag-icon {
   flex: none;
-  width: 18px;
-  height: 18px;
+  width: var(--icon-md);
+  height: var(--icon-md);
   pointer-events: none;
 }
 
@@ -423,8 +483,8 @@ svg {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: var(--control-height);
+  height: var(--control-height);
   border-radius: 6px;
   color: var(--ink-soft);
   cursor: pointer;
@@ -436,14 +496,14 @@ svg {
 }
 
 .column-hide:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
 }
 
 .hide-icon {
   flex: none;
-  width: 18px;
-  height: 18px;
+  width: var(--icon-md);
+  height: var(--icon-md);
   pointer-events: none;
 }
 
@@ -473,8 +533,8 @@ svg {
 .status-icon,
 .empty-icon {
   flex: none;
-  width: 18px;
-  height: 18px;
+  width: var(--icon-md);
+  height: var(--icon-md);
 }
 
 .column[data-key="needs_you"] .status-icon {
@@ -544,8 +604,8 @@ svg {
 }
 
 .empty-icon {
-  width: 22px;
-  height: 22px;
+  width: var(--icon-lg);
+  height: var(--icon-lg);
   opacity: 0.8;
 }
 
@@ -592,8 +652,8 @@ svg {
 }
 
 .card-open:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 3px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
 }
 
 .column[data-key="done"] .card-title {
@@ -619,9 +679,9 @@ svg {
   overflow: hidden;
   background: light-dark(oklch(0.91 0.05 var(--bot-hue, 170)), oklch(0.4 0.07 var(--bot-hue, 170)));
   color: light-dark(oklch(0.33 0.09 var(--bot-hue, 170)), oklch(0.95 0.03 var(--bot-hue, 170)));
-  font-size: 0.68rem;
+  font-size: var(--text-caption);
   font-weight: 700;
-  line-height: 1;
+  line-height: 1.2;
 }
 
 .avatar [data-slot="avatar-fallback"] {
@@ -656,8 +716,8 @@ svg {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: var(--control-height);
+  height: var(--control-height);
   border-radius: 6px;
   color: var(--ink-soft);
 }
@@ -668,8 +728,8 @@ svg {
 }
 
 .copy-id:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
 }
 
 .copy-id.is-copied {
@@ -677,13 +737,13 @@ svg {
 }
 
 .copy-icon {
-  width: 16px;
-  height: 16px;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
 }
 
 .assign-arrow {
-  width: 14px;
-  height: 14px;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
 }
 
 .card-meta time {
@@ -724,8 +784,8 @@ svg {
 }
 
 .pr-icon {
-  width: 15px;
-  height: 15px;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
 }
 
 /* Answer controls on a Needs-you card and in its details */
@@ -753,7 +813,7 @@ svg {
 }
 
 .answer-option {
-  min-height: 32px;
+  min-height: var(--control-height);
   padding: 0 var(--space-3);
   border: 1px solid var(--line-strong);
   border-radius: 999px;
@@ -784,7 +844,7 @@ svg {
 .answer-text {
   flex: 1;
   min-width: 0;
-  min-height: 32px;
+  min-height: var(--control-height);
   padding: var(--space-1) var(--space-3);
   border: 1px solid var(--line-strong);
   border-radius: 8px;
@@ -804,8 +864,8 @@ svg {
 .answer-send-icon,
 .answer-sent-icon {
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
 }
 
 .answer-error {
@@ -901,10 +961,15 @@ svg {
 
 .detail-close {
   flex: none;
-  width: 32px;
-  height: 32px;
+  width: var(--control-height);
+  height: var(--control-height);
   padding: 7px;
   margin: -4px -6px 0 0;
+}
+
+.detail-close svg {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
 }
 
 .detail-body {
@@ -996,7 +1061,8 @@ svg {
   border-radius: 6px;
   background: var(--column);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.92em;
+  /* 1em, never below the parent size: every markdown parent is at least the 12px floor. */
+  font-size: 1em;
   overflow-wrap: anywhere;
 }
 
@@ -1088,8 +1154,8 @@ svg {
 
 .field input:focus-visible,
 .field textarea:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 1px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
 }
 
 .form-error {
@@ -1168,8 +1234,8 @@ svg {
 }
 
 .dependency-link:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
 }
 
 .dependency-loop,
@@ -1234,28 +1300,28 @@ svg {
   .answer-option,
   .answer-text,
   .filter [data-slot="toggle"].chip {
-    min-height: 44px;
+    min-height: var(--control-height-coarse);
   }
 
   .copy-id {
-    width: 44px;
-    height: 44px;
-    min-width: 44px;
-    min-height: 44px;
+    width: var(--control-height-coarse);
+    height: var(--control-height-coarse);
+    min-width: var(--control-height-coarse);
+    min-height: var(--control-height-coarse);
   }
 
   .column-drag {
-    width: 44px;
-    height: 44px;
-    min-width: 44px;
-    min-height: 44px;
+    width: var(--control-height-coarse);
+    height: var(--control-height-coarse);
+    min-width: var(--control-height-coarse);
+    min-height: var(--control-height-coarse);
   }
 
   .column-hide {
-    width: 44px;
-    height: 44px;
-    min-width: 44px;
-    min-height: 44px;
+    width: var(--control-height-coarse);
+    height: var(--control-height-coarse);
+    min-width: var(--control-height-coarse);
+    min-height: var(--control-height-coarse);
   }
 
   /* The Done header carries one control too many for a touch row: the toggle stays
@@ -1438,6 +1504,6 @@ svg {
 
 @media (pointer: coarse) {
   .automation-toggle {
-    min-height: 44px;
+    min-height: var(--control-height-coarse);
   }
 }

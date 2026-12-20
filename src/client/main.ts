@@ -150,7 +150,7 @@ function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
   if (fullLabel) meta.append(renderCopyButton(fullLabel));
   if (item.assignee) {
     meta.append(
-      icon(ARROW_ICON, "assign-arrow"),
+      icon(ARROW_ICON, "assign-arrow", "sm"),
       el("span", { className: "assignee" }, [
         el("span", { className: "sr-only" }, ["assigned to "]),
         item.assignee,
@@ -193,7 +193,7 @@ function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
           "a",
           { className: "pr", href: item.pr.url, target: "_blank", rel: "noopener noreferrer" },
           [
-            icon(PR_ICON, "pr-icon"),
+            icon(PR_ICON, "pr-icon", "sm"),
             item.pr.number ? `PR #${item.pr.number}` : "Pull request",
             el("span", { className: "sr-only" }, [" (opens in a new tab)"]),
           ],
@@ -254,7 +254,7 @@ function renderDragHandle(key: ColumnKey, title: string): HTMLElement {
       dataset: { key },
       ariaLabel: `Reorder ${title} column`,
     },
-    [icon(GRIP_ICON, "drag-icon")],
+    [icon(GRIP_ICON, "drag-icon", "md")],
   );
 }
 
@@ -263,7 +263,7 @@ function renderHideButton(key: ColumnKey, title: string): HTMLElement {
   const button = el(
     "button",
     { type: "button", className: "column-hide", ariaLabel: `Hide ${title} column` },
-    [icon(EYE_OFF_ICON, "hide-icon")],
+    [icon(EYE_OFF_ICON, "hide-icon", "md")],
   );
   button.addEventListener("click", (event) => {
     event.preventDefault();
@@ -277,11 +277,11 @@ function renderHideButton(key: ColumnKey, title: string): HTMLElement {
 /** Builds a column. Done gets a heading button that collapses its cards, and a Clear button. */
 function renderSection(key: ColumnKey, title: string): HTMLElement {
   const empty = el("div", { className: "empty" }, [
-    icon(STATUS_ICONS[key], "empty-icon"),
+    icon(STATUS_ICONS[key], "empty-icon", "lg"),
     key === "needs_you" ? "All clear" : "None",
   ]);
   const headParts = [
-    icon(STATUS_ICONS[key], "status-icon"),
+    icon(STATUS_ICONS[key], "status-icon", "md"),
     el("span", { className: "column-title" }, [title]),
     el("span", { className: "count" }, [
       el("span", { className: "count-value" }),
