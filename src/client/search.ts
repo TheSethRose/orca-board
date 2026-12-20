@@ -74,6 +74,11 @@ export function initSearch(config: SearchConfig): {
     config.onOpen?.();
     searchPanel.hidden = false;
     render();
+    // The peer close restores focus to its own header button or saved card,
+    // which lands after the click that focused this box and would steal the
+    // caret (and the first typed letters) from the search. Opening the panel
+    // from the box means the box keeps focus, in the same interaction.
+    searchInput.focus({ preventScroll: true });
   }
 
   function closePanel(returnFocus: boolean) {

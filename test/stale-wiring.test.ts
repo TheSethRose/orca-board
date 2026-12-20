@@ -894,6 +894,56 @@ try {
   checkBoardIntact("snoozed-to-stale close:");
   console.log("STEP snoozed-to-stale-close-restores-board");
 
+  // One click into the search box from an open peer view, then typing: the
+  // click focuses the box first, opening the panel closes the peer view
+  // (whose restore moves focus), and the box must still hold focus with the
+  // typed text in it. The fake focus() stands in for the browser's own
+  // click-to-focus, in the same order.
+  function focusSearchAndType(text: string) {
+    const input = byId("board-search");
+    input.focus();
+    input.dispatchEvent({ type: "focus" });
+    input.value = text;
+    input.dispatchEvent({ type: "input" });
+  }
+
+  byId("stale-open").dispatchEvent(click);
+  await flush();
+  focusSearchAndType("login");
+  await flush();
+  const searchInputAfterStale = byId("board-search");
+  check("search panel open from stale click", byId("search-panel").hidden, false);
+  check("stale closed by search focus", byId("stale-view").hidden, true);
+  check("decisions still hidden", byId("decisions-view").hidden, true);
+  check("snoozed still hidden", byId("snoozed-panel").hidden, true);
+  check("board visible from search focus", board.hidden, false);
+  check("typed text lands in the box", searchInputAfterStale.value, "login");
+  check("focus stays in the search box", doc.activeElement, searchInputAfterStale);
+  if (!byId("search-list").textContent.includes("Forgotten login work")) throw new Error("search results missing the stale card: " + byId("search-list").textContent);
+  console.log("STEP stale-to-search-focus-kept");
+
+  doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  await flush();
+  checkBoardIntact("stale-to-search escape close:");
+
+  byId("decisions-open").dispatchEvent(click);
+  await flush();
+  focusSearchAndType("login");
+  await flush();
+  const searchInputAfterDecisions = byId("board-search");
+  check("search panel open from decisions click", byId("search-panel").hidden, false);
+  check("decisions closed by search focus", byId("decisions-view").hidden, true);
+  check("stale still hidden", byId("stale-view").hidden, true);
+  check("snoozed still hidden after decisions", byId("snoozed-panel").hidden, true);
+  check("board visible from decisions search", board.hidden, false);
+  check("typed text lands after decisions", searchInputAfterDecisions.value, "login");
+  check("focus stays in box after decisions", doc.activeElement, searchInputAfterDecisions);
+  console.log("STEP decisions-to-search-focus-kept");
+
+  doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  await flush();
+  checkBoardIntact("decisions-to-search escape close:");
+
   byId("stale-open").dispatchEvent(click);
   await flush();
   check("stale row before refresh", byId("stale-list").querySelectorAll(".stale-open").length, 1);
@@ -956,6 +1006,8 @@ describe("stale view through the real client entry", () => {
       expect(stdout).toContain("STEP snoozed-toggle-close-restores-board");
       expect(stdout).toContain("STEP snoozed-to-stale");
       expect(stdout).toContain("STEP snoozed-to-stale-close-restores-board");
+      expect(stdout).toContain("STEP stale-to-search-focus-kept");
+      expect(stdout).toContain("STEP decisions-to-search-focus-kept");
       expect(stdout).toContain("STEP filter-set-atlas planned=0 in-progress=2");
       expect(stdout).toContain("STEP refresh-recomputes-open-list");
       expect(stdout).toContain("DONE");

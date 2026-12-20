@@ -221,6 +221,23 @@ describe("header search panel", () => {
     expect((world.doc as unknown as { activeElement: unknown }).activeElement).toBe(world.input);
   });
 
+  test("opening from closed keeps focus in the search box when the peer close moves it", () => {
+    const world = makeWorld();
+    const view = initSearch({
+      getItems: () => [oldDone],
+      openItem: () => {},
+      // A peer view closing through its restore path moves focus to its own
+      // button, the way the stale and decisions views do in the real wiring.
+      onOpen: () => world.state.focus(),
+    });
+    world.input.focus();
+    type(world, "106");
+    expect(world.panel.hidden).toBe(false);
+    expect((world.doc as unknown as { activeElement: unknown }).activeElement).toBe(world.input);
+    view.close(false);
+    expect(world.panel.hidden).toBe(true);
+  });
+
   test("Escape closes the panel and returns focus to the search box", () => {
     const world = makeWorld();
     initSearch({ getItems: () => [oldDone], openItem: () => {} });
