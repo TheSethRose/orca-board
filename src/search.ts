@@ -65,10 +65,13 @@ function numberMatches(item: Item, exact: { number: number; prOnly: boolean }): 
 /**
  * Searches the loaded items by title text, item number (bare or with `#`),
  * owning bot name, qualified bot-and-number label, or pull request reference,
- * case-insensitively. A query that names a number exactly matches that item
- * number or that pull request number (a PR-prefixed query matches the pull
- * request number only); any other query matches as plain text inside the
- * title, the bot name, or the bot-and-number label.
+ * case-insensitively. A query that is only a number (digits with an optional
+ * `#`, surrounding spaces ignored) matches by equality only: that item number
+ * or that pull request number, never a number containing the digits, and
+ * never as text inside a title or label. A PR-prefixed query matches the pull
+ * request number only. Every other query, mixed ones like "106 migrate"
+ * included, matches as plain text: the whole query as typed must appear in
+ * the title, the bot name, or the bot-and-number label.
  *
  * The list is the board's full loaded list, before the bot filter, hidden
  * bots or columns, the 24-hour Done window, or a Done clear hide anything, so
@@ -89,11 +92,14 @@ export function searchItems(items: readonly Item[], query: string): Item[] {
     if (seen.has(item.id)) continue;
     seen.add(item.id);
     const isExact = exact !== null && numberMatches(item, exact);
+    // A pure number query never falls through to text matching: "106" must not
+    // substring-match item 1060, a label like "atlas #1060", or a title word.
     const label = itemLabel(item);
     const textHit =
-      item.title.toLowerCase().includes(lower) ||
-      item.owner.toLowerCase().includes(lower) ||
-      label?.toLowerCase().includes(lower) === true;
+      exact === null &&
+      (item.title.toLowerCase().includes(lower) ||
+        item.owner.toLowerCase().includes(lower) ||
+        label?.toLowerCase().includes(lower) === true);
     if (isExact || textHit) hits.push({ item, exact: isExact });
   }
   hits.sort((a, b) => {

@@ -117,16 +117,34 @@ describe("search matching", () => {
     expect(ids("106")).toEqual(["itm_106"]);
   });
 
-  test("exact number matches sort first, then newest change first", () => {
-    const titleHit = item({
-      id: "itm_title",
-      number: 999,
-      title: "Release 214 notes",
-      changedAt: NOW,
+  test("a pure number query matches by equality only, in bare and # forms", () => {
+    const bigger = item({ id: "itm_1060", number: 1060, title: "Follow-up work" });
+    const prBigger = item({
+      id: "itm_pr1060",
+      number: 77,
+      title: "Rework the parser",
+      pr: { number: 1060, url: "https://github.com/acme/web/pull/1060" },
     });
-    expect(searchItems([titleHit, openWork], "214").map((i) => i.id)).toEqual([
+    const titled = item({ id: "itm_titled", number: 999, title: "Release 106 notes" });
+    const pool = [bigger, prBigger, titled, oldDone];
+    for (const query of ["106", "#106", " #106 "]) {
+      expect(ids(query, pool)).toEqual(["itm_106"]);
+    }
+    expect(ids("1060", pool)).toEqual(expect.arrayContaining(["itm_1060", "itm_pr1060"]));
+    expect(ids("PR #1060", pool)).toEqual(["itm_pr1060"]);
+    // A title carrying the digits as words is found by its words (a text
+    // query), while the pure number query above never substring-matches it.
+    expect(ids("release", pool)).toEqual(["itm_titled"]);
+    expect(ids("106 notes", pool)).toEqual(["itm_titled"]);
+  });
+
+  test("exact number matches sort newest change first", () => {
+    const older = item({ id: "itm_old214", number: 214, title: "Older 214", changedAt: NOW - DAY });
+    const newer = item({ id: "itm_new214", number: 214, title: "Newer 214", changedAt: NOW });
+    expect(searchItems([older, newer, openWork], "214").map((i) => i.id)).toEqual([
+      "itm_new214",
       "itm_101",
-      "itm_title",
+      "itm_old214",
     ]);
   });
 

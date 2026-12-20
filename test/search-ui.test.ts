@@ -36,6 +36,15 @@ const oldDone = item({
   closedAt: NOW - 12 * DAY,
 });
 
+const doneNoTime = item({
+  id: "itm_107",
+  number: 107,
+  title: "Wrap up the survey",
+  status: "done",
+  changedAt: NOW - 12 * DAY,
+  closedAt: null,
+});
+
 interface World {
   doc: FakeDocument;
   input: FakeElement;
@@ -92,6 +101,17 @@ describe("header search panel", () => {
     expect(rowText).toContain("Closed 12d ago");
     expect(rowText).not.toContain("Shipped to production.");
     expect(opened).toEqual([]);
+  });
+
+  test("a finished result with no evidenced close time labels its last activity time", () => {
+    const world = makeWorld();
+    initSearch({ getItems: () => [doneNoTime], openItem: () => {} });
+    type(world, "107");
+    const rowText = world.list.textContent;
+    expect(rowText).toContain("Wrap up the survey");
+    expect(rowText).toContain("Done");
+    expect(rowText).toContain("Last activity");
+    expect(rowText).not.toContain("Closed");
   });
 
   test("empty query and no-match states read plainly", () => {

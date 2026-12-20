@@ -1,6 +1,8 @@
 import { type Item, itemLabel, statusDisplayLabel } from "../board";
 import {
   closeSummary,
+  closeTimeOf,
+  isFinished,
   SEARCH_EMPTY_HINT,
   SEARCH_INCOMPLETE_NUMBER,
   SEARCH_NO_MATCH,
@@ -121,7 +123,10 @@ export function initSearch(config: SearchConfig): { update: () => void } {
     }
     const time = document.createElement("time");
     setTime(time, item.changedAt);
-    meta.append(time);
+    // A finished row with no evidenced close time still shows its last change,
+    // labeled as such: a bare relative time there would read as a close time.
+    if (isFinished(item) && closeTimeOf(item) === null) meta.append("Last activity ", time);
+    else meta.append(time);
     const openButton = el(
       "button",
       {
