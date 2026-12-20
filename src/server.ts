@@ -100,29 +100,31 @@ const fixtureAnswers = new Map<string, { answer: string; questionId: string | nu
  * nothing is ever written to a real item. They survive page reloads for the life of this
  * server process (loadDetail appends them to the item's history) and are lost on restart.
  */
-const fixtureAttachments = new Map<
-  string,
-  { bytes: Uint8Array; filename: string; type: string; at: number }
->();
+const fixtureAttachments = new Map<string, { bytes: Uint8Array; filename: string; type: string }>();
 let fixtureAttachmentSeq = 0;
 
-/** The fixture detail with this session's uploads appended as comment history entries. */
+/**
+ * The fixture detail with this session's uploads appended as comment history entries.
+ * Uploads stamp just past the detail's newest time, so they sort as the newest entries
+ * whether or not the reply's fixture alignment shift applies.
+ */
 function withFixtureUploads(uid: string, detail: ItemDetail): ItemDetail {
   const prefix = `${uid} `;
   const uploaded = [...fixtureAttachments.entries()].filter(([key]) => key.startsWith(prefix));
   if (!uploaded.length) return detail;
+  const newest = Math.max(detail.changedAt ?? 0, ...detail.history.map((entry) => entry.at));
   return {
     ...detail,
     history: [
       ...detail.history,
-      ...uploaded.map(([key, kept]) => {
+      ...uploaded.map(([key, kept], index) => {
         const attachmentId = key.slice(prefix.length);
         return {
           id: attachmentId.split("__")[0] ?? attachmentId,
           kind: "comment" as const,
           author: detail.owner,
           authorKind: "bot" as const,
-          at: kept.at,
+          at: newest + 1000 * (index + 1),
           text: "",
           attachments: [
             {
@@ -276,7 +278,12 @@ function alignedFixtureDetail(item: ItemDetail): ItemDetail {
   return {
     ...item,
     changedAt: cardAt,
-    history: item.history.map((entry) => ({ ...entry, at: entry.at + shift })),
+    // Synthetic fixture uploads carry real upload times, not fixture times: shifting
+    // them by the fixture delta would bury the newest entry at the bottom of history.
+    history: item.history.map((entry) => ({
+      ...entry,
+      at: entry.id.startsWith("e-fixture-") ? entry.at : entry.at + shift,
+    })),
   };
 }
 
@@ -1071,7 +1078,6 @@ async function attachCard(req: Request, uid: string): Promise<Response> {
       bytes: upload.bytes,
       filename: upload.filename,
       type: upload.type,
-      at: Date.now(),
     });
     invalidate();
     return json(201, {
