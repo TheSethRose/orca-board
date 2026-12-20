@@ -123,6 +123,28 @@
           "lastActivityAt": 1799827200000,
           "createdAt": 1799740800000,
           "closedAt": null
+        },
+        {
+          "uid": "itm_att",
+          "number": 900,
+          "owner": {
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "title": "Fixture item with attachments",
+          "description": null,
+          "doneMeans": "The screenshot and log are on the item.",
+          "status": "in_progress",
+          "links": [],
+          "lastActivityAt": 1799990000000,
+          "createdAt": 1799900000000,
+          "updatedAt": 1799990000000,
+          "closedAt": null
         }
       ]
     }
@@ -560,6 +582,32 @@
           "updatedAt": 1799999500000,
           "lastActivityAt": 1799999500000,
           "createdAt": 1799910400000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_506",
+          "number": 506,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "owner"
+          },
+          "title": "Name the support rota owner",
+          "description": null,
+          "doneMeans": "You name the support rota owner.",
+          "status": "needs_you",
+          "question": {
+            "eventId": "e706",
+            "text": "Who should own the support rota this week?",
+            "gist": "Support rota owner",
+            "decisions": "owner is named in the text"
+          },
+          "links": [],
+          "updatedAt": 1799999400000,
+          "lastActivityAt": 1799999400000,
+          "createdAt": 1799910500000,
           "closedAt": null
         },
         {

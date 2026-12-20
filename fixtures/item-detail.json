@@ -1134,5 +1134,74 @@
         }
       ]
     }
+  },
+  "itm_506": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_506",
+        "number": 506,
+        "owner": {
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "assignee": {
+          "kind": "owner"
+        },
+        "title": "Name the support rota owner",
+        "description": "nova asked who owns the rota, but the offered decisions arrived in a shape the board cannot read.",
+        "doneMeans": "You name the support rota owner.",
+        "status": "needs_you",
+        "chat": null,
+        "madeBy": null,
+        "question": {
+          "eventId": "e706",
+          "text": "Who should own the support rota this week?",
+          "gist": "Support rota owner",
+          "decisions": "owner is named in the text"
+        },
+        "closeNote": null,
+        "wait": null,
+        "links": [],
+        "version": 2,
+        "lastEventId": "e706",
+        "othersLastEventId": "e706",
+        "snoozedUntil": null,
+        "lastActivityAt": 1799999400000,
+        "createdAt": 1799910500000,
+        "updatedAt": 1799999400000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "title": "Name the support rota owner",
+            "status": "planned",
+            "doneMeans": "You name the support rota owner."
+          },
+          "at": 1799910500000
+        },
+        {
+          "id": "e706",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "text": "Who should own the support rota this week?"
+          },
+          "at": 1799999400000
+        }
+      ]
+    }
   }
 }

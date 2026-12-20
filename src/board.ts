@@ -68,7 +68,11 @@ export const MAX_ANSWER_LENGTH = 1_000;
  * it could leave a lone good decision looking answerable. Any malformed entry makes
  * the whole ask complex (see boardAnswerableQuestion).
  *
- * With no decisions array (or an empty one), the text-only ask the question view
+ * A decisions field that is present but not a list is a malformed declaration of
+ * the whole ask, never a text-only ask in disguise: it reads as one malformed
+ * entry carrying any usable text for display, and the ask reads complex.
+ *
+ * With no decisions field (or an empty one), the text-only ask the question view
  * carries as `text` reads as one free-text question with no options, under the same
  * `eventId` identity as a structured question with no replies. Anything else (no
  * question field, no usable text) reads as no pending questions.
@@ -77,6 +81,18 @@ export function parsePendingQuestions(raw: unknown): PendingQuestion[] {
   if (!isObject(raw)) return [];
   const id = str(raw.eventId);
   const context = str(raw.context) ?? str(raw.gist);
+  if (raw.decisions !== undefined && !Array.isArray(raw.decisions)) {
+    return [
+      {
+        id,
+        prompt: str(raw.text) ?? str(raw.body) ?? "",
+        context,
+        options: [],
+        multiple: false,
+        malformed: true,
+      },
+    ];
+  }
   if (!Array.isArray(raw.decisions) || raw.decisions.length === 0) {
     const prompt = str(raw.text) ?? str(raw.body);
     return prompt ? [{ id, prompt, context, options: [], multiple: false }] : [];

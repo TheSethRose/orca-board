@@ -243,6 +243,24 @@ describe("text-only pending questions", () => {
     expect(parsePendingQuestions({ eventId: "e1", gist: "Nothing here" })).toEqual([]);
     expect(parsePendingQuestions({})).toEqual([]);
   });
+
+  test("a present non-array decisions field is malformed, for object and string alike", () => {
+    for (const decisions of [{ question: "Who?" }, "owner is named in the text", 42]) {
+      const questions = parsePendingQuestions({
+        eventId: "e706",
+        text: "Who should own the support rota this week?",
+        gist: "Support rota owner",
+        decisions,
+      });
+      expect(questions).toHaveLength(1);
+      expect(questions[0]?.malformed).toBe(true);
+      expect(questions[0]?.prompt).toBe("Who should own the support rota this week?");
+      expect(isBoardAnswerable(questions)).toBe(false);
+      expect(answerViewFor("itm_q_baddec", questions).kind).toBe("complex");
+    }
+    // The genuine text-only shape (decisions absent) is unaffected.
+    expect(isBoardAnswerable(parsePendingQuestions(textOnly))).toBe(true);
+  });
 });
 
 describe("per-question payloads", () => {
@@ -324,6 +342,15 @@ describe("per-question payloads", () => {
     expect(textOnly.questions).toHaveLength(1);
     expect(textOnly.questions[0]?.prompt).toBe("Which date should the release ship?");
     expect(isBoardAnswerable(textOnly.questions)).toBe(true);
+    const badDecisions = parseItemDetail(JSON.stringify(fixtureDetail.itm_506));
+    expect(badDecisions.questions).toHaveLength(1);
+    expect(badDecisions.questions[0]?.malformed).toBe(true);
+    expect(isBoardAnswerable(badDecisions.questions)).toBe(false);
+    const listed = fixtureItems
+      .flatMap((page) => parsePage(JSON.stringify(page)).items)
+      .find((item) => item.id === "itm_506");
+    expect(listed?.questions[0]?.malformed).toBe(true);
+    expect(isBoardAnswerable(listed?.questions ?? [])).toBe(false);
   });
 });
 

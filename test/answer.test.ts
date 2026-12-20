@@ -70,7 +70,9 @@ describe("parsePendingQuestions", () => {
       },
     ]);
     expect(parsePendingQuestions({ decisions: [] })).toEqual([]);
-    expect(parsePendingQuestions({ decisions: "nope" })).toEqual([]);
+    expect(parsePendingQuestions({ decisions: "nope" })).toEqual([
+      { id: null, prompt: "", context: null, options: [], multiple: false, malformed: true },
+    ]);
   });
 
   test("every reply in one decision stays, in order, duplicates included", () => {
@@ -980,6 +982,14 @@ const malformedSingleQuestion = {
   ],
 };
 
+/** Valid text but a present non-array decisions field: malformed whole ask. */
+const badDecisionsQuestion = {
+  eventId: "e1",
+  text: "Who should own the support rota this week?",
+  gist: "Support rota owner",
+  decisions: "owner is named in the text",
+};
+
 /** One pick-several question: complex, never board-answerable. */
 const multiQuestion = {
   eventId: "e1",
@@ -1042,6 +1052,12 @@ async function writeFakeOrca(
           title: "Malformed replies",
           question: malformedSingleQuestion,
         }),
+        fakeItem({
+          uid: "itm_baddec",
+          number: 20,
+          title: "Non-array decisions",
+          question: badDecisionsQuestion,
+        }),
       ],
     },
   });
@@ -1061,6 +1077,9 @@ async function writeFakeOrca(
     ),
     itm_bad1: fakeDetail(
       fakeItem({ uid: "itm_bad1", number: 19, question: malformedSingleQuestion }),
+    ),
+    itm_baddec: fakeDetail(
+      fakeItem({ uid: "itm_baddec", number: 20, question: badDecisionsQuestion }),
     ),
   };
   const cli = join(dir, "fake-orca");
@@ -1571,6 +1590,10 @@ describe("POST /api/items/:uid/answers with a stubbed orca executable", () => {
       ).toBe(409);
       expect(
         (await postAnswer(board, "itm_bad1", { answer: "Red", questionId: "e1" })).status,
+      ).toBe(409);
+      // Present non-array decisions with valid text: malformed, never text-only.
+      expect(
+        (await postAnswer(board, "itm_baddec", { answer: "nova", questionId: "e1" })).status,
       ).toBe(409);
       expect(setBlocks(await readFile(argsFile, "utf8"))).toHaveLength(0);
       expect(wakeBlocks(await readFile(argsFile, "utf8"))).toHaveLength(0);
