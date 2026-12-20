@@ -786,12 +786,16 @@ function renderDetail(
 }
 
 /**
- * Row nodes for entries, newest first, collapsible comments as built by historyRow,
- * with a comment's attachments appended under it (after its toggle, so the toggle
- * stays directly after the comment text it measures). Each row carries its event id,
- * so a page merge can anchor the scroll position on the event being read.
+ * The rows for a set of history events, newest first: each event as built by historyRow,
+ * with a comment's attachments appended under it (after its toggle, so the toggle stays
+ * directly after the comment text it measures). This is the one row path for every event:
+ * the History section builds its first load through it, and events that arrive later in
+ * older pages render through it too, so an attachment renders the same way however its
+ * event got here. Events without attachments get no attachment block. Each row also
+ * carries its event id, so a page merge can anchor the scroll position on the event
+ * being read.
  */
-function historyRowElements(itemId: string, entries: readonly HistoryEntry[]): HTMLElement[] {
+export function historyEventRows(itemId: string, entries: readonly HistoryEntry[]): HTMLElement[] {
   return historyRows(entries).map((row) => {
     const entry = historyRow(itemId, row);
     entry.dataset.eventId = row.id;
@@ -931,7 +935,7 @@ async function loadOlderHistory(itemId: string) {
     const { merged, added } = mergeOlderEntries(loadedHistory, body.item.history);
     loadedHistory = merged;
     if (added.length)
-      section.querySelector<HTMLElement>(".history")?.append(...historyRowElements(itemId, added));
+      section.querySelector<HTMLElement>(".history")?.append(...historyEventRows(itemId, added));
     const info = pagingInfoOf(body.hasMore, body.nextCursor);
     paging.loading = false;
     paging.failed = false;
@@ -963,10 +967,11 @@ async function loadOlderHistory(itemId: string) {
  * full-history reply carries none and renders exactly as before paging.
  */
 function historySection(item: ItemDetail, paging?: HistoryPagingInfo | null): HTMLElement | null {
-  if (!item.history.length) return null;
+  const rows = historyEventRows(item.id, item.history);
+  if (!rows.length) return null;
   const parts: Node[] = [];
   if (paging?.hasMore) parts.push(loadOlderAffordance(item.id));
-  parts.push(el("ol", { className: "history" }, historyRowElements(item.id, item.history)));
+  parts.push(el("ol", { className: "history" }, rows));
   const built = section("History", parts);
   built.classList.add("history-section");
   return built;
