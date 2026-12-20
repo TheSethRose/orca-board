@@ -51,12 +51,22 @@ import {
   restoreBoardPosition,
   restoredBoardState,
 } from "../decisions";
+import type { ItemDetailResponse } from "../detail";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
 import { parseStaleDays, STALE_DAYS_KEY } from "../stale";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { lastViewed } from "../unseen";
 import { answerFeedback, renderAnswerControls } from "./answer";
+import {
+  type BoardChangeControls,
+  boardChangeDropTarget,
+  boardChangeFeedback,
+  isBoardChangeInFlight,
+  pendingBoardChangeFor,
+  renderBoardChangeControls,
+  setPendingBoardChanges,
+} from "./board-change";
 import { initDecisions } from "./decisions";
 import { openDetail, openDetailReadOnly } from "./detail";
 import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
@@ -180,6 +190,12 @@ interface ColumnDrag {
 
 let columnDrag: ColumnDrag | null = null;
 
+/** The change controls rendered on each card, by item id, so a column drop reaches the card it started from. */
+const cardChangeControls = new Map<string, BoardChangeControls>();
+
+/** The item id of the card drag in progress, or null when no card is being dragged. */
+let cardDragId: string | null = null;
+
 /** The global decisions view, wired at startup; renderColumns refreshes its count. */
 let decisionsView: ReturnType<typeof initDecisions> | null = null;
 
@@ -247,6 +263,10 @@ const signature = (item: Item, dependencies?: DependencyState, messageCount = 0)
     item.workers ?? null,
     // The new-since-you-looked dot changes sight unseen, so it counts as a card change.
     lastViewed.hasUnseen(item),
+    // A pending board change (and its outcome line) is part of what the card shows:
+    // it appears when the payload carries it and clears when the payload stops.
+    pendingBoardChangeFor(item.id),
+    boardChangeFeedback(item.id),
   ]);
 
 /** A wait time that the board ticker keeps current: started times read back, wakes read as "in ...". */
@@ -353,10 +373,16 @@ function renderCard(item: Item, dependencies?: DependencyState, messageCount = 0
   meta.append(time);
 
   const blocked = item.status === "planned" && plannedBlocked(dependencies);
+  const pendingChange = pendingBoardChangeFor(item.id);
   const card = el(
     "article",
     {
-      className: ["card", blocked ? "is-blocked" : "", unseen ? "has-unseen" : ""]
+      className: [
+        "card",
+        blocked ? "is-blocked" : "",
+        unseen ? "has-unseen" : "",
+        pendingChange ? "is-pending-change" : "",
+      ]
         .filter(Boolean)
         .join(" "),
       dataset: { id: item.id, sig: signature(item, dependencies, messageCount) },
@@ -393,6 +419,33 @@ function renderCard(item: Item, dependencies?: DependencyState, messageCount = 0
       }),
     );
   }
+  // A card being dragged to another column is not draggable while its change
+  // is pending or sending; the fields below show that same state.
+  card.draggable = pendingChange === null && !isBoardChangeInFlight(item.id);
+  const changeControls = renderBoardChangeControls({
+    subject: { id: item.id, status: item.status, owner: item.owner, version: item.version ?? null },
+    bots: knownBots,
+    // Version sourcing: the list version just loaded when it carries one, else
+    // one detail read at send time. The version is read when the send starts,
+    // never on drag-over, and the server refuses when it has moved since.
+    resolveVersion: async () => {
+      const fresh = items.find((candidate) => candidate.id === item.id);
+      if (fresh?.version) return fresh.version;
+      try {
+        const response = await fetch(`/api/items/${encodeURIComponent(item.id)}`, {
+          cache: "no-store",
+        });
+        const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
+        return body?.ok ? body.item.version : null;
+      } catch {
+        return null;
+      }
+    },
+    onPending: () => refresh(),
+    onRefused: () => refresh(),
+  });
+  cardChangeControls.set(item.id, changeControls);
+  card.append(changeControls.root);
   const foot: Node[] = [];
   if (messageCount > 0) {
     const cardLabel = fullLabel ?? item.title;
@@ -619,6 +672,11 @@ function renderColumns() {
     columnSettings,
   });
   knownBots = board.bots;
+  // Change controls for cards this load no longer carries end with their cards.
+  const liveIds = new Set(items.map((item) => item.id));
+  for (const id of [...cardChangeControls.keys()]) {
+    if (!liveIds.has(id)) cardChangeControls.delete(id);
+  }
   snoozedItems = board.snoozed;
   snoozedButtonEl.textContent = board.snoozed.length
     ? `Snoozed ${board.snoozed.length}`
@@ -938,6 +996,9 @@ async function refresh() {
     }
     if (!body.ok) throw new Error(body.error);
     items = body.items;
+    // Pending board changes ride this payload; a record it no longer carries
+    // has landed, been superseded, or expired server-side, so its card clears.
+    setPendingBoardChanges(body.pendingBoardChanges);
     loadedAt = body.fetchedAt;
     snoozedAt = body.fetchedAt;
     // Absent on early payloads until the comparison lands; the view reads
@@ -1068,7 +1129,9 @@ function openPrerequisite(prerequisite: ResolvedDependency) {
 boardEl.addEventListener("click", (event) => {
   const target = event.target as HTMLElement;
   if (
-    target.closest("a, .item-id, .copy-id, .answer-controls, .card-message-badge") ||
+    target.closest(
+      "a, .item-id, .copy-id, .answer-controls, .card-message-badge, .board-change-controls",
+    ) ||
     window.getSelection()?.toString()
   )
     return;
@@ -1513,6 +1576,103 @@ boardEl.addEventListener(
   },
   true,
 );
+
+function clearCardDropHighlights() {
+  for (const section of boardEl.querySelectorAll(".column.drop-target-change")) {
+    section.classList.remove("drop-target-change");
+  }
+}
+
+/**
+ * Card drag by HTML5 drag-and-drop, separate from the pointer drag that
+ * reorders columns: dropping a card on another status column starts the same
+ * board-change request its status field sends (prompt included), and the card
+ * itself stays put until a board load shows the target. Dropping on its own
+ * column sends nothing. Nothing here fetches: the version is read once, when
+ * a confirmed drop actually sends.
+ */
+boardEl.addEventListener("dragstart", (event) => {
+  const dragEvent = event as DragEvent;
+  const target = event.target as HTMLElement;
+  // Controls keep their own presses: a drag starts from the card, not from a
+  // link, an answer box, or the change fields.
+  if (
+    target.closest("a, .copy-id, .answer-controls, .board-change-controls, select, textarea, input")
+  ) {
+    dragEvent.preventDefault();
+    return;
+  }
+  const card = target.closest<HTMLElement>(".card");
+  const id = card?.dataset.id;
+  const item = id ? items.find((candidate) => candidate.id === id) : undefined;
+  if (!card || !id || !item) return;
+  if (pendingBoardChangeFor(id) !== null || isBoardChangeInFlight(id)) {
+    dragEvent.preventDefault();
+    return;
+  }
+  cardDragId = id;
+  card.classList.add("is-dragging-card");
+  if (dragEvent.dataTransfer) {
+    dragEvent.dataTransfer.effectAllowed = "move";
+    try {
+      dragEvent.dataTransfer.setData("text/plain", id);
+    } catch {
+      // No data transfer to write to; the tracked id above still drives the drop.
+    }
+  }
+});
+
+boardEl.addEventListener("dragover", (event) => {
+  if (!cardDragId) return;
+  const dragEvent = event as DragEvent;
+  const item = items.find((candidate) => candidate.id === cardDragId);
+  const section = (event.target as HTMLElement).closest<HTMLElement>("section.column");
+  const key = section?.dataset.key ?? "";
+  if (!item || !section || boardChangeDropTarget(item, key) === null) {
+    clearCardDropHighlights();
+    return;
+  }
+  dragEvent.preventDefault();
+  if (dragEvent.dataTransfer) dragEvent.dataTransfer.dropEffect = "move";
+  clearCardDropHighlights();
+  section.classList.add("drop-target-change");
+});
+
+boardEl.addEventListener("dragleave", (event) => {
+  const section = (event.target as HTMLElement).closest<HTMLElement>("section.column");
+  const related = (event as DragEvent).relatedTarget as Node | null;
+  if (section && related && !section.contains(related)) {
+    section.classList.remove("drop-target-change");
+  }
+});
+
+boardEl.addEventListener("drop", (event) => {
+  const id = cardDragId;
+  if (!id) return;
+  const item = items.find((candidate) => candidate.id === id);
+  const section = (event.target as HTMLElement).closest<HTMLElement>("section.column");
+  const key = section?.dataset.key ?? "";
+  const target = item ? boardChangeDropTarget(item, key) : null;
+  clearCardDropHighlights();
+  cardDragId = null;
+  boardEl
+    .querySelector<HTMLElement>(`.card[data-id="${CSS.escape(id)}"]`)
+    ?.classList.remove("is-dragging-card");
+  if (!target) return;
+  event.preventDefault();
+  cardChangeControls.get(id)?.requestTarget(target);
+});
+
+boardEl.addEventListener("dragend", () => {
+  const id = cardDragId;
+  cardDragId = null;
+  clearCardDropHighlights();
+  if (id) {
+    boardEl
+      .querySelector<HTMLElement>(`.card[data-id="${CSS.escape(id)}"]`)
+      ?.classList.remove("is-dragging-card");
+  }
+});
 
 // The grip is a button, so the keyboard moves its column one place at a time too.
 boardEl.addEventListener("keydown", (event) => {

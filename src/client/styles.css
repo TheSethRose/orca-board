@@ -1765,6 +1765,134 @@ button {
   cursor: default;
 }
 
+/* Board-change fields, prompts, and pending state on cards and in details.
+   The card itself never moves for a change: these controls only ask, and the
+   pending line is the visible state until a board load shows the target. */
+
+.card[draggable="true"] {
+  cursor: grab;
+}
+
+.card[draggable="true"]:active {
+  cursor: grabbing;
+}
+
+.card.is-dragging-card {
+  opacity: 0.55;
+}
+
+.card.is-pending-change {
+  border-color: var(--primary);
+}
+
+.column.drop-target-change {
+  box-shadow: inset 0 0 0 2px var(--primary);
+}
+
+.board-change-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+  cursor: default;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.board-change-pending {
+  margin: 0;
+  color: var(--primary);
+  font-size: var(--text-meta);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.board-change-pending[hidden] {
+  display: none;
+}
+
+.board-change-fields {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.board-change-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+
+.board-change-field-label {
+  font-size: var(--text-meta);
+  color: var(--ink-soft);
+}
+
+.board-change-field select {
+  width: 100%;
+  min-width: 0;
+  font-size: var(--text-meta);
+}
+
+.board-change-field select:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.board-change-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.board-change-prompt[hidden] {
+  display: none;
+}
+
+.board-change-prompt-label {
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.board-change-prompt-text {
+  width: 100%;
+  min-width: 0;
+  font-size: var(--text-body);
+  resize: vertical;
+}
+
+.board-change-prompt-actions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.board-change-error,
+.board-change-feedback {
+  margin: 0;
+  color: var(--urgent);
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}
+
+.board-change-error[hidden],
+.board-change-feedback[hidden] {
+  display: none;
+}
+
+.board-change-sending {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+}
+
+.board-change-sending[hidden] {
+  display: none;
+}
+
 /* Details modal */
 
 .detail-backdrop {
@@ -3922,5 +4050,28 @@ button {
   .image-view-close {
     top: calc(var(--space-4) + env(safe-area-inset-top, 0px));
     right: calc(var(--space-4) + env(safe-area-inset-right, 0px));
+  }
+
+  /* Board-change fields and prompt stack full width inside the card or the
+     sheet at phone widths: each field takes its own row and the prompt text
+     and buttons span the content width, so nothing adds sideways scroll. */
+  .board-change-controls,
+  .board-change-fields,
+  .board-change-prompt {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .board-change-field {
+    flex: 1 1 100%;
+  }
+
+  .board-change-prompt-text {
+    width: 100%;
+  }
+
+  .board-change-prompt-actions .button-primary,
+  .board-change-prompt-actions .button-secondary {
+    flex: 1 1 auto;
   }
 }
