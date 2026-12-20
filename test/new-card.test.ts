@@ -8,11 +8,16 @@ import {
   CreateFailedError,
   CreateUncertainError,
   createChiefItem,
+  createItemForBot,
   isLoopbackAddress,
+  listKnownBots,
+  type NewCardInput,
   parseChiefHomeChatId,
   parseCreatedNumber,
   parseNewCardInput,
   readWakeUrl,
+  resolveBotName,
+  wakeBot,
   wakeChief,
 } from "../src/new-card";
 import { CliError, type Runner } from "../src/orca";
@@ -44,16 +49,61 @@ function fakeRunner(reply: { stdout: string; code?: number; stderr?: string }): 
   return { run, calls, envs };
 }
 
+const defaultInput = (over: Partial<NewCardInput> = {}): NewCardInput => ({
+  title: "Hello",
+  details: "",
+  bot: "Chief",
+  botExplicit: false,
+  doneMeans: CHIEF_DONE_MEANS,
+  idempotencyKey: null,
+  ...over,
+});
+
 describe("parseNewCardInput", () => {
-  test("trims the title and keeps the details as typed", () => {
-    expect(parseNewCardInput({ title: "  Fix the thing  ", details: "**why**\n- one" })).toEqual({
-      title: "Fix the thing",
-      details: "**why**\n- one",
-    });
+  test("trims the title and keeps the details as typed, with Chief and the default done-means", () => {
+    expect(parseNewCardInput({ title: "  Fix the thing  ", details: "**why**\n- one" })).toEqual(
+      defaultInput({ title: "Fix the thing", details: "**why**\n- one" }),
+    );
   });
 
   test("details default to empty", () => {
-    expect(parseNewCardInput({ title: "Hello" })).toEqual({ title: "Hello", details: "" });
+    expect(parseNewCardInput({ title: "Hello" })).toEqual(defaultInput());
+  });
+
+  test("a named bot is trimmed and flagged as chosen", () => {
+    expect(parseNewCardInput({ title: "Hello", bot: "  Atlas  " })).toEqual(
+      defaultInput({ bot: "Atlas", botExplicit: true }),
+    );
+  });
+
+  test.each(["", "   ", null])("an empty bot (%p) means Chief, not chosen", (bot) => {
+    expect(parseNewCardInput({ title: "Hello", bot })).toEqual(defaultInput());
+  });
+
+  test("done-means is trimmed at both ends and kept as entered inside", () => {
+    expect(
+      parseNewCardInput({ title: "Hello", doneMeans: "  Ships it when tests pass  " }),
+    ).toEqual(defaultInput({ doneMeans: "Ships it when tests pass" }));
+  });
+
+  test.each(["", "   ", null])("an empty done-means (%p) means the default text", (doneMeans) => {
+    expect(parseNewCardInput({ title: "Hello", doneMeans })).toEqual(defaultInput());
+  });
+
+  test("the save key is trimmed, and an empty one means no key", () => {
+    expect(parseNewCardInput({ title: "Hello", idempotencyKey: "  save-1  " })).toEqual(
+      defaultInput({ idempotencyKey: "save-1" }),
+    );
+    expect(parseNewCardInput({ title: "Hello", idempotencyKey: "   " })).toEqual(defaultInput());
+  });
+
+  test("rejects non-text bot, done-means, and save key", () => {
+    expect(() => parseNewCardInput({ title: "Hello", bot: 42 })).toThrow(/bot/);
+    expect(() => parseNewCardInput({ title: "Hello", doneMeans: 42 })).toThrow(/Done means/);
+    expect(() => parseNewCardInput({ title: "Hello", idempotencyKey: 42 })).toThrow(/save key/);
+    expect(() => parseNewCardInput({ title: "Hello", idempotencyKey: "k".repeat(129) })).toThrow(
+      /save key/,
+    );
   });
 
   test.each([{}, { title: "" }, { title: "   " }, { title: 42 }, { details: "x" }, null, "nope"])(
@@ -451,6 +501,87 @@ describe("createChiefItem", () => {
   });
 });
 
+describe("resolveBotName", () => {
+  test("an exact match is the stored name", () => {
+    expect(resolveBotName(["Chief", "Atlas"], "Atlas")).toBe("Atlas");
+  });
+
+  test("a case-only difference resolves to the stored spelling", () => {
+    expect(resolveBotName(["Chief", "Atlas"], "atlas")).toBe("Atlas");
+  });
+
+  test("an unknown name resolves to null", () => {
+    expect(resolveBotName(["Chief", "Atlas"], "Nope")).toBeNull();
+  });
+});
+
+describe("listKnownBots", () => {
+  test("reads the bot names from the bot list reply", async () => {
+    const run: Runner = async () => ({
+      stdout: JSON.stringify({
+        ok: true,
+        result: { bots: [{ name: "Chief" }, { name: "Atlas" }] },
+      }),
+      stderr: "",
+      code: 0,
+    });
+    await expect(listKnownBots(run, defaultInput())).resolves.toEqual(["Chief", "Atlas"]);
+  });
+
+  test("a failed bot list is a definite failure at the bot list step", async () => {
+    const run: Runner = async () => ({ stdout: "", stderr: "boom", code: 2 });
+    const error = await listKnownBots(run, defaultInput()).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(CreateFailedError);
+    expect((error as CreateFailedError).stage).toBe("bot list");
+    expect((error as CreateFailedError).exitCode).toBe(2);
+  });
+});
+
+describe("createItemForBot", () => {
+  test("looks up the chosen bot's home chat and creates its item with the entered done-means", async () => {
+    const { run, calls, envs } = fakeRunner({ stdout: created(61) });
+    const number = await createItemForBot(
+      run,
+      defaultInput({
+        title: "Atlas card",
+        details: "some details",
+        bot: "Atlas",
+        botExplicit: true,
+        doneMeans: "Atlas ships it",
+      }),
+    );
+    expect(number).toBe(61);
+    expect(calls).toEqual([
+      ["bot", "chats", "--bot", "Atlas", "--json"],
+      [
+        "bot",
+        "item",
+        "add",
+        "--title",
+        "Atlas card",
+        "--description",
+        "some details",
+        "--done-means",
+        "Atlas ships it",
+        "--for",
+        "bot:Atlas",
+        "--json",
+      ],
+    ]);
+    // The write runs as the recipient bot's home chat session, never as Chief's.
+    expect(envs[0]).toBeUndefined();
+    expect(envs[1]).toEqual({ ORCA_AGENT_SESSION_ID: "chief-home-session" });
+  });
+
+  test("a default Chief input creates Chief's item with the default done-means", async () => {
+    const { run, calls } = fakeRunner({ stdout: created(62) });
+    await createItemForBot(run, defaultInput({ title: "Chief card" }));
+    expect(calls[0]).toEqual(["bot", "chats", "--bot", "Chief", "--json"]);
+    expect(calls[1]).toContain("bot:Chief");
+    expect(calls[1]).toContain(CHIEF_DONE_MEANS);
+  });
+});
+
 describe("readWakeUrl", () => {
   let dir = "";
 
@@ -508,6 +639,30 @@ describe("wakeChief", () => {
           body: { bot: "Chief", number: 77, title: "Wake me" },
         },
       ]);
+    } finally {
+      stub.stop(true);
+    }
+  });
+
+  test("wakeBot POSTs the chosen bot, so no wake goes to Chief", async () => {
+    const seen: unknown[] = [];
+    const stub = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        seen.push(await req.json().catch(() => null));
+        return new Response(null, { status: 200 });
+      },
+    });
+    try {
+      const ok = await wakeBot({
+        url: `http://127.0.0.1:${stub.port}/fake-wake`,
+        bot: "Atlas",
+        number: 88,
+        title: "For Atlas",
+      });
+      expect(ok).toBe(true);
+      expect(seen).toEqual([{ bot: "Atlas", number: 88, title: "For Atlas" }]);
     } finally {
       stub.stop(true);
     }
@@ -671,11 +826,16 @@ async function writeFakeOrca(
     addStderr?: string;
     chatsExit?: number;
     chatsStderr?: string;
+    bots?: string[];
   } = {},
 ): Promise<{ cli: string; argsFile: string }> {
   const argsFile = join(dir, "orca-args.txt");
   await writeFile(argsFile, "");
   const cli = join(dir, "fake-orca");
+  const botsReply = JSON.stringify({
+    ok: true,
+    result: { bots: (opts.bots ?? ["Chief", "Atlas"]).map((name) => ({ name })) },
+  });
   await writeFile(
     cli,
     [
@@ -684,18 +844,20 @@ async function writeFakeOrca(
       `printf '%s\\n' '---' >> '${argsFile}'`,
       'case " $* " in',
       '  *" item add "*)',
-      `    [ "$ORCA_AGENT_SESSION_ID" = "chief-home-session" ] || { printf '%s\\n' 'missing caller session' >&2; exit 42; }`,
+      `    [ "$ORCA_AGENT_SESSION_ID" = "chief-home-session" ] || [ "$ORCA_AGENT_SESSION_ID" = "atlas-home-session" ] || { printf '%s\\n' 'missing caller session' >&2; exit 42; }`,
       `    printf '%s\\n' '${opts.addReply ?? created(777)}'`,
       ...(opts.addStderr ? [`    printf '%s\\n' '${opts.addStderr}' >&2`] : []),
       ...(opts.addExit ? [`    exit ${opts.addExit}`] : []),
       "    ;;",
       '  *"bot chats"*)',
-      `    printf '%s\\n' '{"ok":true,"result":{"chats":[{"id":"chief-home-session","home":true,"homeOf":"owner","closed":false}]}}'`,
+      "    sid=chief-home-session",
+      '    case " $* " in *"--bot Atlas"*) sid=atlas-home-session ;; esac',
+      `    printf '{"ok":true,"result":{"chats":[{"id":"%s","home":true,"homeOf":"owner","closed":false}]}}\\n' "$sid"`,
       ...(opts.chatsStderr ? [`    printf '%s\\n' '${opts.chatsStderr}' >&2`] : []),
       ...(opts.chatsExit ? [`    exit ${opts.chatsExit}`] : []),
       "    ;;",
       '  *"bot list"*)',
-      `    printf '%s\\n' '{"ok":true,"result":{"bots":[]}}'`,
+      `    printf '%s\\n' '${botsReply}'`,
       "    ;;",
       "  *)",
       `    printf '%s\\n' '{"ok":true,"result":{"items":[]}}'`,
@@ -857,6 +1019,7 @@ describe("POST /api/items with a stubbed orca executable", () => {
         number: 777,
         title: "Made up title",
         woken: false,
+        bot: "Chief",
       });
 
       const blocks = argBlocks(await readFile(argsFile, "utf8"));
@@ -948,6 +1111,7 @@ describe("POST /api/items with a stubbed orca executable", () => {
         number: 777,
         title: "Wake me",
         woken: true,
+        bot: "Chief",
       });
       expect(seen).toEqual([{ bot: "Chief", number: 777, title: "Wake me" }]);
       expect(saved.body).not.toContain("fake-wake");
@@ -979,6 +1143,7 @@ describe("POST /api/items with a stubbed orca executable", () => {
         number: 777,
         title: "Still saved",
         woken: false,
+        bot: "Chief",
       });
       expect(saved.body).not.toContain("fake-wake");
     } finally {
@@ -1234,6 +1399,196 @@ describe("POST /api/items with a stubbed orca executable", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  test("a chosen-bot save lands on that bot, wakes only that bot, and reports the recipient", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-"));
+    const seen: unknown[] = [];
+    const stub = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        seen.push(await req.json().catch(() => null));
+        return new Response(null, { status: 200 });
+      },
+    });
+    try {
+      const { cli, argsFile } = await writeFakeOrca(dir);
+      const wakeFile = join(dir, "wake-url");
+      await writeFile(wakeFile, `http://127.0.0.1:${stub.port}/fake-wake\n`);
+      const board = await startBoard({ ORCA_CLI: cli, ORCA_BOARD_WAKE_URL_FILE: wakeFile });
+      const saved = await postCard(board, {
+        title: "Atlas card",
+        details: "for Atlas",
+        bot: "Atlas",
+        doneMeans: "  Atlas ships it  ",
+      });
+      expect(saved.status).toBe(201);
+      expect(JSON.parse(saved.body)).toEqual({
+        ok: true,
+        number: 777,
+        title: "Atlas card",
+        woken: true,
+        bot: "Atlas",
+      });
+      const blocks = argBlocks(await readFile(argsFile, "utf8"));
+      expect(blocks).toEqual([
+        ["bot", "list", "--json"],
+        ["bot", "chats", "--bot", "Atlas", "--json"],
+        [
+          "bot",
+          "item",
+          "add",
+          "--title",
+          "Atlas card",
+          "--description",
+          "for Atlas",
+          "--done-means",
+          "Atlas ships it",
+          "--for",
+          "bot:Atlas",
+          "--json",
+        ],
+      ]);
+      // Exactly one wake went out, to Atlas. No wake went to Chief.
+      expect(seen).toEqual([{ bot: "Atlas", number: 777, title: "Atlas card" }]);
+      expect(saved.body).not.toContain("fake-wake");
+    } finally {
+      stub.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an unknown bot is refused with no item and no wake", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-"));
+    const seen: unknown[] = [];
+    const stub = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        seen.push(await req.json().catch(() => null));
+        return new Response(null, { status: 200 });
+      },
+    });
+    try {
+      const { cli, argsFile } = await writeFakeOrca(dir);
+      const wakeFile = join(dir, "wake-url");
+      await writeFile(wakeFile, `http://127.0.0.1:${stub.port}/fake-wake`);
+      const board = await startBoard({ ORCA_CLI: cli, ORCA_BOARD_WAKE_URL_FILE: wakeFile });
+      const refused = await postCard(board, {
+        title: "Nope card",
+        details: "",
+        bot: "Nope",
+        doneMeans: "whatever",
+      });
+      expect(refused.status).toBe(400);
+      expect(JSON.parse(refused.body)).toEqual({
+        ok: false,
+        error: "That bot is not available.",
+      });
+      // The bot list was read, but no chat lookup and no item add ran, and nothing woke.
+      expect(argBlocks(await readFile(argsFile, "utf8"))).toEqual([["bot", "list", "--json"]]);
+      expect(seen).toEqual([]);
+    } finally {
+      stub.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a retried save with the same key makes one item and sends one wake", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-"));
+    const seen: unknown[] = [];
+    const stub = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        seen.push(await req.json().catch(() => null));
+        return new Response(null, { status: 200 });
+      },
+    });
+    try {
+      const { cli, argsFile } = await writeFakeOrca(dir);
+      const wakeFile = join(dir, "wake-url");
+      await writeFile(wakeFile, `http://127.0.0.1:${stub.port}/fake-wake`);
+      const board = await startBoard({ ORCA_CLI: cli, ORCA_BOARD_WAKE_URL_FILE: wakeFile });
+      const payload = {
+        title: "Keyed card",
+        details: "",
+        bot: "Atlas",
+        doneMeans: "Atlas ships it",
+        idempotencyKey: "save-key-1",
+      };
+      // Two identical saves at once join one flight; a third after it repeats the outcome.
+      const [first, second] = await Promise.all([
+        postCard(board, payload),
+        postCard(board, payload),
+      ]);
+      expect(first.status).toBe(201);
+      expect(second.status).toBe(201);
+      expect(JSON.parse(second.body)).toEqual(JSON.parse(first.body));
+      const third = await postCard(board, payload);
+      expect(third.status).toBe(201);
+      expect(JSON.parse(third.body)).toEqual(JSON.parse(first.body));
+      const adds = argBlocks(await readFile(argsFile, "utf8")).filter(
+        (block) => block[0] === "bot" && block[1] === "item",
+      );
+      expect(adds).toHaveLength(1);
+      expect(seen).toEqual([{ bot: "Atlas", number: 777, title: "Keyed card" }]);
+
+      // The same key with different fields is refused, with no new item and no new wake.
+      const clash = await postCard(board, { ...payload, title: "Other card" });
+      expect(clash.status).toBe(409);
+      expect(JSON.parse(clash.body).ok).toBe(false);
+      expect(
+        argBlocks(await readFile(argsFile, "utf8")).filter(
+          (block) => block[0] === "bot" && block[1] === "item",
+        ),
+      ).toHaveLength(1);
+      expect(seen).toHaveLength(1);
+
+      // Without a key, the same save runs fresh again, as saves always have.
+      const { idempotencyKey: _key, ...keyless } = payload;
+      const unkeyed = await postCard(board, keyless);
+      expect(unkeyed.status).toBe(201);
+      expect(
+        argBlocks(await readFile(argsFile, "utf8")).filter(
+          (block) => block[0] === "bot" && block[1] === "item",
+        ),
+      ).toHaveLength(2);
+      expect(seen).toHaveLength(2);
+    } finally {
+      stub.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a chosen-bot save with no wake file still saves for that bot", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-"));
+    try {
+      const { cli, argsFile } = await writeFakeOrca(dir);
+      const board = await startBoard({
+        ORCA_CLI: cli,
+        ORCA_BOARD_WAKE_URL_FILE: join(dir, "missing-wake-url"),
+      });
+      const saved = await postCard(board, {
+        title: "Quiet Atlas card",
+        details: "",
+        bot: "Atlas",
+        doneMeans: "Atlas ships it",
+      });
+      expect(saved.status).toBe(201);
+      expect(JSON.parse(saved.body)).toEqual({
+        ok: true,
+        number: 777,
+        title: "Quiet Atlas card",
+        woken: false,
+        bot: "Atlas",
+      });
+      const blocks = argBlocks(await readFile(argsFile, "utf8"));
+      expect(blocks[2]).toContain("bot:Atlas");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("POST /api/items in fixture mode", () => {
@@ -1253,6 +1608,7 @@ describe("POST /api/items in fixture mode", () => {
         number: 999,
         title: "Fixture card",
         woken: false,
+        bot: "Chief",
       });
 
       const list = JSON.parse(
@@ -1329,6 +1685,76 @@ describe("POST /api/items in fixture mode", () => {
 
       const unknown = await httpRequest(board.port, "GET", "/api/items/itm_999", undefined, host);
       expect(unknown.status).toBe(404);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a fixture save for a chosen bot carries that owner and done-means, and refuses an unknown bot", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-"));
+    try {
+      const board = await startBoard({
+        ORCA_BOARD_FIXTURE: "fixtures/items.json",
+        ORCA_CLI: "/nonexistent/orca",
+        ORCA_BOARD_WAKE_URL_FILE: join(dir, "missing-wake-url"),
+      });
+      const refused = await postCard(board, {
+        title: "Nope fixture card",
+        details: "",
+        bot: "Nope",
+      });
+      expect(refused.status).toBe(400);
+      expect(JSON.parse(refused.body)).toEqual({
+        ok: false,
+        error: "That bot is not available.",
+      });
+
+      const saved = await postCard(board, {
+        title: "Atlas fixture card",
+        details: "",
+        bot: "atlas",
+        doneMeans: "  Atlas ships it  ",
+        idempotencyKey: "fixture-save-1",
+      });
+      expect(saved.status).toBe(201);
+      expect(JSON.parse(saved.body)).toEqual({
+        ok: true,
+        number: 999,
+        title: "Atlas fixture card",
+        woken: false,
+        bot: "atlas",
+      });
+
+      // A retry with the same key repeats the outcome and makes no second fixture card.
+      const retried = await postCard(board, {
+        title: "Atlas fixture card",
+        details: "",
+        bot: "atlas",
+        doneMeans: "  Atlas ships it  ",
+        idempotencyKey: "fixture-save-1",
+      });
+      expect(retried.status).toBe(201);
+      expect(JSON.parse(retried.body)).toEqual(JSON.parse(saved.body));
+
+      const host = `127.0.0.1:${board.port}`;
+      const list = JSON.parse(
+        (await httpRequest(board.port, "GET", "/api/items", undefined, host)).body,
+      );
+      const matches = list.items.filter((i: { title: string }) => i.title === "Atlas fixture card");
+      expect(matches).toHaveLength(1);
+      expect(matches[0].owner).toBe("atlas");
+      expect(matches[0].doneMeans).toBe("Atlas ships it");
+
+      const detail = await httpRequest(
+        board.port,
+        "GET",
+        `/api/items/${matches[0].id}`,
+        undefined,
+        host,
+      );
+      expect(detail.status).toBe(200);
+      expect(JSON.parse(detail.body).item.owner).toBe("atlas");
+      expect(JSON.parse(detail.body).item.doneMeans).toBe("Atlas ships it");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

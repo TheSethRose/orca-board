@@ -51,17 +51,19 @@ import {
 import { readFixture } from "./fixture";
 import { fetchRecentMessages, MessagesFetchError, readMessagesFixture } from "./messages";
 import {
-  CHIEF_DONE_MEANS,
   CreateFailedError,
   CreateUncertainError,
-  createChiefItem,
+  createItemForBot,
+  DEFAULT_BOT,
   isLoopbackAddress,
+  listKnownBots,
   type NewCardInput,
   type NewCardResponse,
   NewCardValidationError,
   parseNewCardInput,
   readWakeUrl,
-  wakeChief,
+  resolveBotName,
+  wakeBot,
 } from "./new-card";
 import {
   fetchAllItems,
@@ -168,6 +170,20 @@ async function load(): Promise<ReadResult> {
   return fetchAllItems(run, { deadlineMs: READ_TIMEOUT_MS });
 }
 
+/**
+ * The bot names a fixture save may name: Chief, every owner in the fixture items, and every
+ * owner of a card already made in this fixture session. Fixture mode never calls the CLI, so
+ * this list comes from the fixture data alone.
+ */
+async function fixtureBotNames(): Promise<string[]> {
+  if (!FIXTURE) return [DEFAULT_BOT];
+  const base = await readFixture(await Bun.file(FIXTURE).text(), Date.now());
+  const names = new Set<string>([DEFAULT_BOT]);
+  for (const item of base.items) names.add(item.owner);
+  for (const item of fixtureCreated) names.add(item.owner);
+  return [...names];
+}
+
 function createFixtureItem(input: NewCardInput): number {
   const number = 999 - fixtureCreated.length;
   const uid = `itm_new_${number}`;
@@ -177,10 +193,10 @@ function createFixtureItem(input: NewCardInput): number {
     number,
     title: input.title,
     status: "planned",
-    owner: "Chief",
+    owner: input.bot,
     assignee: null,
     assigneeKind: null,
-    doneMeans: CHIEF_DONE_MEANS,
+    doneMeans: input.doneMeans,
     description: input.details.trim() ? input.details : null,
     snoozedUntil: null,
     changedAt,
@@ -196,15 +212,15 @@ function createFixtureItem(input: NewCardInput): number {
     status: "planned",
     statusLabel: "Planned",
     number,
-    owner: "Chief",
+    owner: input.bot,
     assignee: null,
     changedAt,
-    doneMeans: CHIEF_DONE_MEANS,
+    doneMeans: input.doneMeans,
     description: input.details.trim() ? input.details : null,
     dependencies: resolveDependencyChain(
       {
         id: uid,
-        owner: "Chief",
+        owner: input.bot,
         number,
         title: input.title,
         status: "planned",
@@ -491,15 +507,127 @@ function isJsonRequest(req: Request): boolean {
   return type.split(";")[0]?.trim() === "application/json";
 }
 
+interface NewCardOutcome {
+  status: number;
+  body: NewCardResponse;
+}
+
 /**
- * Handles POST /api/items: rejects foreign origins and non-JSON bodies, validates the title,
- * creates Chief's item (or a fixture card in fixture mode), then tries to wake Chief. In
- * fixture mode no wake file is read and nothing is sent. A missing or failing wake still
- * counts as saved.
+ * One keyed save attempt this process remembers: the saved fields it carries, the outcome
+ * once it finishes, and when the memory ends. A retry with the same key and the same fields
+ * gets the stored outcome back, with no second item and no second wake. A definite failure
+ * (a refused bot or a failed CLI call that made nothing) is not remembered, so the same key
+ * can try again. A saved card and an uncertain save are remembered: retrying either one
+ * must never make a second item. The memory lives only in this process, for ten minutes.
+ */
+interface NewCardLedgerEntry {
+  fingerprint: string;
+  expiresAt: number;
+  outcome?: NewCardOutcome;
+  flight?: Promise<NewCardOutcome>;
+}
+
+const newCardLedger = new Map<string, NewCardLedgerEntry>();
+const NEW_CARD_LEDGER_TTL_MS = 10 * 60_000;
+
+function sweepNewCardLedger() {
+  const now = Date.now();
+  for (const [key, entry] of newCardLedger) {
+    if (entry.expiresAt <= now) newCardLedger.delete(key);
+  }
+}
+
+function newCardFingerprint(input: NewCardInput): string {
+  const fields = JSON.stringify([input.title, input.details, input.bot, input.doneMeans]);
+  return new Bun.CryptoHasher("sha256").update(fields).digest("hex");
+}
+
+/** The one log line for a failed save step: fixed stage and sanitized detail only. */
+function logCreateFailure(error: unknown) {
+  const failed = error instanceof CreateFailedError ? error : undefined;
+  const where = failed?.stage
+    ? ` (${failed.stage}${failed.exitCode !== undefined ? `, exit ${failed.exitCode}` : ""})`
+    : "";
+  console.error(
+    `[orca-board] Could not create the new card item${where}.${failed?.detail ? ` ${failed.detail}` : ""}`,
+  );
+}
+
+/**
+ * Runs one save to its outcome, without writing the HTTP reply: checks a named bot against
+ * the known bots, creates the item for that bot (or a fixture card in fixture mode), then
+ * tries the one wake to that bot. An unknown bot is refused before anything is created or
+ * woken. In fixture mode no wake file is read and nothing is sent. A missing or failing wake
+ * still counts as saved.
+ */
+async function executeCreateCard(input: NewCardInput): Promise<NewCardOutcome> {
+  let recipient = input.bot;
+  if (input.botExplicit) {
+    let known: string[];
+    try {
+      known = FIXTURE ? await fixtureBotNames() : await listKnownBots(run, input);
+    } catch (error) {
+      logCreateFailure(error);
+      return { status: 502, body: { ok: false, error: "Could not save the card. Try again." } };
+    }
+    const canonical = resolveBotName(known, input.bot);
+    if (canonical === null) {
+      return { status: 400, body: { ok: false, error: "That bot is not available." } };
+    }
+    recipient = canonical;
+    input = { ...input, bot: canonical };
+  }
+  let number: number;
+  try {
+    number = FIXTURE ? createFixtureItem(input) : await createItemForBot(run, input);
+  } catch (error) {
+    if (error instanceof CreateUncertainError) {
+      console.error(
+        "[orca-board] The new card reply could not be read after a successful CLI exit.",
+      );
+      // The item may exist, so drop any pre-save list read exactly like a confirmed save.
+      // No wake attempt here: the item number is unknown.
+      invalidateReads();
+      return {
+        status: 502,
+        body: {
+          ok: false,
+          error: "This card may already have been saved. Check the board before trying again.",
+          code: "uncertain",
+        },
+      };
+    }
+    logCreateFailure(error);
+    return { status: 502, body: { ok: false, error: "Could not save the card. Try again." } };
+  }
+  // The board refreshes right after a save, so never serve a pre-save read again,
+  // not even one that is still in flight.
+  invalidateReads();
+  let woken = false;
+  if (!FIXTURE) {
+    const wakeUrl = await readWakeUrl(WAKE_URL_FILE);
+    woken = wakeUrl
+      ? await wakeBot({ url: wakeUrl, bot: recipient, number, title: input.title })
+      : false;
+  }
+  return {
+    status: 201,
+    body: { ok: true, number, title: input.title, woken, bot: recipient },
+  };
+}
+
+/**
+ * Handles POST /api/items: rejects foreign origins and non-JSON bodies, validates the save
+ * fields, then creates the item for the chosen bot (Chief when none is named) and wakes that
+ * bot once. A save with an idempotency key joins any save already running under that key and,
+ * for ten minutes after it finishes, repeats its outcome instead of making a second item or
+ * sending a second wake. The same key with different fields is refused. A save with no key
+ * runs fresh every time, as saves always have.
  */
 async function createCard(req: Request): Promise<Response> {
   const headers = { "cache-control": "no-store" };
   const json = (status: number, body: NewCardResponse) => Response.json(body, { status, headers });
+  const reply = (outcome: NewCardOutcome) => json(outcome.status, outcome.body);
   if (hasForeignOrigin(req)) {
     return json(403, { ok: false, error: "This save did not come from the board page." });
   }
@@ -516,41 +644,43 @@ async function createCard(req: Request): Promise<Response> {
         : "Send the title and details as JSON.";
     return json(400, { ok: false, error: message });
   }
-  let number: number;
-  try {
-    number = FIXTURE ? createFixtureItem(input) : await createChiefItem(run, input);
-  } catch (error) {
-    if (error instanceof CreateUncertainError) {
-      console.error(
-        "[orca-board] The new card reply could not be read after a successful CLI exit.",
-      );
-      // The item may exist, so drop any pre-save list read exactly like a confirmed save.
-      // No wake attempt here: the item number is unknown.
-      invalidateReads();
-      return json(502, {
+  const key = input.idempotencyKey;
+  if (key === null) return reply(await executeCreateCard(input));
+  sweepNewCardLedger();
+  const fingerprint = newCardFingerprint(input);
+  const existing = newCardLedger.get(key);
+  if (existing) {
+    if (existing.fingerprint !== fingerprint) {
+      return json(409, {
         ok: false,
-        error: "This card may already have been saved. Check the board before trying again.",
-        code: "uncertain",
+        error: "That save key was already used for a different card.",
       });
     }
-    const failed = error instanceof CreateFailedError ? error : undefined;
-    const where = failed?.stage
-      ? ` (${failed.stage}${failed.exitCode !== undefined ? `, exit ${failed.exitCode}` : ""})`
-      : "";
-    console.error(
-      `[orca-board] Could not create the new card item${where}.${failed?.detail ? ` ${failed.detail}` : ""}`,
-    );
-    return json(502, { ok: false, error: "Could not save the card. Try again." });
+    if (existing.outcome) return reply(existing.outcome);
+    if (existing.flight) return reply(await existing.flight);
   }
-  // The board refreshes right after a save, so never serve a pre-save read again,
-  // not even one that is still in flight.
-  invalidateReads();
-  let woken = false;
-  if (!FIXTURE) {
-    const wakeUrl = await readWakeUrl(WAKE_URL_FILE);
-    woken = wakeUrl ? await wakeChief({ url: wakeUrl, number, title: input.title }) : false;
-  }
-  return json(201, { ok: true, number, title: input.title, woken });
+  const entry: NewCardLedgerEntry = {
+    fingerprint,
+    expiresAt: Date.now() + NEW_CARD_LEDGER_TTL_MS,
+  };
+  newCardLedger.set(key, entry);
+  const flight = (async (): Promise<NewCardOutcome> => {
+    const outcome = await executeCreateCard(input);
+    const remembered =
+      outcome.status === 201 || (outcome.body.ok === false && outcome.body.code === "uncertain");
+    if (newCardLedger.get(key) === entry) {
+      if (remembered) {
+        entry.outcome = outcome;
+        entry.flight = undefined;
+        entry.expiresAt = Date.now() + NEW_CARD_LEDGER_TTL_MS;
+      } else {
+        newCardLedger.delete(key);
+      }
+    }
+    return outcome;
+  })();
+  entry.flight = flight;
+  return reply(await flight);
 }
 
 /** The one log format for the answer path: fixed stage and code only, never CLI text. */
