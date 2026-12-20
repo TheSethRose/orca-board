@@ -1200,8 +1200,40 @@ export interface Column {
   items: Item[];
 }
 
+/**
+ * Whether the item is snoozed at `now`: the list reply carries a future return time.
+ * A cleared snooze reads as null (or absent at parse time, which also reads as null),
+ * and a return time at or past `now` no longer snoozes, so only a time still ahead hides.
+ */
+export function isSnoozed(item: Pick<Item, "snoozedUntil">, now: number): boolean {
+  return item.snoozedUntil !== null && item.snoozedUntil > now;
+}
+
+/** The return label for a snoozed item, like "in 3h", or null when it is not snoozed at `now`. */
+export function snoozedReturnLabel(item: Pick<Item, "snoozedUntil">, now: number): string | null {
+  return isSnoozed(item, now) ? untilLabel(item.snoozedUntil as number, now) : null;
+}
+
+/** Shown in the Snoozed list when a snapshot row's return time has since passed. */
+export const SNOOZED_OVERDUE_LABEL = "Return due";
+
+/**
+ * The Snoozed list label for one snapshot row at `now`: "Returns in 3h" while its return
+ * time is still ahead, or the overdue label once that time has passed. A row from the
+ * snapshot that hid the card keeps its label here until a refresh replaces the snapshot,
+ * so an expiry between refreshes never makes the card vanish from everywhere at once.
+ * Null only when the item carries no snooze at all.
+ */
+export function snoozedListLabel(item: Pick<Item, "snoozedUntil">, now: number): string | null {
+  if (item.snoozedUntil === null) return null;
+  const future = snoozedReturnLabel(item, now);
+  return future === null ? SNOOZED_OVERDUE_LABEL : `Returns ${future}`;
+}
+
 export interface Board {
   columns: Column[];
+  /** Cards snoozed into the future, soonest return first. They sit in no column while snoozed. */
+  snoozed: Item[];
   /** Every bot that owns a visible item, for the filter picker. */
   bots: string[];
   /** The chosen bots that own a visible item. Empty means every bot is shown. */
@@ -1214,14 +1246,23 @@ export function buildBoard(
   items: Item[],
   options: {
     now: number;
+    /**
+     * The instant snooze visibility is judged at, for every render from one loaded
+     * payload. Defaults to `now`. The board passes the payload load instant here so a
+     * local redraw after a return time passes cannot resurrect the card from the old
+     * snapshot; only the next refresh, which replaces both, brings it back.
+     */
+    snoozeNow?: number;
     bots?: readonly string[];
     doneClear?: DoneClearState | null;
     columnSettings?: ColumnSettings | null;
   },
 ): Board {
+  const snoozeNow = options.snoozeNow ?? options.now;
   // Dependencies resolve against the full loaded list first, so a prerequisite still counts
   // when the bot filter, a hidden bot or column, or a Done clear takes it out of view.
-  const dependencies = resolveDependencies(items, options.now);
+  // Their snooze state is snooze visibility too, so it shares the comparison instant.
+  const dependencies = resolveDependencies(items, snoozeNow);
   const clear = options.doneClear
     ? checkedDoneClear(options.doneClear.at, options.doneClear.ids, options.now)
     : null;
@@ -1244,6 +1285,18 @@ export function buildBoard(
     : visible;
   // The pick-to-show choice applies first; hidden bots are then taken out even when picked.
   const shown = excludeHiddenBots(picked, options.columnSettings ?? null);
+  // A card snoozed into the future leaves the normal columns and counts, and waits in
+  // its own list instead. An expired or cleared snooze is no snooze at all, so the card
+  // is back in its column at the next build with no clearing step on the board.
+  const snoozed = shown
+    .filter((item) => isSnoozed(item, snoozeNow))
+    .sort(
+      (a, b) =>
+        (a.snoozedUntil as number) - (b.snoozedUntil as number) ||
+        b.changedAt - a.changedAt ||
+        a.id.localeCompare(b.id),
+    );
+  const unsnoozed = shown.filter((item) => !isSnoozed(item, snoozeNow));
   const byKey = new Map<ColumnKey, Column>(
     COLUMNS.map(({ key, title }) => [
       key,
@@ -1252,7 +1305,7 @@ export function buildBoard(
         title,
         items:
           key === "planned"
-            ? shown
+            ? unsnoozed
                 .filter((item) => columnFor(item.status) === key)
                 .sort((a, b) => {
                   // Planned only: Ready-next cards first, then the rest, each in recommended order.
@@ -1263,7 +1316,7 @@ export function buildBoard(
                   if (recommended !== 0) return recommended;
                   return b.changedAt - a.changedAt || a.id.localeCompare(b.id);
                 })
-            : shown
+            : unsnoozed
                 .filter((item) => columnFor(item.status) === key)
                 .sort((a, b) => b.changedAt - a.changedAt),
       },
@@ -1276,7 +1329,7 @@ export function buildBoard(
     const column = byKey.get(key as ColumnKey);
     return column ? [column] : [];
   });
-  return { columns, bots, selected, dependencies };
+  return { columns, snoozed, bots, selected, dependencies };
 }
 
 /** Parses the stdout of `orca bot list --json` into bot names. Throws ParseError like parsePage. */

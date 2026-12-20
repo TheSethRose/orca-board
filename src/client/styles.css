@@ -303,6 +303,52 @@ button {
   cursor: pointer;
 }
 
+/* Snoozed list panel: wider than the pickers, one row per snoozed card. */
+.snoozed-panel {
+  width: min(22rem, calc(100vw - var(--space-4)));
+}
+
+.snoozed-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-block: var(--space-1);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.snoozed-row {
+  padding: var(--space-2) var(--space-1);
+  border-bottom: 1px solid var(--line);
+}
+
+.snoozed-row:last-child {
+  border-bottom: none;
+}
+
+.snoozed-title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-body);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.snoozed-meta {
+  margin: 0;
+}
+
+.snoozed-return {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.snoozed-empty {
+  margin: 0;
+  padding: var(--space-2) var(--space-1);
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+}
+
 .updated-group {
   display: flex;
   align-items: center;
@@ -1022,6 +1068,11 @@ button {
   margin-left: auto;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* In the snoozed list the return time follows its label, unlike a card's own time. */
+.snoozed-meta time {
+  margin-left: 0;
 }
 
 .card-blocked {
