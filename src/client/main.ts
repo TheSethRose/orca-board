@@ -82,6 +82,13 @@ const snoozedListEl = document.getElementById("snoozed-list") as HTMLElement;
 
 let items: Item[] = [];
 let loadedAt: number | null = null;
+/**
+ * The instant the current items payload was loaded, used only to judge snooze
+ * visibility. Every render from that payload shares it, so a local redraw cannot
+ * resurrect a card whose snooze expired after the load; the next successful refresh
+ * replaces payload and instant together. List labels keep using the live clock.
+ */
+let snoozedAt: number | null = null;
 let failedAt: number | null = null;
 let bots = initialBots(location.search, readLocal(BOTS_KEY));
 /** The bots the chips show as chosen: `bots` minus names no item has. Empty means All. */
@@ -467,7 +474,13 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
 function renderColumns() {
   const spot = focusSpot();
   const before = document.activeElement;
-  const board = buildBoard(items, { now: Date.now(), bots, doneClear, columnSettings });
+  const board = buildBoard(items, {
+    now: Date.now(),
+    snoozeNow: snoozedAt ?? undefined,
+    bots,
+    doneClear,
+    columnSettings,
+  });
   knownBots = board.bots;
   snoozedItems = board.snoozed;
   snoozedButtonEl.textContent = board.snoozed.length
@@ -672,6 +685,7 @@ async function refresh() {
     if (!body.ok) throw new Error(body.error);
     items = body.items;
     loadedAt = body.fetchedAt;
+    snoozedAt = body.fetchedAt;
     failedAt = null;
     showError(null);
     showWarning(body.warning);

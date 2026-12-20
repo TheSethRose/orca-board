@@ -129,6 +129,65 @@ describe("future snoozes on the board", () => {
     expect(refreshed.snoozed).toEqual([]);
   });
 
+  test("local redraws from the loaded payload keep an expired snooze hidden until refresh", () => {
+    const payload = page([
+      rawSnoozed(now + 60_000),
+      {
+        uid: "itm_normal",
+        number: 41,
+        owner: { name: "atlas" },
+        title: "Normal card",
+        status: "planned",
+        lastActivityAt: now - 2 * HOUR,
+        snoozedUntil: null,
+      },
+      {
+        uid: "itm_done",
+        number: 43,
+        owner: { name: "atlas" },
+        title: "Done card",
+        status: "done",
+        lastActivityAt: now - 1_800_000,
+        closedAt: now - 1_800_000,
+        snoozedUntil: null,
+      },
+    ]);
+    const loaded = buildBoard(payload, { now });
+    expect(columnIds(loaded, "planned")).toEqual(["itm_normal"]);
+    expect(columnIds(loaded, "done")).toEqual(["itm_done"]);
+
+    // The comparison time moves past the return time with no refresh. Redraws from the
+    // same payload judge snooze visibility at the load instant, so the card stays out
+    // of its column and count while the live-clock label reads overdue.
+    const later = now + 2 * 60_000;
+    const filterToggle = buildBoard(payload, { now: later, snoozeNow: now, bots: ["atlas"] });
+    expect(columnIds(filterToggle, "planned")).toEqual(["itm_normal"]);
+    expect(filterToggle.snoozed.map((entry) => entry.id)).toEqual(["itm_snoozed"]);
+    expect(filterToggle.snoozed.map((entry) => snoozedListLabel(entry, later))).toEqual([
+      "Return due",
+    ]);
+    const clearDone = buildBoard(payload, {
+      now: later,
+      snoozeNow: now,
+      doneClear: { at: later, ids: [] },
+    });
+    expect(columnIds(clearDone, "done")).toEqual([]);
+    expect(columnIds(clearDone, "planned")).toEqual(["itm_normal"]);
+    expect(clearDone.snoozed.map((entry) => entry.id)).toEqual(["itm_snoozed"]);
+
+    // Control: judging snooze visibility at the later time would wrongly restore it here.
+    const liveClock = buildBoard(payload, { now: later });
+    expect(columnIds(liveClock, "planned")?.sort()).toEqual(["itm_normal", "itm_snoozed"]);
+
+    // A refreshed payload replaces payload and comparison instant together.
+    const refreshed = buildBoard(page([rawSnoozed(now + 60_000)]), {
+      now: later,
+      snoozeNow: later,
+    });
+    expect(columnIds(refreshed, "planned")).toEqual(["itm_snoozed"]);
+    expect(refreshed.snoozed).toEqual([]);
+  });
+
   test("a snoozed card still counts as an unfinished prerequisite", () => {
     const blocker = item({
       id: "blocker",

@@ -1224,14 +1224,23 @@ export function buildBoard(
   items: Item[],
   options: {
     now: number;
+    /**
+     * The instant snooze visibility is judged at, for every render from one loaded
+     * payload. Defaults to `now`. The board passes the payload load instant here so a
+     * local redraw after a return time passes cannot resurrect the card from the old
+     * snapshot; only the next refresh, which replaces both, brings it back.
+     */
+    snoozeNow?: number;
     bots?: readonly string[];
     doneClear?: DoneClearState | null;
     columnSettings?: ColumnSettings | null;
   },
 ): Board {
+  const snoozeNow = options.snoozeNow ?? options.now;
   // Dependencies resolve against the full loaded list first, so a prerequisite still counts
   // when the bot filter, a hidden bot or column, or a Done clear takes it out of view.
-  const dependencies = resolveDependencies(items, options.now);
+  // Their snooze state is snooze visibility too, so it shares the comparison instant.
+  const dependencies = resolveDependencies(items, snoozeNow);
   const clear = options.doneClear
     ? checkedDoneClear(options.doneClear.at, options.doneClear.ids, options.now)
     : null;
@@ -1258,14 +1267,14 @@ export function buildBoard(
   // its own list instead. An expired or cleared snooze is no snooze at all, so the card
   // is back in its column at the next build with no clearing step on the board.
   const snoozed = shown
-    .filter((item) => isSnoozed(item, options.now))
+    .filter((item) => isSnoozed(item, snoozeNow))
     .sort(
       (a, b) =>
         (a.snoozedUntil as number) - (b.snoozedUntil as number) ||
         b.changedAt - a.changedAt ||
         a.id.localeCompare(b.id),
     );
-  const unsnoozed = shown.filter((item) => !isSnoozed(item, options.now));
+  const unsnoozed = shown.filter((item) => !isSnoozed(item, snoozeNow));
   const byKey = new Map<ColumnKey, Column>(
     COLUMNS.map(({ key, title }) => [
       key,
