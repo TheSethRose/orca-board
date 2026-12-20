@@ -372,28 +372,69 @@ export function isStoredAttachmentPath(path: string): boolean {
   return UPLOAD_ID.test(parts[store + 1] ?? "") && !!name && name !== ".upload.part";
 }
 
+/** One `@path` reference in comment text: its span and the path it names. */
+interface RefSpan {
+  start: number;
+  end: number;
+  path: string;
+}
+
 /**
- * `@path` file references in comment text, in text order: quoted forms, store-layout paths
- * (whose directories may contain spaces), then bare tokens. Only committed store paths
- * survive the caller's check; duplicates are dropped there.
+ * Every file-reference span in comment text, in text order and never overlapping.
+ * Quoted references are consumed as one unit anywhere in the text. Unquoted
+ * references count only on lines that start with the reference — the form the
+ * host appends after the comment body — so a path mentioned mid-sentence in
+ * prose is never a reference. Within such a line, store-layout paths (whose
+ * directories may contain spaces) win over bare tokens on the same span.
  */
-function fileRefsOf(text: string): string[] {
-  const found: { at: number; path: string }[] = [];
+function refSpansOf(text: string): RefSpan[] {
+  const spans: RefSpan[] = [];
   for (const match of text.matchAll(/@"((?:\\.|[^"])*)"|@'([^']*)'/g)) {
-    found.push({ at: match.index, path: (match[1] ?? match[2] ?? "").replace(/\\"/g, '"') });
+    spans.push({
+      start: match.index,
+      end: match.index + match[0].length,
+      path: (match[1] ?? match[2] ?? "").replace(/\\"/g, '"'),
+    });
   }
-  // A store layout reference starts at a path root right after the @, so a
-  // capture never spans prose words before the path ("ask @sam about /…").
   const layout =
     /(?:^|\s)@((?:~|\/|[A-Za-z]:[\\/])[A-Za-z0-9_.\-\\/ ]*agent-session-attachments[\\/][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\\/][^\s"'\n]+)/gi;
-  for (const match of text.matchAll(layout)) {
-    found.push({ at: match.index, path: match[1] as string });
+  let offset = 0;
+  for (const line of text.split("\n")) {
+    const first = line.search(/\S/);
+    if (first >= 0 && line[first] === "@" && line[first + 1] !== '"' && line[first + 1] !== "'") {
+      for (const match of line.matchAll(layout)) {
+        const path = match[1] as string;
+        const start = offset + match.index + match[0].indexOf("@");
+        spans.push({ start, end: start + 1 + path.length, path });
+      }
+      for (const match of line.matchAll(/@(\S+)/g)) {
+        spans.push({
+          start: offset + match.index,
+          end: offset + match.index + match[0].length,
+          path: match[1] as string,
+        });
+      }
+    }
+    offset += line.length + 1;
   }
-  for (const match of text.matchAll(/@(\S+)/g)) {
-    found.push({ at: match.index, path: match[1] as string });
+  spans.sort((a, b) => a.start - b.start || b.end - b.start - (a.end - a.start));
+  const kept: RefSpan[] = [];
+  let coveredUntil = -1;
+  for (const span of spans) {
+    if (span.start >= coveredUntil) {
+      kept.push(span);
+      coveredUntil = span.end;
+    }
   }
-  found.sort((a, b) => a.at - b.at);
-  return found.map((entry) => entry.path);
+  return kept;
+}
+
+/**
+ * `@path` file references in comment text, in text order. Only committed store
+ * paths survive the caller's check; duplicates are dropped there.
+ */
+function fileRefsOf(text: string): string[] {
+  return refSpansOf(text).map((span) => span.path);
 }
 
 /** A display name: the last path segment, control characters removed. */
@@ -465,35 +506,26 @@ function attachmentsOf(eventId: string, data: Raw): DetailAttachment[] {
 /**
  * The comment text with committed store references removed: a reference whose file already
  * shows beside the comment (as a download row, or as an image the host attached from
- * metadata) never renders as text. References to anything else stay exactly as written,
- * and when nothing is removed the text comes back byte-identical; only the ends and blank
- * runs left by a removal are tidied. A store layout reference must start at a path root
- * right after the @, so prose mentioning a path keeps its words.
+ * metadata) never renders as text. Only the matched spans are removed — surrounding
+ * prose, including its whitespace, stays byte-identical — apart from the blank run or
+ * stranded end whitespace a removal itself creates at its own site.
  */
 function withoutFileRefs(text: string, paths: ReadonlySet<string>): string {
-  let removed = false;
-  const drop = (path: string) => {
-    if (!paths.has(path)) return path;
-    removed = true;
-    return "";
-  };
-  const quoted = text.replace(
-    /@"((?:\\.|[^"])*)"|@'([^']*)'/g,
-    (match, double: string | undefined, single: string | undefined) =>
-      drop((double ?? single ?? "").replace(/\\"/g, '"')) === "" ? "" : match,
-  );
-  const layout = quoted.replace(
-    /(^|\s)@((?:~|\/|[A-Za-z]:[\\/])[A-Za-z0-9_.\-\\/ ]*agent-session-attachments[\\/][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\\/][^\s"'\n]+)/gi,
-    (match: string, before: string, path: string) => (drop(path) === "" ? before : match),
-  );
-  const bare = layout.replace(/@(\S+)/g, (match, path: string) => (drop(path) === "" ? "" : match));
-  if (!removed) return text;
-  return bare
-    .split("\n")
-    .map((line) => line.trimEnd())
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  const spans = refSpansOf(text).filter((span) => paths.has(span.path));
+  if (!spans.length) return text;
+  let out = text;
+  for (const span of [...spans].reverse()) {
+    out = out.slice(0, span.start) + out.slice(span.end);
+    const at = span.start;
+    let runStart = at;
+    while (runStart > 0 && out[runStart - 1] === "\n") runStart--;
+    let runEnd = at;
+    while (runEnd < out.length && out[runEnd] === "\n") runEnd++;
+    if (runEnd - runStart > 2) out = out.slice(0, runStart) + "\n\n" + out.slice(runEnd);
+    if (out.slice(at).trim() === "") out = out.slice(0, at).replace(/\s+$/, "");
+    else if (out.slice(0, at).trim() === "") out = out.slice(at).replace(/^\s+/, "");
+  }
+  return out;
 }
 
 /** The attachment with this id anywhere in the detail's history, or null when none matches. */

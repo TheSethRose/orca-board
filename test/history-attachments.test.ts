@@ -264,6 +264,62 @@ describe("file references and names", () => {
     expect(row.textContent).not.toContain("agent-session-attachments");
   });
 
+  test("a prose sentence mentioning a store path stays intact with no download row", () => {
+    const prosePath = `${STORE}/11111111-2222-4333-8444-555555555555/probe.txt`;
+    const text = `Ask @/tmp then read ${prosePath} before posting`;
+    const item = parseItemDetail(
+      envelope([
+        {
+          id: "e5",
+          kind: "commented",
+          actor: { kind: "bot", botId: "bot_atlas" },
+          data: { text },
+          at: 1_700_000_000_000,
+        },
+      ]),
+    );
+    expect(item.history[0]?.text).toBe(text);
+    expect(item.history[0]?.attachments).toBeUndefined();
+  });
+
+  test("a quoted reference without spaces is one download row, not two", () => {
+    const bare = "/tmp/agent-session-attachments/11111111-2222-4333-8444-555555555555/probe.txt";
+    const item = parseItemDetail(
+      envelope([
+        {
+          id: "e5",
+          kind: "commented",
+          actor: { kind: "bot", botId: "bot_atlas" },
+          data: { text: `See @"${bare}" now` },
+          at: 1_700_000_000_000,
+        },
+      ]),
+    );
+    expect(item.history[0]?.attachments).toEqual([
+      { id: "e5__0", kind: "file", name: "probe.txt", path: bare, type: "text/plain", bytes: null },
+    ]);
+    expect(item.history[0]?.text).toBe("See  now");
+  });
+
+  test("stripping a real reference leaves surrounding prose whitespace untouched", () => {
+    const text = `First line.  \n\n\nSecond paragraph stays.  \n\n@${LOG_PATH}\n\n\nThird line.  \n`;
+    const item = parseItemDetail(
+      envelope([
+        {
+          id: "e5",
+          kind: "commented",
+          actor: { kind: "bot", botId: "bot_atlas" },
+          data: { text },
+          at: 1_700_000_000_000,
+        },
+      ]),
+    );
+    expect(item.history[0]?.attachments?.map((a) => a.name)).toEqual(["run.log"]);
+    expect(item.history[0]?.text).toBe(
+      "First line.  \n\n\nSecond paragraph stays.  \n\nThird line.  \n",
+    );
+  });
+
   test("markup in a file name renders as literal text", () => {
     const evilFile = `<img src=x onerror=alert(1)>.txt`;
     const evilImage = `<b>bold</b>.png`;
