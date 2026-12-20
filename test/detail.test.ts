@@ -114,6 +114,14 @@ describe("parseItemDetail", () => {
         text: "**Both drafts** are ready in `drafts.md`.\n\nWhich headline? (Option A / Option B)",
       },
       {
+        id: "e7",
+        kind: "comment",
+        author: "atlas",
+        authorKind: "bot",
+        at: 1799999730000,
+        text: "**Both options** are drafted in `drafts.md`, and the short one fits the hero on one line. The long one reads better out loud but pushes the choices below the fold, so the hero needs more height and the call to action moves down on small screens.\n\n- Keep the short headline in the hero\n- Use the long one in the email\n- [ ] Check contrast on the new button\n- [x] Confirm the tracking plan\n\n```\nhero-short\nhero-long\n```\n\nSee [the draft PR](https://github.com/acme/web/pull/214) for both versions side by side, with screenshots from the last review round and the mobile fits noted inline.",
+      },
+      {
         id: "e6",
         kind: "status",
         author: "atlas",
@@ -340,7 +348,8 @@ describe("readDetailFixture", () => {
     const item = readDetailFixture(text, "itm_101", 1799999760000 + 1000);
     expect(item.changedAt).toBe(1799999761000);
     expect(item.history.map((h) => h.at)).toEqual([
-      1799913361000, 1799920001000, 1799930001000, 1799940001000, 1799999701000, 1799999761000,
+      1799913361000, 1799920001000, 1799930001000, 1799940001000, 1799999701000, 1799999731000,
+      1799999761000,
     ]);
   });
 

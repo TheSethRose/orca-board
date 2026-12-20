@@ -52,7 +52,7 @@ describe("GET /api/items/:uid", () => {
     const json = JSON.parse(body);
     expect(json.ok).toBe(true);
     expect(json.item.id).toBe("itm_101");
-    expect(json.item.history.length).toBe(6);
+    expect(json.item.history.length).toBe(7);
   });
 
   test("resolves the Depends on chain against the full fixture list", async () => {
