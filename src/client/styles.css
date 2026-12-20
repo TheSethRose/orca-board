@@ -158,10 +158,24 @@ button {
 }
 
 .bar h1 {
+  order: 1;
   margin: 0 auto 0 0;
   font-size: var(--text-lg);
   font-weight: 650;
   letter-spacing: -0.01em;
+}
+
+/* Phone header wrappers: no box of their own above the phone breakpoint, so the
+   desktop header keeps today's order and spacing (the order rules for the bot
+   chips, search, controls and updated line restore it). At phone widths each
+   wrapper is one row: title/search, controls, then bot chips. */
+.bar-top,
+.bar-controls {
+  display: contents;
+}
+
+.filter {
+  order: 2;
 }
 
 .filter[data-slot="toggle-group"] {
@@ -235,6 +249,39 @@ button {
 .button-primary:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+/* Desktop header order inside the phone wrappers (see .bar-top above). */
+#decisions-open {
+  order: 4;
+}
+
+#stale-open {
+  order: 5;
+}
+
+#orphans-open {
+  order: 6;
+}
+
+#messages-open {
+  order: 7;
+}
+
+#columns-open {
+  order: 8;
+}
+
+#hide-bots-open {
+  order: 9;
+}
+
+#snoozed-open {
+  order: 10;
+}
+
+#new-card-open {
+  order: 11;
 }
 
 .saved-notice {
@@ -350,6 +397,7 @@ button {
 }
 
 .updated-group {
+  order: 12;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -2293,19 +2341,93 @@ button {
     padding: var(--space-3) var(--space-4);
   }
 
-  .filter {
-    flex-basis: 100%;
+  /* Phone header rows: title with the updated line at its right, search full
+     width under it, then one sideways-scrolling controls row and one
+     sideways-scrolling bot-chip row. The board itself keeps today's stacked
+     single-column layout below (see .board here), so the first column starts
+     right under the header with no page-level sideways scrolling. */
+  .bar-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    width: 100%;
+    order: 1;
+  }
+
+  .bar-top h1 {
+    margin: 0;
+  }
+
+  .bar-top .updated-group {
     order: 2;
+    margin-left: auto;
   }
 
-  .updated-group {
-    flex-basis: 100%;
-    order: 3;
-  }
-
-  .updated {
-    text-align: left;
+  .bar-top .updated {
     min-width: 0;
+    text-align: right;
+  }
+
+  .bar-top .search {
+    order: 3;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .bar-controls {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: var(--space-2);
+    width: 100%;
+    order: 2;
+    overflow-x: auto;
+    padding-block: var(--space-1);
+    margin-block: calc(-1 * var(--space-1));
+    scrollbar-width: none;
+  }
+
+  .bar-controls::-webkit-scrollbar,
+  #bot-filter::-webkit-scrollbar {
+    display: none;
+  }
+
+  .bar-controls > * {
+    flex: none;
+  }
+
+  /* New card leads the controls row, so it stays visible without scrolling the row. */
+  #new-card-open {
+    order: -1;
+  }
+
+  #bot-filter {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: var(--space-2);
+    width: 100%;
+    order: 3;
+    overflow-x: auto;
+    padding-block: var(--space-1);
+    margin-block: calc(-1 * var(--space-1));
+    scrollbar-width: none;
+  }
+
+  #bot-filter > * {
+    flex: none;
+  }
+
+  /* Empty columns take one short line at phone width, not the tall dashed box. */
+  .empty {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .empty-icon {
+    width: var(--icon-md);
+    height: var(--icon-md);
   }
 
   .alert,
@@ -2890,6 +3012,7 @@ button {
    under the box like the Columns and Hide bots pickers. */
 
 .search {
+  order: 3;
   position: relative;
   flex: 0 1 18rem;
   min-width: 12rem;
@@ -3254,5 +3377,260 @@ button {
 @media (pointer: coarse) {
   .worker-report-toggle {
     min-height: var(--control-height-coarse);
+  }
+}
+
+/* Phone windows (item 75, windows slice) at the shared 760px phone breakpoint
+   from the header slice. Nothing here applies above it, so desktop windows keep
+   today's sizes, close placement and two-column details layout. At phone widths
+   the card details become a full-screen sheet: fixed to the viewport rather than
+   the document-centred desktop box, square corners, safe-area padding on every
+   edge, and no scrollbars of its own. The head is the dialog grid's first row,
+   outside the scrolling body, and sticky within the sheet, so the close button
+   stays at the top while the body scrolls vertically only. The details and
+   history column stacks above the messages column in the same single column
+   (the DOM order already puts history inside the main column first). */
+@media (max-width: 760px) {
+  .detail[data-slot="dialog-content"]:not(.new-card-dialog),
+  .detail[data-slot="dialog-content"].detail-wide:not(.new-card-dialog) {
+    position: fixed;
+    inset: 0;
+    width: auto;
+    max-width: none;
+    height: auto;
+    max-height: none;
+    margin: 0;
+    overflow: hidden;
+    border: 0;
+    border-radius: 0;
+    padding-top: calc(var(--space-4) + env(safe-area-inset-top, 0px));
+    padding-right: calc(var(--space-4) + env(safe-area-inset-right, 0px));
+    padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
+    padding-left: calc(var(--space-4) + env(safe-area-inset-left, 0px));
+  }
+
+  .detail-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--surface);
+  }
+
+  .detail-body {
+    overflow-x: hidden;
+    min-width: 0;
+  }
+
+  .detail-layout {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .detail-body,
+  .detail-layout,
+  .detail-main,
+  .detail-messages,
+  .detail-section,
+  .detail .markdown {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .detail .markdown pre {
+    max-width: 100%;
+  }
+
+  .detail-title {
+    min-width: 0;
+  }
+
+  /* New card: bounded by the viewport with margins, the form scrolls inside the
+     dialog, and its head sticks to the top of that scroll area. */
+  .new-card-dialog[data-slot="dialog-content"] {
+    grid-template-rows: minmax(0, 1fr);
+    width: calc(100vw - 2 * var(--space-4));
+    max-width: calc(100vw - 2 * var(--space-4));
+    max-height: calc(100dvh - 2 * var(--space-4));
+    overflow: hidden;
+  }
+
+  .new-card-form {
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .new-card-dialog .detail-head {
+    padding-block: var(--space-1) var(--space-2);
+  }
+
+  .form-actions {
+    flex-wrap: wrap;
+  }
+
+  /* Answer controls and question rows wrap inside the card or sheet. */
+  .answer-controls,
+  .answer-form,
+  .question-block {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .answer-option {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+
+  .question-option-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* Fix round 1 add-on: inside the phone sheet the attachment file row spans
+     the full content width (the name truncates with an ellipsis inside it;
+     the download link, icon, and size label stay put), answer options stack
+     full width, and the answer form stacks with the input on its own
+     full-width row and Submit full width beneath it, centered. Scoped to
+     the sheet; answer controls on board cards keep today's inline layout. */
+  .detail .attachment-file {
+    display: flex;
+    align-self: stretch;
+  }
+
+  .detail .attachment-file-size {
+    flex: none;
+  }
+
+  .detail .answer-options {
+    flex-direction: column;
+  }
+
+  .detail .answer-option {
+    width: 100%;
+  }
+
+  .detail .answer-form {
+    flex-direction: column;
+  }
+
+  .detail .answer-text {
+    flex: none;
+    width: 100%;
+  }
+
+  .detail .answer-submit {
+    width: 100%;
+    justify-content: center;
+  }
+
+  /* Long words in meta, event and message rows shrink instead of widening the sheet. */
+  .detail-meta > *,
+  .event-head > *,
+  .message-route > * {
+    min-width: 0;
+  }
+
+  .event-who,
+  .message-from {
+    overflow-wrap: anywhere;
+  }
+
+  /* Overlay panels and views stay inside the phone viewport with margins; their
+     lists keep scrolling internally as they do on desktop. */
+  .messages-panel {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .search-panel {
+    width: calc(100vw - 2 * var(--space-4));
+    max-width: calc(100vw - 2 * var(--space-4));
+    /* The panel starts below the search input (about 116px from the top at
+       phone widths: header padding, title row, search row). Cap its height
+       to the space left under the input so a long result list scrolls inside
+       the panel instead of running past the bottom of the screen. The input
+       stays visible above it. */
+    max-height: calc(100dvh - 9rem - env(safe-area-inset-bottom, 0px));
+  }
+
+  .columns-panel {
+    min-width: 0;
+    max-width: calc(100vw - 2 * var(--space-4));
+  }
+
+  .snoozed-panel {
+    width: min(22rem, calc(100vw - 2 * var(--space-4)));
+  }
+
+  .column-choice > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* List views fill the phone screen like the details sheet (fix round 1):
+     the view is fixed to the viewport, its head row with the close button
+     stays at the top, and only the list scrolls inside it. The board is
+     hidden while a view is open, so with the view out of flow the page
+     behind has nothing to scroll. z-index 45 sits above the header and the
+     z-40 panels but below the z-50 dialogs, so a row can still open card
+     details over the view. */
+  .decisions-view,
+  .stale-view,
+  .orphans-view {
+    position: fixed;
+    inset: 0;
+    z-index: 45;
+    max-width: none;
+    margin: 0;
+    overflow: hidden;
+    background: var(--bg);
+    padding: var(--space-4);
+    padding-top: calc(var(--space-4) + env(safe-area-inset-top, 0px));
+    padding-right: calc(var(--space-4) + env(safe-area-inset-right, 0px));
+    padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
+    padding-left: calc(var(--space-4) + env(safe-area-inset-left, 0px));
+  }
+
+  .decisions-head,
+  .stale-head,
+  .orphans-head,
+  .stale-days-control {
+    flex: none;
+  }
+
+  .decisions-list,
+  .stale-list,
+  .orphans-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .decisions-head > div,
+  .stale-head > div,
+  .orphans-head > div {
+    min-width: 0;
+  }
+
+  .decision-row,
+  .stale-row {
+    min-width: 0;
+  }
+
+  /* Attachment lightbox: the image and its close button stay on screen. */
+  .image-view {
+    padding: var(--space-4);
+  }
+
+  .image-view-img {
+    max-width: calc(100vw - 2 * var(--space-4));
+    max-height: calc(100dvh - 2 * var(--space-4));
+  }
+
+  .image-view-close {
+    top: calc(var(--space-4) + env(safe-area-inset-top, 0px));
+    right: calc(var(--space-4) + env(safe-area-inset-right, 0px));
   }
 }

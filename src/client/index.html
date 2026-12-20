@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <title>Orca board</title>
     <link rel="stylesheet" href="./styles.css" />
@@ -10,64 +10,68 @@
   </head>
   <body>
     <header class="bar">
-      <h1>Orca board</h1>
+      <div class="bar-top">
+        <h1>Orca board</h1>
+        <div class="search">
+          <label class="sr-only" for="board-search">Search finished and open work</label>
+          <input
+            id="board-search"
+            class="search-input"
+            type="search"
+            placeholder="Search title, number, bot, or PR"
+            autocomplete="off"
+          />
+          <div class="search-panel" id="search-panel" hidden>
+            <p class="search-state" id="search-state" hidden></p>
+            <div class="search-list" id="search-list"></div>
+          </div>
+        </div>
+        <span class="updated-group">
+          <p class="updated" id="updated" aria-live="off"></p>
+          <button
+            type="button"
+            class="refresh-button"
+            id="board-refresh"
+            aria-label="Refresh board"
+          ></button>
+        </span>
+      </div>
+      <div class="bar-controls">
+        <button
+          type="button"
+          class="button-secondary decisions-open"
+          id="decisions-open"
+          aria-label="Decisions, 0 items need you"
+        >
+          <span>Decisions</span><span class="decisions-count" id="decisions-count">0</span>
+        </button>
+        <button
+          type="button"
+          class="button-secondary stale-open-button"
+          id="stale-open"
+          aria-label="Stale, 0 items"
+        >
+          <span>Stale</span><span class="stale-count" id="stale-count">0</span>
+        </button>
+        <button
+          type="button"
+          class="button-secondary orphans-open"
+          id="orphans-open"
+          aria-label="Workers without a card, checking; not yet known"
+        >
+          <span>Workers without a card</span><span class="orphans-count" id="orphans-count">…</span>
+        </button>
+        <button type="button" class="button-secondary messages-button" id="messages-open">
+          Messages
+        </button>
+        <button type="button" class="button-secondary" id="columns-open">Columns</button>
+        <button type="button" class="button-secondary" id="hide-bots-open">Hide bots</button>
+        <button type="button" class="button-secondary" id="snoozed-open">Snoozed</button>
+        <button type="button" class="new-card-button" id="new-card-open">New card</button>
+      </div>
       <ui-toggle-group id="bot-filter" class="filter" multiple aria-label="Bots">
         <ui-toggle value="*"><button type="button" class="chip">All</button></ui-toggle>
       </ui-toggle-group>
-      <div class="search">
-        <label class="sr-only" for="board-search">Search finished and open work</label>
-        <input
-          id="board-search"
-          class="search-input"
-          type="search"
-          placeholder="Search title, number, bot, or PR"
-          autocomplete="off"
-        />
-        <div class="search-panel" id="search-panel" hidden>
-          <p class="search-state" id="search-state" hidden></p>
-          <div class="search-list" id="search-list"></div>
-        </div>
-      </div>
-      <button
-        type="button"
-        class="button-secondary decisions-open"
-        id="decisions-open"
-        aria-label="Decisions, 0 items need you"
-      >
-        <span>Decisions</span><span class="decisions-count" id="decisions-count">0</span>
-      </button>
-      <button
-        type="button"
-        class="button-secondary stale-open-button"
-        id="stale-open"
-        aria-label="Stale, 0 items"
-      >
-        <span>Stale</span><span class="stale-count" id="stale-count">0</span>
-      </button>
-      <button
-        type="button"
-        class="button-secondary orphans-open"
-        id="orphans-open"
-        aria-label="Workers without a card, checking; not yet known"
-      >
-        <span>Workers without a card</span><span class="orphans-count" id="orphans-count">…</span>
-      </button>
-      <button type="button" class="button-secondary messages-button" id="messages-open">
-        Messages
-      </button>
-      <button type="button" class="button-secondary" id="columns-open">Columns</button>
-      <button type="button" class="button-secondary" id="hide-bots-open">Hide bots</button>
-      <button type="button" class="button-secondary" id="snoozed-open">Snoozed</button>
-      <button type="button" class="new-card-button" id="new-card-open">New card</button>
-      <span class="updated-group">
-        <p class="updated" id="updated" aria-live="off"></p>
-        <button
-          type="button"
-          class="refresh-button"
-          id="board-refresh"
-          aria-label="Refresh board"
-        ></button>
-      </span>
     </header>
     <div class="columns-panel" id="columns-panel" tabindex="-1" hidden>
       <h2 class="columns-panel-title">Columns</h2>
