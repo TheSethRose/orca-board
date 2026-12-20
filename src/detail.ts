@@ -83,6 +83,12 @@ export interface ItemDetail {
   /** Set only when someone other than the owner holds the item. */
   assignee: string | null;
   changedAt: number | null;
+  /**
+   * Why the item finished, from the detail item's `closeNote` field, when the
+   * reply carries one. Optional so details built from a list payload (no
+   * detail reply behind them) simply carry none.
+   */
+  closeNote?: string | null;
   doneMeans: string | null;
   description: string | null;
   /** The Depends on chain resolved against the full list, or against no list when read alone. */
@@ -679,6 +685,7 @@ export function parseItemDetail(stdout: string): ItemDetail {
     owner: item.owner,
     assignee: item.assignee,
     changedAt: item.changedAt || null,
+    closeNote: str(rawItem.closeNote),
     doneMeans: item.doneMeans,
     description: str(rawItem.description),
     // Read alone there is no list to resolve against; the server re-resolves for the reply.

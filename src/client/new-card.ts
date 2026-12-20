@@ -6,77 +6,291 @@ type Dialog = HTMLElement & {
   api: { open: () => unknown; close: () => unknown };
 };
 
-const dialogEl = document.getElementById("new-card") as Dialog;
-const openButton = document.getElementById("new-card-open") as HTMLButtonElement;
-const formEl = document.getElementById("new-card-form") as HTMLFormElement;
-const titleEl = document.getElementById("new-card-title") as HTMLInputElement;
-const detailsEl = document.getElementById("new-card-details") as HTMLTextAreaElement;
-const errorEl = document.getElementById("new-card-error") as HTMLElement;
-const submitEl = document.getElementById("new-card-submit") as HTMLButtonElement;
-const cancelEl = document.getElementById("new-card-cancel") as HTMLButtonElement;
-const closeEl = document.getElementById("new-card-close") as HTMLButtonElement;
-const lockable: HTMLElement[] = [titleEl, detailsEl, submitEl, cancelEl, closeEl];
+/** The bot a new card goes to by default, matching the server's default. */
+export const NEW_CARD_DEFAULT_BOT = "Chief";
 
-(document.getElementById("new-card-close") as HTMLElement).innerHTML = CLOSE_ICON;
+/** The default done-means text for a Chief card, matching the server's default. */
+export const NEW_CARD_CHIEF_DONE_MEANS = "Chief routes it and links the work";
 
-let saving = false;
-
-/** Locks every control while a save runs, so the dialog cannot be dismissed mid-save. */
-function setLocked(locked: boolean) {
-  for (const el of lockable) el.toggleAttribute("disabled", locked);
-  if (locked) dialogEl.setAttribute("dismissible", "false");
-  else dialogEl.removeAttribute("dismissible");
+/** The form's elements, by their index.html ids. */
+export interface NewCardElements {
+  dialog: Dialog;
+  openButton: HTMLButtonElement;
+  form: HTMLFormElement;
+  title: HTMLInputElement;
+  bot: HTMLInputElement;
+  botList: HTMLElement;
+  details: HTMLTextAreaElement;
+  doneMeans: HTMLInputElement;
+  error: HTMLElement;
+  submit: HTMLButtonElement;
+  cancel: HTMLButtonElement;
+  close: HTMLButtonElement;
 }
 
-function showError(message: string | null) {
-  errorEl.hidden = message === null;
-  errorEl.textContent = message ?? "";
+/** What the form reads from the board, supplied by the board module. */
+export interface NewCardDeps extends NewCardElements {
+  /** Runs after a successful save, with its notice. */
+  onSaved: (message: string) => void;
+  /** Runs after a save the server could not confirm, when the board behind the modal should refresh. */
+  onUncertain: () => void;
+  /** The board's known bots, the same list the header filter uses. Chief is always offered. */
+  getKnownBots?: () => readonly string[];
+  /** The save call, or the page's fetch when omitted. */
+  fetchFn?: typeof fetch;
+  /** Makes the save key for a new save attempt, or a random one when omitted. */
+  makeKey?: () => string;
+}
+
+/** The fields as sent in one save body, minus the key itself. */
+interface SentFields {
+  title: string;
+  details: string;
+  bot: string;
+  doneMeans: string;
+}
+
+function sameFields(a: SentFields, b: SentFields): boolean {
+  return (
+    a.title === b.title && a.details === b.details && a.bot === b.bot && a.doneMeans === b.doneMeans
+  );
+}
+
+function makeSaveKey(): string {
+  const cryptoObject = globalThis.crypto;
+  if (cryptoObject?.randomUUID) return cryptoObject.randomUUID();
+  if (cryptoObject?.getRandomValues) {
+    const bytes = new Uint8Array(16);
+    cryptoObject.getRandomValues(bytes);
+    return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+  return `save-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 /**
- * Wires the New card button and modal. `onSaved` runs after a successful save, with its
- * notice. `onUncertain` runs after a save the server could not confirm, when the board
- * behind the modal should refresh so the user can see whether the card landed.
+ * Wires the New card button and form. All state lives here so the form can be
+ * driven in tests. A bot choice and its done-means text belong to this one
+ * save: opening the form again starts from Chief and the default text, and
+ * nothing here is stored for the next card.
+ *
+ * The done-means field starts on the default text for the chosen bot. While
+ * that text is untouched, changing the bot swaps in that bot's default text;
+ * once the user edits it, bot changes leave it alone. A Chief card keeps the
+ * server's exact default text, and another bot gets the same sentence with
+ * its name, so an untouched field never sends Chief's wording to another bot.
+ * Cleared or edited text is sent as entered; the server trims the ends.
+ *
+ * Each save attempt carries a key made when the form is first submitted. A
+ * retry of the same draft reuses that key, so a save whose reply was lost
+ * repeats instead of making a second card or wake. A definite refusal (400
+ * or 409) or a successful save clears the key: the next submit, and the next
+ * time the form opens, starts with a fresh one. Closing the form also clears
+ * it, since reopening is a new form session.
+ *
+ * A key stays tied to the exact fields it was first sent with. If the reply
+ * was lost and the draft is edited before retrying, resubmitting does not
+ * silently reuse the key (the server would refuse it as a different card
+ * under the same key). The form first says the previous save is unconfirmed,
+ * and only an explicit second submit saves the edited draft as a new card
+ * under a fresh key. Retrying the unchanged draft reuses the key as before.
  */
-export function initNewCard(onSaved: (message: string) => void, onUncertain: () => void) {
-  openButton.addEventListener("click", () => {
+export function createNewCard(deps: NewCardDeps) {
+  const lockable: HTMLElement[] = [
+    deps.title,
+    deps.bot,
+    deps.details,
+    deps.doneMeans,
+    deps.submit,
+    deps.cancel,
+    deps.close,
+  ];
+  deps.close.innerHTML = CLOSE_ICON;
+
+  let saving = false;
+  let pendingKey: string | null = null;
+  /** The exact fields the pending key was first sent with, or null when no key is pending. */
+  let pendingFields: SentFields | null = null;
+  /** True between the edited-draft warning and the explicit confirming submit. */
+  let confirmEditedSave = false;
+  /**
+   * Whether the user has typed in the done-means field since the form last seeded it.
+   * Set only by user input and cleared only when the form reseeds for a fresh card,
+   * never inferred from the text: text typed back to the exact default still counts
+   * as edited and is never overwritten by a bot change.
+   */
+  let doneMeansEdited = false;
+
+  /** Locks every control while a save runs, so the dialog cannot be dismissed mid-save. */
+  function setLocked(locked: boolean) {
+    for (const el of lockable) el.toggleAttribute("disabled", locked);
+    if (locked) deps.dialog.setAttribute("dismissible", "false");
+    else deps.dialog.removeAttribute("dismissible");
+  }
+
+  function showError(message: string | null) {
+    deps.error.hidden = message === null;
+    deps.error.textContent = message ?? "";
+  }
+
+  /** The known bots for the picker: the board's list, with Chief always present. */
+  function knownBots(): string[] {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const name of deps.getKnownBots?.() ?? []) {
+      const trimmed = name.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      names.push(trimmed);
+    }
+    if (!names.some((name) => name.toLowerCase() === NEW_CARD_DEFAULT_BOT.toLowerCase())) {
+      names.unshift(NEW_CARD_DEFAULT_BOT);
+    }
+    return names;
+  }
+
+  function refreshBotOptions() {
+    const options = knownBots().map((name) => {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      return option;
+    });
+    deps.botList.replaceChildren(...options);
+  }
+
+  /** The known bot matching this name, in its listed spelling, or null. */
+  function canonicalBot(name: string): string | null {
+    const wanted = name.trim().toLowerCase();
+    if (!wanted) return null;
+    return knownBots().find((candidate) => candidate.toLowerCase() === wanted) ?? null;
+  }
+
+  /** The default done-means wording for this bot name as entered. */
+  function defaultDoneMeans(rawBot: string): string {
+    const entered = rawBot.trim() || NEW_CARD_DEFAULT_BOT;
+    const bot = canonicalBot(entered) ?? entered;
+    return bot.toLowerCase() === NEW_CARD_DEFAULT_BOT.toLowerCase()
+      ? NEW_CARD_CHIEF_DONE_MEANS
+      : `${bot} routes it and links the work`;
+  }
+
+  function resetBotAndDoneMeans() {
+    deps.bot.value = NEW_CARD_DEFAULT_BOT;
+    doneMeansEdited = false;
+    deps.doneMeans.value = NEW_CARD_CHIEF_DONE_MEANS;
+  }
+
+  /** Drops the pending key, its sent-fields snapshot, and any edited-save confirmation. */
+  function clearPendingSave() {
+    pendingKey = null;
+    pendingFields = null;
+    confirmEditedSave = false;
+  }
+
+  /**
+   * Follows the bot with fresh default done-means wording, but only while the
+   * user has not typed in the field since it was seeded. Edited or cleared text
+   * belongs to the user and is never overwritten, even when the edited text
+   * happens to read exactly like a default.
+   */
+  function followBotWithDoneMeans(commit: boolean) {
+    if (doneMeansEdited) return;
+    if (!commit && canonicalBot(deps.bot.value) === null && deps.bot.value.trim() !== "") return;
+    deps.doneMeans.value = defaultDoneMeans(deps.bot.value);
+  }
+
+  deps.doneMeans.addEventListener("input", () => {
+    doneMeansEdited = true;
+  });
+  deps.bot.addEventListener("input", () => followBotWithDoneMeans(false));
+  deps.bot.addEventListener("change", () => followBotWithDoneMeans(true));
+
+  deps.openButton.addEventListener("click", () => {
     showError(null);
-    if (!dialogEl.open) dialogEl.api.open();
+    // Opening is a new form session: a fresh key, and the defaults again.
+    clearPendingSave();
+    refreshBotOptions();
+    resetBotAndDoneMeans();
+    if (!deps.dialog.open) deps.dialog.api.open();
   });
 
-  cancelEl.addEventListener("click", () => {
-    if (!saving) dialogEl.api.close();
+  deps.cancel.addEventListener("click", () => {
+    if (!saving) {
+      clearPendingSave();
+      deps.dialog.api.close();
+    }
   });
 
-  closeEl.addEventListener("click", (event) => {
+  deps.close.addEventListener("click", (event) => {
     if (saving) {
       event.preventDefault();
       event.stopPropagation();
+    } else {
+      clearPendingSave();
     }
   });
 
-  formEl.addEventListener("submit", async (event) => {
+  deps.form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (saving) return;
-    const title = titleEl.value.trim();
+    const title = deps.title.value.trim();
     if (!title) {
       showError("A title is required.");
-      titleEl.focus();
+      deps.title.focus();
       return;
     }
+    const fields: SentFields = {
+      title,
+      details: deps.details.value,
+      bot: deps.bot.value.trim(),
+      doneMeans: deps.doneMeans.value,
+    };
+    if (pendingKey !== null && pendingFields !== null && !sameFields(fields, pendingFields)) {
+      // The draft changed after a save whose reply was lost. Sending it under
+      // the old key would be refused as a different card under the same key,
+      // so the first submit only warns; an explicit second submit saves this
+      // edited draft as a new card under a fresh key.
+      if (!confirmEditedSave) {
+        confirmEditedSave = true;
+        showError(
+          "The previous save could not be confirmed, so that card may already be on the board. " +
+            "Check the board before saving a changed copy. " +
+            "Save again to save this edited draft as a new card.",
+        );
+        return;
+      }
+      pendingKey = deps.makeKey?.() ?? makeSaveKey();
+      pendingFields = fields;
+      confirmEditedSave = false;
+    } else {
+      confirmEditedSave = false;
+      if (pendingKey === null) {
+        pendingKey = deps.makeKey?.() ?? makeSaveKey();
+        pendingFields = fields;
+      }
+    }
+    const idempotencyKey = pendingKey;
     saving = true;
     setLocked(true);
-    submitEl.textContent = "Saving…";
+    deps.submit.textContent = "Saving…";
     showError(null);
     try {
-      const response = await fetch("/api/items", {
+      const init: RequestInit = {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ title, details: detailsEl.value }),
+        body: JSON.stringify({ ...fields, idempotencyKey }),
         cache: "no-store",
-      });
+      };
+      const response = deps.fetchFn
+        ? await deps.fetchFn("/api/items", init)
+        : await fetch("/api/items", init);
       const body = (await response.json().catch(() => null)) as NewCardResponse | null;
       if (!body?.ok) {
+        // A definite refusal is not remembered by the server, so the corrected
+        // or next save gets a fresh key instead of reusing this one. A 409 means
+        // this key already saved a different card: show the refusal once, refresh
+        // the board behind the form, and never retry it on its own.
+        if (response.status === 400 || response.status === 409) clearPendingSave();
         showError(
           body && !body.ok
             ? body.error
@@ -84,22 +298,75 @@ export function initNewCard(onSaved: (message: string) => void, onUncertain: () 
         );
         // The card may already be saved: keep this draft open and refresh the board behind
         // the modal, so checking the board never means trusting a stale list.
-        if (body && !body.ok && body.code === "uncertain") onUncertain();
+        if ((body && !body.ok && body.code === "uncertain") || response.status === 409) {
+          deps.onUncertain();
+        }
         return;
       }
-      formEl.reset();
-      dialogEl.api.close();
-      onSaved(
+      clearPendingSave();
+      const enteredBot = deps.bot.value.trim();
+      deps.form.reset();
+      deps.title.value = "";
+      deps.details.value = "";
+      resetBotAndDoneMeans();
+      deps.dialog.api.close();
+      // The reply names the bot the card actually landed on, in its stored
+      // spelling. That name, not the typed text, is what the notice shows.
+      const recipient =
+        typeof body.bot === "string" && body.bot.trim() !== ""
+          ? body.bot
+          : enteredBot || NEW_CARD_DEFAULT_BOT;
+      deps.onSaved(
         body.woken
-          ? "Saved. Chief has been woken."
-          : "Saved. Chief will pick it up at the next sweep.",
+          ? `Saved for ${recipient}. ${recipient} has been woken.`
+          : `Saved for ${recipient}. ${recipient} will pick it up at the next sweep.`,
       );
     } catch {
+      // The reply may have been lost after the server saved: this same draft
+      // keeps its key, so submitting again repeats that save instead of
+      // making a second card.
       showError("The board server is not reachable. The card was not saved.");
     } finally {
       saving = false;
       setLocked(false);
-      submitEl.textContent = "Save card";
+      deps.submit.textContent = "Save card";
     }
+  });
+
+  refreshBotOptions();
+  resetBotAndDoneMeans();
+
+  return { refreshBotOptions };
+}
+
+/**
+ * Wires the New card button and modal from the page's elements. `onSaved` runs
+ * after a successful save, with its notice. `onUncertain` runs after a save
+ * the server could not confirm, when the board behind the modal should
+ * refresh so the user can see whether the card landed. `getKnownBots` gives
+ * the board's known bots for the picker, the same list the header filter
+ * uses.
+ */
+export function initNewCard(
+  onSaved: (message: string) => void,
+  onUncertain: () => void,
+  getKnownBots?: () => readonly string[],
+) {
+  createNewCard({
+    dialog: document.getElementById("new-card") as Dialog,
+    openButton: document.getElementById("new-card-open") as HTMLButtonElement,
+    form: document.getElementById("new-card-form") as HTMLFormElement,
+    title: document.getElementById("new-card-title") as HTMLInputElement,
+    bot: document.getElementById("new-card-bot") as HTMLInputElement,
+    botList: document.getElementById("new-card-bot-options") as HTMLElement,
+    details: document.getElementById("new-card-details") as HTMLTextAreaElement,
+    doneMeans: document.getElementById("new-card-done-means") as HTMLInputElement,
+    error: document.getElementById("new-card-error") as HTMLElement,
+    submit: document.getElementById("new-card-submit") as HTMLButtonElement,
+    cancel: document.getElementById("new-card-cancel") as HTMLButtonElement,
+    close: document.getElementById("new-card-close") as HTMLButtonElement,
+    onSaved,
+    onUncertain,
+    getKnownBots,
   });
 }

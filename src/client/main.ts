@@ -63,6 +63,7 @@ import {
 } from "./icons";
 import { createMessagesPanel } from "./messages-panel";
 import { initNewCard } from "./new-card";
+import { initSearch } from "./search";
 
 const POLL_MS = 12_000;
 const BOTS_KEY = "orca-board:bots";
@@ -158,6 +159,9 @@ let columnDrag: ColumnDrag | null = null;
 
 /** The global decisions view, wired at startup; renderColumns refreshes its count. */
 let decisionsView: ReturnType<typeof initDecisions> | null = null;
+
+/** The header search, wired at startup; renderColumns refreshes its open results. */
+let searchView: ReturnType<typeof initSearch> | null = null;
 
 function readLocal(key: string): string | null {
   try {
@@ -670,6 +674,13 @@ function renderColumns() {
   // Decisions is optional: its update runs last and can never break this render.
   try {
     decisionsView?.update();
+  } catch {
+    // The view itself also guards its update; this keeps the board rendering regardless.
+  }
+  // Search results refresh the same way: an open panel re-renders from the new
+  // loaded list, and a failure here never breaks the board render.
+  try {
+    searchView?.update();
   } catch {
     // The view itself also guards its update; this keeps the board rendering regardless.
   }
@@ -1447,6 +1458,7 @@ initNewCard(
     refresh();
   },
   () => refresh(),
+  () => knownBots,
 );
 
 // Decisions is an optional add-on view: a failure to start it leaves the board working without it.
@@ -1506,6 +1518,19 @@ try {
 } catch (error) {
   console.error(
     `[orca-board] decisions view unavailable: ${error instanceof Error ? error.message : String(error)}`,
+  );
+}
+
+// Search is an optional add-on like Decisions: a failure to start it leaves the board working without it.
+try {
+  searchView = initSearch({
+    getItems: () => items,
+    openItem: (item) =>
+      openDetail(item, statusDisplayLabel(item.status), () => refresh(), openPrerequisite, items),
+  });
+} catch (error) {
+  console.error(
+    `[orca-board] search unavailable: ${error instanceof Error ? error.message : String(error)}`,
   );
 }
 
