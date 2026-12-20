@@ -30,6 +30,7 @@ import {
   setBotHidden,
   setColumnHidden,
   setPlannedBlockedOpen,
+  snoozedReturnLabel,
   statusDisplayLabel,
   untilLabel,
   waitingOnLabels,
@@ -75,6 +76,9 @@ const columnsListEl = document.getElementById("columns-list") as HTMLElement;
 const hideBotsButtonEl = document.getElementById("hide-bots-open") as HTMLButtonElement;
 const hideBotsPanelEl = document.getElementById("hide-bots-panel") as HTMLElement;
 const hideBotsListEl = document.getElementById("hide-bots-list") as HTMLElement;
+const snoozedButtonEl = document.getElementById("snoozed-open") as HTMLButtonElement;
+const snoozedPanelEl = document.getElementById("snoozed-panel") as HTMLElement;
+const snoozedListEl = document.getElementById("snoozed-list") as HTMLElement;
 
 let items: Item[] = [];
 let loadedAt: number | null = null;
@@ -84,6 +88,8 @@ let bots = initialBots(location.search, readLocal(BOTS_KEY));
 let shownBots = bots;
 /** Every bot that owned a visible item at the last render, for the Hide bots picker. */
 let knownBots: string[] = [];
+/** The cards snoozed into the future at the last render, soonest return first. */
+let snoozedItems: Item[] = [];
 
 /** The stored Clear state, or null when Done was never cleared (or storage is invalid). */
 let doneClear: DoneClearState | null = parseDoneClear(readLocal(DONE_CLEARED_KEY), Date.now());
@@ -463,6 +469,11 @@ function renderColumns() {
   const before = document.activeElement;
   const board = buildBoard(items, { now: Date.now(), bots, doneClear, columnSettings });
   knownBots = board.bots;
+  snoozedItems = board.snoozed;
+  snoozedButtonEl.textContent = board.snoozed.length
+    ? `Snoozed ${board.snoozed.length}`
+    : "Snoozed";
+  if (!snoozedPanelEl.hidden) renderSnoozedList();
   renderChips(board.bots, board.selected);
   const sections: HTMLElement[] = [];
   for (const column of board.columns) {
@@ -586,9 +597,10 @@ function pressChips(selected: string[]) {
 function tick() {
   const now = Date.now();
   for (const time of document.querySelectorAll<HTMLElement>("time[data-ts]")) {
-    time.textContent = time.classList.contains("wait-wake")
-      ? untilLabel(Number(time.dataset.ts), now)
-      : timeLabel(Number(time.dataset.ts), now);
+    time.textContent =
+      time.classList.contains("wait-wake") || time.classList.contains("snoozed-return")
+        ? untilLabel(Number(time.dataset.ts), now)
+        : timeLabel(Number(time.dataset.ts), now);
   }
   if (loadedAt === null) {
     updatedEl.textContent = failedAt ? "Not loaded" : "Loading";
@@ -784,6 +796,41 @@ function renderHideBotsPicker() {
   );
 }
 
+/**
+ * The Snoozed list: each snoozed card with its owner, status, and return time, soonest
+ * return first. It only fills its own panel, so opening and closing it leaves the board
+ * beneath it exactly as it was.
+ */
+function renderSnoozedList() {
+  const now = Date.now();
+  const rows: HTMLElement[] = [];
+  for (const item of snoozedItems) {
+    const label = snoozedReturnLabel(item, now);
+    if (label === null || item.snoozedUntil === null) continue;
+    const returns = document.createElement("time");
+    returns.className = "snoozed-return";
+    setTime(returns, item.snoozedUntil);
+    returns.textContent = label;
+    const metaParts: (Node | string)[] = [
+      renderAvatar(item.owner),
+      el("span", { className: "owner" }, [item.owner]),
+    ];
+    const shortLabel = cardNumberLabel(item);
+    if (shortLabel) metaParts.push(el("span", { className: "item-id" }, [shortLabel]));
+    metaParts.push(el("span", { className: "snoozed-status" }, [statusDisplayLabel(item.status)]));
+    metaParts.push("Returns ", returns);
+    rows.push(
+      el("div", { className: "snoozed-row" }, [
+        el("p", { className: "snoozed-title" }, [item.title]),
+        el("div", { className: "card-meta snoozed-meta" }, metaParts),
+      ]),
+    );
+  }
+  snoozedListEl.replaceChildren(
+    ...(rows.length ? rows : [el("p", { className: "snoozed-empty" }, ["No snoozed cards"])]),
+  );
+}
+
 interface Picker {
   panel: HTMLElement;
   button: HTMLButtonElement;
@@ -887,6 +934,12 @@ createPicker({
   button: hideBotsButtonEl,
   list: hideBotsListEl,
   render: renderHideBotsPicker,
+});
+createPicker({
+  panel: snoozedPanelEl,
+  button: snoozedButtonEl,
+  list: snoozedListEl,
+  render: renderSnoozedList,
 });
 
 function clearDropIndicator() {

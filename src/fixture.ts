@@ -25,6 +25,7 @@ export function readFixture(text: string, now: number): ReadResult {
       ...item,
       changedAt: item.changedAt + shift,
       closedAt: item.closedAt === null ? null : item.closedAt + shift,
+      snoozedUntil: item.snoozedUntil === null ? null : item.snoozedUntil + shift,
       wait:
         item.wait === null
           ? null
