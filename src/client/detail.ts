@@ -37,6 +37,7 @@ import {
   renderAttachControls,
   renderAttachments,
 } from "./attachment";
+import { renderBoardChangeControls, renderPendingBoardChangeLine } from "./board-change";
 import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
 import {
   type HistoryPagingInfo,
@@ -815,12 +816,45 @@ function renderDetail(
   readOnly = false,
   cardMessages: readonly BotMessage[] = [],
   paging: HistoryPagingInfo | null = null,
+  changeBots: readonly string[] | null = null,
 ): Node[] {
   const parts: Node[] = [
     summary(item.statusLabel, item.status, item.owner, item.number, item.assignee, item.changedAt),
   ];
   if (item.closeNote) {
     parts.push(el("p", { className: "detail-close-note" }, [`Close note: ${item.closeNote}`]));
+  }
+  if (!readOnly) {
+    // The status and owning-bot fields, with prompts and refusals in the same
+    // place. They start on the loaded values and change nothing themselves:
+    // the summary above keeps the server state until a reload shows the move.
+    const controls = renderBoardChangeControls({
+      subject: { id: item.id, status: item.status, owner: item.owner, version: item.version },
+      bots: changeBots ?? [item.owner],
+      // The loaded detail version when it carries one, else one fresh read at
+      // send time; the server refuses when the version has moved since.
+      resolveVersion: async () => {
+        if (item.version !== null && Number.isSafeInteger(item.version) && item.version > 0) {
+          return item.version;
+        }
+        try {
+          const response = await fetch(`/api/items/${encodeURIComponent(item.id)}`, {
+            cache: "no-store",
+          });
+          const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
+          return body?.ok ? body.item.version : null;
+        } catch {
+          return null;
+        }
+      },
+      onPending: () => onAnswered?.(),
+      onRefused: () => onAnswered?.(),
+      onSendingChange: (sending) => setDetailLocked(sending),
+    });
+    parts.push(controls.root);
+  } else {
+    const pendingLine = renderPendingBoardChangeLine(item.id);
+    if (pendingLine) parts.push(pendingLine);
   }
   if (
     !readOnly &&
@@ -1243,8 +1277,20 @@ async function load(
       const pagingInfo = pagingInfoOf(body.hasMore, body.nextCursor);
       setHistoryPaging(body.item.id, pagingInfo);
       loadedHistory = [...body.item.history];
+      const changeBots = [
+        ...new Set([...(boardItems ?? []).map((candidate) => candidate.owner), body.item.owner]),
+      ];
       bodyEl().replaceChildren(
-        ...renderDetail(body.item, onAnswered, onUncertain, onOpenItem, false, [], pagingInfo),
+        ...renderDetail(
+          body.item,
+          onAnswered,
+          onUncertain,
+          onOpenItem,
+          false,
+          [],
+          pagingInfo,
+          changeBots,
+        ),
       );
       measureComments();
       wireCommentResize();
