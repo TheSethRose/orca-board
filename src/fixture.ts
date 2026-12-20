@@ -40,6 +40,7 @@ export function readFixture(text: string, now: number): ReadResult {
   const items = mergePages(parsed);
   const newest = Math.max(0, ...items.map((item) => item.changedAt));
   const shift = now - NEWEST_AGE_MS - newest;
+  const shiftTime = (at: number | null) => (at === null ? null : at + shift);
   return {
     items: items.map((item) => ({
       ...item,
@@ -59,6 +60,13 @@ export function readFixture(text: string, now: number): ReadResult {
                 wakesAt: automation.wakesAt === null ? null : automation.wakesAt + shift,
               })),
             },
+      workers:
+        item.workers?.map((worker) => ({
+          ...worker,
+          startedAt: shiftTime(worker.startedAt),
+          settledAt: shiftTime(worker.settledAt),
+          noteAt: shiftTime(worker.noteAt),
+        })) ?? null,
     })),
     warning: readWarning(countSkipped(parsed)),
   };

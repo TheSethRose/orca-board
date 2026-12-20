@@ -222,6 +222,7 @@ describe("wait display never moves cards", () => {
     pr: null,
     questions: [],
     wait: null,
+    workers: null,
     ...over,
     assigneeKind: over.assigneeKind ?? null,
     createdAt: over.createdAt ?? 0,

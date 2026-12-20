@@ -28,6 +28,7 @@ import {
   parseDoneClear,
   partitionPlanned,
   plannedBlocked,
+  primaryWorker,
   type ResolvedDependency,
   recentMessageCounts,
   setBotHidden,
@@ -36,8 +37,10 @@ import {
   snoozedListLabel,
   statusDisplayLabel,
   untilLabel,
+  type WorkerSummary,
   waitingOnLabels,
   waitState,
+  workerCardIdentity,
 } from "../board";
 import { readOnlyDetail, restoreBoardPosition, restoredBoardState } from "../decisions";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
@@ -204,6 +207,8 @@ const signature = (item: Item, dependencies?: DependencyState, messageCount = 0)
       : null,
     // Answer feedback survives redraws, so it is part of what the card shows.
     answerFeedback(item.id),
+    // Worker line: a changed worker (new note, new state) must re-render the card.
+    item.workers ?? null,
     // The new-since-you-looked dot changes sight unseen, so it counts as a card change.
     lastViewed.hasUnseen(item),
   ]);
@@ -240,6 +245,46 @@ function renderWaitLines(item: Item): HTMLElement[] {
   }
   lines.push(el("p", { className: "card-wait" }, parts));
   return lines;
+}
+
+/** The worker identity a card names first: the agent, else the work title. */
+function workerIdentity(worker: WorkerSummary, owner: string): string {
+  return workerCardIdentity(worker, owner);
+}
+
+/**
+ * The one compact worker line on a card: the most relevant worker (running, then failed,
+ * then latest finish), its state, and its latest progress note with relative time. Other
+ * workers count only here; details list each one. No workers means no line at all. All
+ * worker text is plain text nodes, never markup.
+ */
+function renderWorkerLine(item: Item): HTMLElement | null {
+  const workers = item.workers ?? [];
+  const worker = primaryWorker(workers);
+  if (!worker) return null;
+  // Separators are spans so the squeeze can shrink them before anything else gives.
+  const sep = () => el("span", { className: "worker-sep" }, [" · "]);
+  const parts: (Node | string)[] = [
+    el("span", { className: "worker-name" }, [workerIdentity(worker, item.owner)]),
+    sep(),
+    el("span", { className: "worker-state" }, [worker.stateLabel]),
+  ];
+  if (worker.note) {
+    parts.push(sep(), el("span", { className: "worker-note" }, [worker.note]));
+  }
+  if (worker.noteAt !== null) {
+    const noteTime = document.createElement("time");
+    noteTime.className = "worker-time";
+    setTime(noteTime, worker.noteAt);
+    parts.push(sep(), noteTime);
+  }
+  const others = workers.length - 1;
+  if (others > 0) parts.push(sep(), el("span", { className: "worker-more" }, [`+${others} more`]));
+  const line = el("p", { className: `card-worker is-${worker.state}` }, parts);
+  line.title = [workerIdentity(worker, item.owner), worker.stateLabel, worker.note ?? ""]
+    .filter(Boolean)
+    .join(" · ");
+  return line;
 }
 
 function renderCard(item: Item, dependencies?: DependencyState, messageCount = 0): HTMLElement {
@@ -289,6 +334,8 @@ function renderCard(item: Item, dependencies?: DependencyState, messageCount = 0
       meta,
     ],
   );
+  const workerLine = renderWorkerLine(item);
+  if (workerLine) card.append(workerLine);
   if (blocked) {
     card.append(
       el("p", { className: "card-blocked" }, [
@@ -619,6 +666,7 @@ function renderColumns() {
     }
   }
   boardEl.setAttribute("aria-busy", "false");
+  fitWorkerLines();
   // A render during a drag may have moved the geometry: re-measure and re-mark the
   // slot from the current pointer position. The drop still commits the marked slot.
   if (columnDrag?.dragging) updateColumnInsertion(columnDrag, columnDrag.lastX, columnDrag.lastY);
@@ -637,6 +685,60 @@ function renderColumns() {
     // The view itself also guards its update; this keeps the board rendering regardless.
   }
 }
+
+/** How many leading name characters fit the box (ellipsis width reserved), by range. */
+function visibleNameLetters(name: HTMLElement): number {
+  const node = name.firstChild;
+  const text = name.textContent ?? "";
+  if (!node || node.nodeType !== 3 || text.length === 0) return text.length;
+  const range = document.createRange();
+  const fits = (count: number): boolean => {
+    range.setStart(node, 0);
+    range.setEnd(node, count);
+    return range.getBoundingClientRect().width <= name.clientWidth - 8;
+  };
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fits(mid)) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+/**
+ * Whether the one-line layout truncates the agent name below the readable floor: the
+ * same 3.5rem floor the wrapped grid reserves. A name showing fewer than two letters
+ * always wraps; a long name (past the 8rem cap) also wraps whenever its rendered width
+ * falls below the floor. Short names that fit, even truncated at two letters as before,
+ * stay on one line exactly as they did.
+ */
+function nameBelowFloor(name: HTMLElement): boolean {
+  if (name.scrollWidth <= name.clientWidth + 1) return false;
+  if (visibleNameLetters(name) < 2) return true;
+  const rootPx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 15;
+  return name.clientWidth < 3.5 * rootPx && name.scrollWidth > 8 * rootPx;
+}
+
+/**
+ * Keeps every worker line inside its card: a line that still overflows after the note
+ * and name shrink (long state words, long times, the count suffix), or whose name
+ * truncates below the readable floor, wraps to the three-row grid in the card instead
+ * of clipping fixed fields past the edge or collapsing the name to one letter.
+ * Measured live on each render and resize; ordinary shapes never overflow and never wrap.
+ */
+function fitWorkerLines(): void {
+  for (const line of boardEl.querySelectorAll<HTMLElement>(".card-worker")) {
+    line.classList.remove("is-wrapped");
+    const name = line.querySelector<HTMLElement>(".worker-name");
+    if (line.scrollWidth > line.clientWidth + 1 || (name && nameBelowFloor(name))) {
+      line.classList.add("is-wrapped");
+    }
+  }
+}
+
+window.addEventListener("resize", fitWorkerLines);
 
 function renderChip(name: string): HTMLElement {
   const toggle = document.createElement("ui-toggle");
@@ -732,7 +834,16 @@ function setRefreshBusy(busy: boolean) {
   refreshButtonEl.classList.toggle("is-busy", busy);
 }
 
+/** Whether the tab is hidden right now. Read live at each check, because a read in flight can span a hide. */
+function tabIsHidden() {
+  return document.visibilityState === "hidden";
+}
+
 async function refresh() {
+  // While hidden, no new read starts. A refresh asked for now (the timer, the
+  // refresh button, or a save callback) merges into the one refresh that runs
+  // when the tab becomes visible again, so it is queued rather than immediate.
+  if (tabIsHidden()) return;
   if (refreshing) {
     trailingRefresh = true;
     return;
@@ -776,7 +887,12 @@ async function refresh() {
     void refresh();
     return;
   }
-  timer = setTimeout(refresh, nextPollDelay(startedAt, Date.now(), POLL_MS));
+  // A read that was in flight when the tab hid may finish here, but it must not
+  // restart the periodic timer while hidden. Becoming visible runs one refresh
+  // and that refresh schedules the next timer as usual.
+  if (!tabIsHidden()) {
+    timer = setTimeout(refresh, nextPollDelay(startedAt, Date.now(), POLL_MS));
+  }
 }
 
 // Manual refresh uses the same path as the periodic timer. A click while a read is
@@ -794,6 +910,9 @@ refreshButtonEl.addEventListener("click", () => {
  * the next successful items refresh, which re-renders the counts against the new now.
  */
 async function loadMessages() {
+  // Messages ride the refresh cycle, so the same hidden rule applies: no new
+  // messages read starts while hidden, and the refresh on return reads then.
+  if (tabIsHidden()) return;
   const before = JSON.stringify(boardMessages);
   try {
     const response = await fetch("/api/messages", { cache: "no-store" });
@@ -1325,6 +1444,11 @@ filterEl.addEventListener("valuechange", (event) => {
 });
 
 document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    clearTimeout(timer);
+    timer = undefined;
+    return;
+  }
   if (document.visibilityState === "visible") refresh();
 });
 

@@ -8,8 +8,10 @@ import {
   parsePendingQuestions,
   resolveDependencyChain,
   type Status,
+  summarizeWorkers,
   validTime,
   type WaitSummary,
+  type WorkerSummary,
 } from "./board";
 import type { Runner } from "./orca";
 
@@ -94,6 +96,8 @@ export interface ItemDetail {
   questions: PendingQuestion[];
   /** The item's active wait (note, start time, linked automations), or null when the reply carries none. */
   wait: WaitSummary | null;
+  /** Workers linked to the item, each once by latest dispatch, or null when none link and self work does not apply. */
+  workers: WorkerSummary[] | null;
   /** The item's version from the detail reply, for a version-checked answer write. */
   version: number | null;
   prs: DetailPr[];
@@ -550,6 +554,14 @@ export function parseItemDetail(stdout: string): ItemDetail {
     dependencies: resolveDependencyChain(item, []),
     questions: parsePendingQuestions(rawItem.question),
     wait: item.wait,
+    workers: summarizeWorkers(rawItem.links, {
+      owner: item.owner,
+      assigneeIsSelf:
+        isObject(rawItem.assignee) &&
+        rawItem.assignee.kind === "bot" &&
+        str(rawItem.assignee.name) === item.owner,
+      status: item.status,
+    }),
     version: itemVersion(rawItem.version),
     ...readLinks(rawItem.links),
     history: readHistory(rawEvents, botNames),

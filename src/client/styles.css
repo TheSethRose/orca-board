@@ -2635,3 +2635,248 @@ button {
   font-size: var(--text-meta);
   overflow-wrap: anywhere;
 }
+
+/* Workers: one compact line on cards, a full list in details */
+
+.card-worker {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  margin: 0;
+  /* min-width 0 on this flex item of the card: without it the line sizes to its longest
+     nowrap content, clips at the card edge, and crushes the note span to nothing. */
+  min-width: 0;
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+}
+
+/* When the fit pass (main.ts) finds the fixed fields still overflow with the note on
+   line one, the line becomes a three-row grid inside the card: name (floored at 3.5rem,
+   a readable truncated start) and state on row one, the note full width on row two,
+   time and count fully visible on row three. Separators step aside and nothing clips
+   past the card edge. */
+.card-worker.is-wrapped {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "name state state"
+    "note note note"
+    "time more more";
+  column-gap: var(--space-2);
+  row-gap: 0;
+}
+
+.card-worker.is-wrapped .worker-name {
+  min-width: 3.5rem;
+}
+
+.card-worker.is-wrapped .worker-sep {
+  display: none;
+}
+
+.card-worker.is-wrapped .worker-name {
+  grid-area: name;
+}
+
+.card-worker.is-wrapped .worker-state {
+  grid-area: state;
+}
+
+.card-worker.is-wrapped .worker-time {
+  grid-area: time;
+}
+
+.card-worker.is-wrapped .worker-more {
+  grid-area: more;
+}
+
+.card-worker.is-wrapped .worker-note {
+  grid-area: note;
+}
+
+/* Separators give up their spaces first under pressure; at roomy widths they read as before. */
+.card-worker .worker-sep {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.card-worker .worker-name {
+  /* The name shares the squeeze with the note: both truncate to their start (the name
+     capped, the note floored below) instead of either vanishing entirely. */
+  flex: 0 1 auto;
+  min-width: 1.875rem;
+  max-width: 8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.card-worker .worker-state {
+  flex: none;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.card-worker.is-running .worker-state {
+  color: var(--status-in-progress);
+}
+
+.card-worker.is-failed .worker-state {
+  color: var(--urgent);
+}
+
+/* The note takes the flexible share from a real basis, floored so its start stays visible
+   at narrow widths; it is never dropped while a note exists. */
+.card-worker .worker-note {
+  flex: 1 1 4rem;
+  min-width: 1.25rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-worker time {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The count always shows in full on line one; under squeeze the note wraps below it
+   (is-wrapped above) instead of the count truncating or clipping. */
+.card-worker .worker-more {
+  flex: none;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.workers-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.worker-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--column);
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}
+
+.worker-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.worker-row .worker-name {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.worker-row.is-running .worker-state {
+  border-color: var(--status-in-progress);
+  color: var(--status-in-progress);
+}
+
+.worker-row.is-failed .worker-state {
+  border-color: var(--urgent-line);
+  background: var(--urgent-wash);
+  color: var(--urgent);
+}
+
+.worker-row.is-unknown .worker-state {
+  border-style: dashed;
+}
+
+.worker-dispatch {
+  color: var(--ink-soft);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.worker-times,
+.worker-note-line,
+.worker-self,
+.worker-unknown,
+.worker-report-subject {
+  margin: 0;
+  color: var(--ink-soft);
+}
+
+.worker-report-subject {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.worker-note-line {
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.worker-failure {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--urgent-line);
+  border-radius: var(--radius-control);
+  background: var(--urgent-wash);
+  color: var(--ink);
+}
+
+.worker-report {
+  margin: 0;
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.worker-report.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+}
+
+.worker-report-toggle {
+  all: unset;
+  cursor: pointer;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  margin-left: calc(-1 * var(--space-1));
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-control);
+  color: var(--primary);
+  font-size: var(--text-meta);
+  font-weight: 550;
+}
+
+.worker-report-toggle:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.worker-report-toggle:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+@media (pointer: coarse) {
+  .worker-report-toggle {
+    min-height: var(--control-height-coarse);
+  }
+}

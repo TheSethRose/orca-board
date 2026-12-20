@@ -238,7 +238,38 @@
         "description": null,
         "doneMeans": "Signing in returns you to the page you came from.",
         "status": "in_progress",
-        "links": [],
+        "links": [
+          {
+            "kind": "dispatch",
+            "ref": "ctx_fixture_orig_102",
+            "latest": "ctx_fixture_run_102",
+            "title": "Fix login redirect",
+            "state": "working",
+            "agent": "opencode",
+            "host": null,
+            "startedAt": 1799998800000,
+            "settledAt": null,
+            "report": null,
+            "reason": null,
+            "pr": null
+          },
+          {
+            "kind": "dispatch",
+            "ref": "ctx_fixture_run_102",
+            "latest": "ctx_fixture_run_102",
+            "title": "Fix login redirect",
+            "state": "working",
+            "agent": "opencode",
+            "host": null,
+            "startedAt": 1799999000000,
+            "settledAt": null,
+            "report": null,
+            "reason": null,
+            "pr": null,
+            "progressNote": "Fixing the redirect in auth.ts; the first new tests pass",
+            "progressUpdatedAt": 1799999700000
+          }
+        ],
         "lastActivityAt": 1799999000000,
         "createdAt": 1799990000000,
         "updatedAt": 1799999000000,
@@ -1200,6 +1231,153 @@
             "text": "Who should own the support rota this week?"
           },
           "at": 1799999400000
+        }
+      ]
+    }
+  },
+  "itm_203": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_203",
+        "number": 203,
+        "owner": {
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "assignee": {
+          "kind": "bot",
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "title": "Draft onboarding emails",
+        "description": null,
+        "doneMeans": "Three emails are written and scheduled.",
+        "status": "in_progress",
+        "links": [],
+        "lastActivityAt": 1799998500000,
+        "createdAt": 1799912100000,
+        "updatedAt": 1799998500000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-2"
+          },
+          "data": {
+            "title": "Draft onboarding emails",
+            "status": "in_progress"
+          },
+          "at": 1799912100000
+        }
+      ]
+    }
+  },
+  "itm_301": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_301",
+        "number": 301,
+        "owner": {
+          "botId": "bot_quill",
+          "name": "quill"
+        },
+        "assignee": {
+          "kind": "bot",
+          "botId": "bot_ember",
+          "name": "ember"
+        },
+        "title": "Review the search index PR",
+        "description": null,
+        "doneMeans": "Review is posted with blocking issues marked.",
+        "status": "in_progress",
+        "links": [
+          {
+            "kind": "pr",
+            "ref": "pr:acme/api#512",
+            "pr": {
+              "shown": true,
+              "ref": "acme/api#512",
+              "number": 512,
+              "url": "https://github.com/acme/api/pull/512",
+              "state": "open",
+              "checks": "passing",
+              "review": null,
+              "title": "Review the search index PR",
+              "checkedAt": 1799999580000
+            }
+          },
+          {
+            "kind": "dispatch",
+            "ref": "ctx_fixture_fail_301",
+            "latest": "ctx_fixture_fail_301",
+            "title": "Review the search index PR",
+            "state": "failed",
+            "agent": "codex",
+            "host": null,
+            "startedAt": 1799998000000,
+            "settledAt": 1799999000000,
+            "report": null,
+            "reason": "CI setup timed out after 120 seconds; the review never started.",
+            "pr": null
+          },
+          {
+            "kind": "dispatch",
+            "ref": "ctx_fixture_mystery_301",
+            "latest": null,
+            "title": "Review the search index PR (retry)",
+            "state": "mystery",
+            "agent": "opencode",
+            "host": null,
+            "startedAt": 1799999500000,
+            "settledAt": null,
+            "report": null,
+            "reason": null,
+            "pr": null
+          },
+          {
+            "kind": "dispatch",
+            "ref": "ctx_fixture_done_301",
+            "latest": "ctx_fixture_done_301",
+            "title": "Review the search index PR (first pass)",
+            "state": "completed",
+            "agent": "codex",
+            "host": null,
+            "startedAt": 1799997000000,
+            "settledAt": 1799997600000,
+            "report": {
+              "subject": "First review pass posted",
+              "body": "Posted the first review pass on the search index PR with two blocking notes.\n\nThe index rebuild drops its lock file on timeout, which leaves the next run waiting. The ranking change also needs a test with an empty index.\n\nBoth notes are on the PR now; the thread stays open until the lock handling lands."
+            },
+            "reason": null,
+            "pr": null
+          }
+        ],
+        "lastActivityAt": 1799999580000,
+        "createdAt": 1799913180000,
+        "updatedAt": 1799999580000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_quill",
+            "chatId": "fake-chat-3"
+          },
+          "data": {
+            "title": "Review the search index PR",
+            "status": "in_progress"
+          },
+          "at": 1799913180000
         }
       ]
     }
