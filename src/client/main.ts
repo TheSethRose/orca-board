@@ -289,14 +289,15 @@ function workerIdentity(worker: WorkerSummary, owner: string): string {
 }
 
 /**
- * The one compact worker line on a card: the most relevant worker (running, then failed,
- * then latest finish), its state, and its latest progress note with relative time. Other
+ * The one compact worker line on a card: the primary worker (see primaryWorker: on a Done
+ * item the latest dispatch decides, on every other status running, then failed, then the
+ * latest finish), its state, and its latest progress note with relative time. Other
  * workers count only here; details list each one. No workers means no line at all. All
  * worker text is plain text nodes, never markup.
  */
 function renderWorkerLine(item: Item): HTMLElement | null {
   const workers = item.workers ?? [];
-  const worker = primaryWorker(workers);
+  const worker = primaryWorker(workers, item.status);
   if (!worker) return null;
   // Separators are spans so the squeeze can shrink them before anything else gives.
   const sep = () => el("span", { className: "worker-sep" }, [" · "]);

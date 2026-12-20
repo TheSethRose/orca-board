@@ -618,7 +618,7 @@ const WORKER_RANK: Record<WorkerState, number> = {
 const workerRecency = (worker: WorkerSummary) =>
   worker.settledAt ?? worker.noteAt ?? worker.startedAt ?? 0;
 
-/** Orders workers for display lists and the card pick: rank first, then most recent first. */
+/** Orders workers for display lists and the non-Done card pick: rank first, then most recent first. */
 export function compareWorkers(a: WorkerSummary, b: WorkerSummary): number {
   const rank = WORKER_RANK[a.state] - WORKER_RANK[b.state];
   if (rank !== 0) return rank;
@@ -633,12 +633,32 @@ export function workerCardIdentity(worker: WorkerSummary, owner: string): string
   return worker.agent ?? worker.title ?? "Worker";
 }
 
-/** The one worker a card names: running first, then failed, then the latest finish. */
+/**
+ * The one worker a card names.
+ *
+ * Every status but Done keeps the rank order (running, then failed, then the
+ * latest finish, then unknown, then self), so a failed run stays the headline
+ * there however old it is; Canceled keeps that rank order too. A Done item is
+ * read by its latest dispatch instead: a still-running worker wins when one
+ * exists (live work is never hidden behind an old finish), and otherwise the
+ * most recently settled worker wins, so an old failed run behind a later
+ * finished run reads Finished, while a failed latest run still reads Failed.
+ */
 export function primaryWorker(
   workers: readonly WorkerSummary[] | null | undefined,
+  status?: Status,
 ): WorkerSummary | null {
   if (!workers?.length) return null;
-  return [...workers].sort(compareWorkers)[0] ?? null;
+  const ranked = [...workers].sort(compareWorkers);
+  if (status !== "done") return ranked[0] ?? null;
+  const running = ranked.find((worker) => worker.state === "running");
+  if (running) return running;
+  return (
+    [...workers].sort((a, b) => {
+      const recency = workerRecency(b) - workerRecency(a);
+      return recency !== 0 ? recency : (a.dispatchId ?? "").localeCompare(b.dispatchId ?? "");
+    })[0] ?? null
+  );
 }
 
 /** One row of `orca bot work list --bot <name> --json`: a worker a bot started. */

@@ -301,6 +301,133 @@ describe("card pick and identity", () => {
   });
 });
 
+describe("Done card pick follows the latest dispatch", () => {
+  const failedLink = (settledAt: number) =>
+    dispatchLink({
+      ref: "ctx_old_failed",
+      latest: "ctx_old_failed",
+      agent: "opencode",
+      state: "failed",
+      startedAt: settledAt - 500,
+      settledAt,
+      reason: "An early run failed.",
+    });
+  const finishedLink = (settledAt: number) =>
+    dispatchLink({
+      ref: "ctx_new_finished",
+      latest: "ctx_new_finished",
+      agent: "claude-code",
+      state: "completed",
+      startedAt: settledAt - 500,
+      settledAt,
+      report: { subject: "Finished shifts", body: "All checks pass." },
+    });
+
+  test("a Done item with an older failed run and a newer finished run reads Finished", () => {
+    const item = normalizeItem(
+      rawWithLinks([failedLink(1_000), finishedLink(9_000)], { status: "done" }),
+    );
+    expect(item?.workers).toHaveLength(2);
+    expect(item?.workers?.map((worker) => worker.state).sort()).toEqual(["failed", "finished"]);
+    const primary = primaryWorker(item?.workers, item?.status);
+    expect(primary).toMatchObject({
+      dispatchId: "ctx_new_finished",
+      state: "finished",
+      stateLabel: "Finished",
+    });
+    // The card counts every deduped worker but the primary: one left over here.
+    expect((item?.workers?.length ?? 0) - 1).toBe(1);
+  });
+
+  test("a Done item whose latest dispatch failed still reads Failed", () => {
+    const failed = dispatchLink({
+      ref: "ctx_latest_failed",
+      latest: "ctx_latest_failed",
+      agent: "opencode",
+      state: "failed",
+      startedAt: 8_500,
+      settledAt: 9_000,
+      reason: "The last run failed.",
+    });
+    const finished = dispatchLink({
+      ref: "ctx_earlier_finished",
+      latest: "ctx_earlier_finished",
+      agent: "claude-code",
+      state: "completed",
+      startedAt: 500,
+      settledAt: 1_000,
+      report: { subject: "Earlier finish", body: "Passed at the time." },
+    });
+    const item = normalizeItem(rawWithLinks([finished, failed], { status: "done" }));
+    expect(primaryWorker(item?.workers, item?.status)).toMatchObject({
+      dispatchId: "ctx_latest_failed",
+      state: "failed",
+      stateLabel: "Failed",
+    });
+  });
+
+  test("a Done item with only finished runs reads Finished, as before", () => {
+    const older = dispatchLink({
+      ref: "ctx_first_finish",
+      latest: "ctx_first_finish",
+      state: "completed",
+      startedAt: 500,
+      settledAt: 1_000,
+    });
+    const newer = dispatchLink({
+      ref: "ctx_second_finish",
+      latest: "ctx_second_finish",
+      state: "completed",
+      startedAt: 8_500,
+      settledAt: 9_000,
+    });
+    const item = normalizeItem(rawWithLinks([older, newer], { status: "done" }));
+    expect(primaryWorker(item?.workers, item?.status)?.dispatchId).toBe("ctx_second_finish");
+    expect(primaryWorker(item?.workers)?.dispatchId).toBe("ctx_second_finish");
+  });
+
+  test("a non-Done item with an older failed run and a newer finished run still reads Failed", () => {
+    const item = normalizeItem(
+      rawWithLinks([failedLink(1_000), finishedLink(9_000)], { status: "in_progress" }),
+    );
+    expect(primaryWorker(item?.workers, item?.status)).toMatchObject({
+      dispatchId: "ctx_old_failed",
+      state: "failed",
+      stateLabel: "Failed",
+    });
+    expect(primaryWorker(item?.workers)?.dispatchId).toBe("ctx_old_failed");
+  });
+
+  test("a Canceled item keeps the rank order: an older failed run still headlines", () => {
+    const item = normalizeItem(
+      rawWithLinks([failedLink(1_000), finishedLink(9_000)], { status: "canceled" }),
+    );
+    expect(primaryWorker(item?.workers, item?.status)).toMatchObject({
+      dispatchId: "ctx_old_failed",
+      state: "failed",
+      stateLabel: "Failed",
+    });
+  });
+
+  test("a running worker on a Done item still wins over a finished run", () => {
+    const running = dispatchLink({
+      ref: "ctx_still_running",
+      latest: "ctx_still_running",
+      state: "working",
+      startedAt: 500,
+      settledAt: null,
+      progressNote: "Still going",
+      progressUpdatedAt: 600,
+    });
+    const item = normalizeItem(rawWithLinks([running, finishedLink(9_000)], { status: "done" }));
+    expect(primaryWorker(item?.workers, item?.status)).toMatchObject({
+      dispatchId: "ctx_still_running",
+      state: "running",
+      stateLabel: "Running",
+    });
+  });
+});
+
 describe("bot work list and worker progress replies", () => {
   test("parseBotWorkList reads rows and drops id-less rows", () => {
     const rows = parseBotWorkList(
