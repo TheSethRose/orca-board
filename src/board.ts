@@ -15,6 +15,10 @@ export interface Item {
   /** When the item stops being snoozed, or null when the list reply carries no snooze. No snooze means unsnoozed. */
   snoozedUntil: number | null;
   changedAt: number;
+  /** The newest event's id, present only when the list reply carries one. */
+  lastEventId?: string | null;
+  /** The newest event by someone other than the owner, present only when the list reply carries one. */
+  othersLastEventId?: string | null;
   /** When the item was closed (moved to Done or Canceled), or null when the CLI gives no time. */
   closedAt: number | null;
   pr: { number: number; url: string } | null;
@@ -340,6 +344,10 @@ export function normalizeItem(raw: unknown): Item | null {
     snoozedUntil: validTime(raw.snoozedUntil),
     changedAt:
       validTime(raw.lastActivityAt) ?? validTime(raw.updatedAt) ?? validTime(raw.createdAt) ?? 0,
+    // Event ids ride along only when the list reply carries them, so items from
+    // replies without them keep no keys at all.
+    ...(str(raw.lastEventId) ? { lastEventId: str(raw.lastEventId) } : {}),
+    ...(str(raw.othersLastEventId) ? { othersLastEventId: str(raw.othersLastEventId) } : {}),
     closedAt: validTime(raw.closedAt),
     pr: toPr(raw.links),
     questions: parsePendingQuestions(raw.question),
