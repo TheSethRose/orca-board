@@ -294,8 +294,8 @@ button {
 }
 
 .column-choice input {
-  width: var(--space-4);
-  height: var(--space-4);
+  width: var(--control-height);
+  height: var(--control-height);
   margin: 0;
   accent-color: var(--primary);
   cursor: pointer;
@@ -349,7 +349,9 @@ button {
 .board {
   flex: 1;
   display: grid;
-  grid-template-columns: repeat(5, minmax(16.5rem, 1fr));
+  /* Five 15rem minimums plus gaps and padding take 1237px, so every column fits
+     inside the board row at 1280px and wider with no sideways scrolling. */
+  grid-template-columns: repeat(5, minmax(15rem, 1fr));
   gap: var(--space-4);
   padding: var(--space-5);
   align-items: start;
@@ -638,18 +640,25 @@ button {
   width: 100%;
   min-height: var(--control-height);
   padding: 0 var(--space-1);
+  border: 1px solid var(--line);
   border-radius: var(--radius-control);
+  background: var(--surface);
   font-size: var(--text-caption);
   font-weight: 650;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   text-align: left;
-  color: var(--ink-soft);
+  color: var(--ink);
   cursor: pointer;
 }
 
+.planned-group-toggle:hover {
+  border-color: var(--line-strong);
+  background: var(--column);
+}
+
 .planned-chevron {
-  color: var(--ink-soft);
+  color: var(--ink);
   transition: rotate 180ms var(--ease-out);
 }
 
@@ -722,6 +731,9 @@ button {
 .card-open {
   all: unset;
   cursor: pointer;
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height);
   border-radius: var(--radius-control);
 }
 
