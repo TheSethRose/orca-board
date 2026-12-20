@@ -246,6 +246,31 @@ describe("parseAutomationShow schedules", () => {
     ).toBe("Once on Jan 15, 2027 at 5:13");
   });
 
+  test("empty rule parts are malformed, never ignored", () => {
+    expect(scheduleOf({ rrule: "FREQ=DAILY;BYHOUR=9;" })).toBe("Custom schedule");
+    expect(scheduleOf({ rrule: "FREQ=DAILY;;BYHOUR=9" })).toBe("Custom schedule");
+    expect(scheduleOf({ rrule: ";FREQ=DAILY;BYHOUR=9" })).toBe("Custom schedule");
+    expect(scheduleOf({ rrule: "FREQ=WEEKLY;BYDAY=MO;INTERVAL=" })).toBe("Custom schedule");
+  });
+
+  test("an invalid frequency combination is custom even with COUNT=1", () => {
+    expect(
+      scheduleOf({
+        rrule: "FREQ=WEEKLY;COUNT=1;BYMONTHDAY=15;BYDAY=MO",
+        dtstart: 1700000000000,
+        nextRunAt: 1799990000000,
+        timezone: "UTC",
+      }),
+    ).toBe("Custom schedule");
+    expect(
+      scheduleOf({
+        rrule: "FREQ=HOURLY;COUNT=1;BYMINUTE=30",
+        dtstart: 1799990000000,
+        timezone: "UTC",
+      }),
+    ).toBe("Custom schedule");
+  });
+
   test("malformed one-time rules are custom, not one-time labels", () => {
     expect(
       scheduleOf({

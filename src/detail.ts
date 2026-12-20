@@ -542,9 +542,12 @@ function rruleSchedule(rrule: string, raw: Raw): string {
     const eq = piece.indexOf("=");
     if (eq > 0) {
       const key = piece.slice(0, eq).trim().toUpperCase();
-      if (parts.has(key)) malformed = true;
-      parts.set(key, piece.slice(eq + 1).trim());
-    } else if (piece.trim() !== "") {
+      const value = piece.slice(eq + 1).trim();
+      if (key === "" || value === "" || parts.has(key)) malformed = true;
+      parts.set(key, value);
+    } else {
+      // No key=value here: an empty segment from a leading, trailing, or doubled
+      // separator, or a bare word. Either way the rule is not well-formed.
       malformed = true;
     }
   }
@@ -585,6 +588,31 @@ function rruleSchedule(rrule: string, raw: Raw): string {
       return CUSTOM_SCHEDULE;
     dayTokens = rawTokens;
   }
+  // Frequency-specific restrictions, checked before the one-time branch so an invalid
+  // combination (weekly with a month-day, say) never earns a date label. Yearly keeps
+  // month-day and weekday parts custom: without a month part this phrasing cannot
+  // say faithfully which days a yearly rule lands on.
+  const restricted = (keys: string[]) => keys.some((key) => parts.has(key));
+  switch (freq) {
+    case "YEARLY":
+      if (restricted(["BYDAY", "BYMONTHDAY"])) return CUSTOM_SCHEDULE;
+      break;
+    case "MONTHLY":
+      if (restricted(["BYDAY"])) return CUSTOM_SCHEDULE;
+      break;
+    case "WEEKLY":
+      if (restricted(["BYMONTHDAY"])) return CUSTOM_SCHEDULE;
+      break;
+    case "DAILY":
+      if (restricted(["BYDAY", "BYMONTHDAY"])) return CUSTOM_SCHEDULE;
+      break;
+    case "HOURLY":
+    case "MINUTELY":
+      if (restricted(["BYHOUR", "BYMINUTE", "BYDAY", "BYMONTHDAY"])) return CUSTOM_SCHEDULE;
+      break;
+    default:
+      return CUSTOM_SCHEDULE;
+  }
   if (parts.get("COUNT") === "1") {
     // Prefer the known next occurrence over the recurrence start when both are given.
     const at = validTime(raw.nextRunAt) ?? validTime(raw.dtstart);
@@ -593,37 +621,19 @@ function rruleSchedule(rrule: string, raw: Raw): string {
   const times = timesAt(hours, minutes);
   switch (freq) {
     case "YEARLY":
-      return parts.has("BYDAY") || parts.has("BYMONTHDAY")
-        ? CUSTOM_SCHEDULE
-        : `${every(interval, "Yearly", "years")}${times}`;
-    case "MONTHLY": {
-      if (parts.has("BYDAY")) return CUSTOM_SCHEDULE;
+      return `${every(interval, "Yearly", "years")}${times}`;
+    case "MONTHLY":
       return `${every(interval, "Monthly", "months")}${monthDays ? ` on day ${monthDays.join(", ")}` : ""}${times}`;
-    }
     case "WEEKLY": {
-      if (parts.has("BYMONTHDAY")) return CUSTOM_SCHEDULE;
       const words = dayTokens.map((token) => WEEKDAYS[token] ?? "");
-      if (words.some((word) => word === "")) return CUSTOM_SCHEDULE;
       return `${every(interval, "Weekly", "weeks")}${words.length ? ` on ${words.join(", ")}` : ""}${times}`;
     }
     case "DAILY":
-      return parts.has("BYDAY") || parts.has("BYMONTHDAY")
-        ? CUSTOM_SCHEDULE
-        : `${every(interval, "Daily", "days")}${times}`;
+      return `${every(interval, "Daily", "days")}${times}`;
     case "HOURLY":
-      return parts.has("BYHOUR") ||
-        parts.has("BYMINUTE") ||
-        parts.has("BYDAY") ||
-        parts.has("BYMONTHDAY")
-        ? CUSTOM_SCHEDULE
-        : every(interval, "Hourly", "hours");
+      return every(interval, "Hourly", "hours");
     case "MINUTELY":
-      return parts.has("BYHOUR") ||
-        parts.has("BYMINUTE") ||
-        parts.has("BYDAY") ||
-        parts.has("BYMONTHDAY")
-        ? CUSTOM_SCHEDULE
-        : every(interval, "Every minute", "minutes");
+      return every(interval, "Every minute", "minutes");
     default:
       return CUSTOM_SCHEDULE;
   }
