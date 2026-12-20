@@ -675,16 +675,55 @@ function renderColumns() {
   }
 }
 
+/** How many leading name characters fit the box (ellipsis width reserved), by range. */
+function visibleNameLetters(name: HTMLElement): number {
+  const node = name.firstChild;
+  const text = name.textContent ?? "";
+  if (!node || node.nodeType !== 3 || text.length === 0) return text.length;
+  const range = document.createRange();
+  const fits = (count: number): boolean => {
+    range.setStart(node, 0);
+    range.setEnd(node, count);
+    return range.getBoundingClientRect().width <= name.clientWidth - 8;
+  };
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fits(mid)) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+/**
+ * Whether the one-line layout truncates the agent name below the readable floor: the
+ * same 3.5rem floor the wrapped grid reserves. A name showing fewer than two letters
+ * always wraps; a long name (past the 8rem cap) also wraps whenever its rendered width
+ * falls below the floor. Short names that fit, even truncated at two letters as before,
+ * stay on one line exactly as they did.
+ */
+function nameBelowFloor(name: HTMLElement): boolean {
+  if (name.scrollWidth <= name.clientWidth + 1) return false;
+  if (visibleNameLetters(name) < 2) return true;
+  const rootPx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 15;
+  return name.clientWidth < 3.5 * rootPx && name.scrollWidth > 8 * rootPx;
+}
+
 /**
  * Keeps every worker line inside its card: a line that still overflows after the note
- * and name shrink (long state words, long times, the count suffix) wraps its note to a
- * second line in the card instead of clipping fixed fields past the edge. Measured live
- * on each render and resize; ordinary shapes never overflow and never wrap.
+ * and name shrink (long state words, long times, the count suffix), or whose name
+ * truncates below the readable floor, wraps to the three-row grid in the card instead
+ * of clipping fixed fields past the edge or collapsing the name to one letter.
+ * Measured live on each render and resize; ordinary shapes never overflow and never wrap.
  */
 function fitWorkerLines(): void {
   for (const line of boardEl.querySelectorAll<HTMLElement>(".card-worker")) {
     line.classList.remove("is-wrapped");
-    if (line.scrollWidth > line.clientWidth + 1) line.classList.add("is-wrapped");
+    const name = line.querySelector<HTMLElement>(".worker-name");
+    if (line.scrollWidth > line.clientWidth + 1 || (name && nameBelowFloor(name))) {
+      line.classList.add("is-wrapped");
+    }
   }
 }
 

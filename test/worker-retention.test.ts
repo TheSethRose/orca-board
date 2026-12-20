@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -120,13 +120,45 @@ beforeAll(async () => {
   );
   const script = `#!/bin/sh
 dir=$(dirname "$0")
+printf '%s\\n' "$*" >> "$dir/calls.log"
 if [ "$1 $2" = "bot list" ]; then cat "$dir/bots.json"; exit 0; fi
 if [ "$1" = "orchestration" ]; then cat "$dir/progress.json"; exit 0; fi
+if [ "$1 $2 $3" = "bot item show" ]; then cat "$dir/detail.json"; exit 0; fi
 if [ "$1 $2" = "bot work" ]; then cat "$dir/work-atlas.json"; exit 0; fi
 if [ "$1 $2 $3" = "bot item list" ]; then cat "$dir/items-atlas.json"; exit 0; fi
 echo "stub: no canned reply for $*" >&2
 exit 1
 `;
+  await write(
+    "detail.json",
+    JSON.stringify({
+      ok: true,
+      result: {
+        item: {
+          uid: "itm_stub1",
+          number: 1,
+          owner: { botId: "bot_atlas", name: "atlas" },
+          assignee: { kind: "bot", botId: "bot_atlas", name: "atlas" },
+          title: "Stub retained item",
+          status: "in_progress",
+          links: [link({ reason: "Link failure reason" })],
+          lastActivityAt: 1_797_758_600_000,
+          createdAt: 1_797_750_000_000,
+          updatedAt: 1_797_758_600_000,
+          closedAt: null,
+        },
+        events: [
+          {
+            id: "e1",
+            kind: "made",
+            actor: { kind: "bot", botId: "bot_atlas", chatId: "fake" },
+            data: { title: "Stub retained item", status: "in_progress" },
+            at: 1_797_750_000_000,
+          },
+        ],
+      },
+    }),
+  );
   const scriptPath = join(stubDir, "fake-orca.sh");
   await writeFile(scriptPath, script);
   await chmod(scriptPath, 0o755);
@@ -188,8 +220,17 @@ describe("retained worker enrichment precedence", () => {
       note: "Retained note",
     });
 
-    // Phase C: the matching worker-show confirms the failure but carries no reason;
-    // the link's reason stands and nothing resurrects the older Running outcome.
+    // Phase C: a Running link that carries a reason, with the matching worker-show
+    // returning failed WITHOUT reason text. Enrichment only fetches running
+    // dispatches, so the show genuinely runs here: it must flip the card (and the
+    // detail) to Failed while the link's reason stands.
+    const showsBefore = (await readFile(join(stubDir, "calls.log"), "utf8").catch(() => ""))
+      .split("\n")
+      .filter((line) => line.includes("worker-show")).length;
+    await writeFile(
+      join(stubDir, "items-atlas.json"),
+      itemsPage(link({ reason: "Link failure reason" })),
+    );
     await writeFile(
       join(stubDir, "progress.json"),
       JSON.stringify({
@@ -210,9 +251,28 @@ describe("retained worker enrichment precedence", () => {
       }),
     );
     await Bun.sleep(5_600);
+    const phaseDeadline = Date.now() + 8_000;
     worker = await boardWorker();
-    await Bun.sleep(400);
-    worker = await boardWorker();
-    expect(worker).toMatchObject({ state: "failed", reason: "Fresh link failure" });
+    while (worker.state !== "failed" && Date.now() < phaseDeadline) {
+      await Bun.sleep(150);
+      worker = await boardWorker();
+    }
+    expect(worker).toMatchObject({ state: "failed", reason: "Link failure reason" });
+    const showsAfter = (await readFile(join(stubDir, "calls.log"), "utf8").catch(() => ""))
+      .split("\n")
+      .filter((line) => line.includes("ctx_stub_run")).length;
+    expect(showsAfter).toBeGreaterThan(showsBefore);
+    // The detail takes the same path: failed from the show, reason from its link.
+    const detailWorker = async () => {
+      const body = JSON.parse((await get("/api/items/itm_stub1")).body);
+      return body.item?.workers?.[0] as { state?: string; reason?: string | null } | undefined;
+    };
+    let detail = await detailWorker();
+    const detailDeadline = Date.now() + 8_000;
+    while (detail?.state !== "failed" && Date.now() < detailDeadline) {
+      await Bun.sleep(150);
+      detail = await detailWorker();
+    }
+    expect(detail).toMatchObject({ state: "failed", reason: "Link failure reason" });
   }, 40_000);
 });
