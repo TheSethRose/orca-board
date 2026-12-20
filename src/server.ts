@@ -584,6 +584,12 @@ async function answerCard(req: Request, uid: string): Promise<Response> {
         entry.outcome = "recorded_unwoken";
         return recordedNotWoken(entry);
       }
+      if (entry?.outcome === "uncertain") {
+        // A live unproven attempt stays uncertain directly, entry intact: no
+        // write, no wake, no receipt, whatever the fresh history shows.
+        invalidate();
+        return uncertain();
+      }
       if (
         input.questionId !== null &&
         detail.history.some((entry) => entry.id === input.questionId)

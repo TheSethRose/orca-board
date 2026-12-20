@@ -310,25 +310,53 @@ describe("answerItem", () => {
     expect(calls).toHaveLength(2);
   });
 
-  test("a timed-out record carries the event id from its collected output", async () => {
-    const stdout = JSON.stringify({
-      ok: true,
-      result: {
-        item: { uid: "itm_ans" },
-        events: [
-          { id: "e1", kind: "commented" },
-          { id: "e2", kind: "commented" },
-        ],
+  test("a timed-out record carries only its own proven comment event id", async () => {
+    const cases: { stdout: string; want: string | null }[] = [
+      {
+        // Successful reply with this call's explicit comment event field.
+        stdout: JSON.stringify({
+          ok: true,
+          result: { item: { uid: "itm_ans" }, commentEventId: "e2" },
+        }),
+        want: "e2",
       },
-    });
-    const { run } = fakeRunner({
-      stdout: "",
-      recordThrows: new CliError("The Orca CLI did not answer within 20s.", "timeout", stdout),
-    });
-    const error = await recordAnswer(run, target).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(AnswerFailedError);
-    expect((error as AnswerFailedError).code).toBe("timeout");
-    expect((error as AnswerFailedError).commentEventId).toBe("e2");
+      {
+        // Unsuccessful envelope: commented events inside it prove nothing.
+        stdout: JSON.stringify({
+          ok: false,
+          error: { message: "nope" },
+          result: { events: [{ id: "e2", kind: "commented" }] },
+        }),
+        want: null,
+      },
+      {
+        // Successful reply carrying only a history dump: the last generic
+        // commented event is not this write's proven comment.
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            item: { uid: "itm_ans" },
+            events: [
+              { id: "e1", kind: "commented" },
+              { id: "e2", kind: "commented" },
+            ],
+          },
+        }),
+        want: null,
+      },
+      { stdout: '{"ok":true,"result":{"commentEventId":"e', want: null },
+      { stdout: "not json at all", want: null },
+    ];
+    for (const { stdout, want } of cases) {
+      const { run } = fakeRunner({
+        stdout: "",
+        recordThrows: new CliError("The Orca CLI did not answer within 20s.", "timeout", stdout),
+      });
+      const error = await recordAnswer(run, target).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(AnswerFailedError);
+      expect((error as AnswerFailedError).code).toBe("timeout");
+      expect((error as AnswerFailedError).commentEventId).toBe(want);
+    }
   });
 
   test("a spawn failure maps to the spawn code at its stage", async () => {
@@ -387,6 +415,7 @@ describe("answerItem", () => {
         ok: true,
         result: {
           item: { uid: "itm_ans" },
+          commentEventId: "e2",
           events: [
             { id: "e1", kind: "commented" },
             { id: "e2", kind: "commented" },
@@ -930,7 +959,12 @@ async function writeStatefulOrca(
     slowFirstShowSec?: number;
     staleVersionReject?: boolean;
     commitVersion?: number;
-    historyMode?: "lookalike-before" | "lookalike-other" | "specific" | "older-borrow";
+    historyMode?:
+      | "lookalike-before"
+      | "lookalike-other"
+      | "specific"
+      | "older-borrow"
+      | "ask-removed";
   } = {},
 ): Promise<{ cli: string; argsFile: string; startedFile: string }> {
   const argsFile = join(dir, "orca-args.txt");
@@ -1049,6 +1083,14 @@ async function writeStatefulOrca(
   // After the first write and its failed wake, the same question is pending again
   // at version 5, so a resubmission starts a newer attempt under the same key.
   const rependingDetail = fakeDetail(item("needs_you", colourQuestion, 5), [askEvent]);
+  // Done detail whose history no longer contains the ask event at all.
+  const askRemovedDetail =
+    opts.historyMode === "ask-removed"
+      ? fakeDetail(item("in_progress", null, 5), [
+          commentEvent("e2", "Red", 1_700_000_001_000),
+          statusEvent,
+        ])
+      : null;
   const cli = join(dir, "fake-orca");
   await writeFile(
     cli,
@@ -1079,14 +1121,14 @@ async function writeStatefulOrca(
       `    for a in "$@"; do case "$a" in --comment=*) printf '%s' "\${a#--comment=}" > '${answerFile}' ;; esac; done`,
       ...(opts.setPrintsBeforeSleep
         ? [
-            `    printf '%s\\n' '{"ok":true,"result":{"item":{"uid":"itm_ans","status":"in_progress"},"events":[{"id":"e1","kind":"commented"},{"id":"e2","kind":"commented"}]}}'`,
+            `    printf '%s\\n' '{"ok":true,"result":{"item":{"uid":"itm_ans","status":"in_progress"},"commentEventId":"e2","events":[{"id":"e1","kind":"commented"},{"id":"e2","kind":"commented"}]}}'`,
             `    sleep ${opts.setSleepSec ?? 3}`,
           ]
         : [
             ...(opts.setSleepSec ? [`    sleep ${opts.setSleepSec}`] : []),
             ...(opts.setReturnsEvents
               ? [
-                  `    printf '%s\\n' '{"ok":true,"result":{"item":{"uid":"itm_ans","status":"in_progress"},"events":[{"id":"e1","kind":"commented"},{"id":"e2","kind":"commented"}]}}'`,
+                  `    printf '%s\\n' '{"ok":true,"result":{"item":{"uid":"itm_ans","status":"in_progress"},"commentEventId":"e2","events":[{"id":"e1","kind":"commented"},{"id":"e2","kind":"commented"}]}}'`,
                 ]
               : [
                   `    printf '%s\\n' '{"ok":true,"result":{"item":{"uid":"itm_ans","status":"in_progress"}}}'`,
@@ -1111,10 +1153,17 @@ async function writeStatefulOrca(
                   `      printf '%s\\n' '${rependingDetail}'`,
                 ]
               : []),
-            `    elif [ -f '${answeredFile}' ]; then`,
-            `      ans=$(cat '${answerFile}' 2>/dev/null)`,
-            `      printf '{"ok":true,"result":{"item":%s,"events":[%s,{"id":"e2","kind":"commented","actor":{"kind":"bot","botId":"bot_atlas"},"data":{"text":"%s"},"at":1700000001000},{"id":"e3","kind":"status","actor":{"kind":"bot","botId":"bot_atlas"},"data":{"from":"needs_you","to":"in_progress"},"at":1700000002000}]}}' '${doneItem}' '${JSON.stringify(askEvent)}' "$ans"`,
-            "      printf '\\n'",
+            ...(askRemovedDetail
+              ? [
+                  `    elif [ -f '${answeredFile}' ]; then`,
+                  `      printf '%s\\n' '${askRemovedDetail}'`,
+                ]
+              : [
+                  `    elif [ -f '${answeredFile}' ]; then`,
+                  `      ans=$(cat '${answerFile}' 2>/dev/null)`,
+                  `      printf '{"ok":true,"result":{"item":%s,"events":[%s,{"id":"e2","kind":"commented","actor":{"kind":"bot","botId":"bot_atlas"},"data":{"text":"%s"},"at":1700000001000},{"id":"e3","kind":"status","actor":{"kind":"bot","botId":"bot_atlas"},"data":{"from":"needs_you","to":"in_progress"},"at":1700000002000}]}}' '${doneItem}' '${JSON.stringify(askEvent)}' "$ans"`,
+                  "      printf '\\n'",
+                ]),
             "    else",
             `      printf '%s\\n' '${borrowedDetail ?? pendingDetail}'`,
             "    fi",
@@ -1641,6 +1690,35 @@ describe("POST answers retries with a stateful stubbed orca", () => {
       expect(retry.status).toBe(502);
       expect(JSON.parse(retry.body).code).toBe("uncertain");
       const text = await readFile(argsFile, "utf8");
+      expect(setBlocks(text)).toHaveLength(1);
+      expect(wakeBlocks(text)).toHaveLength(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a live unproven uncertain entry returns uncertain even with the ask gone from history", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeStatefulOrca(dir, {
+        setSleepSec: 2,
+        historyMode: "ask-removed",
+      });
+      const board = await startBoard({ ORCA_CLI: cli, ORCA_CLI_TIMEOUT_MS: "400" });
+      const first = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(JSON.parse(first.body).code).toBe("uncertain");
+      // The retry read shows the committed item with no ask event in its history:
+      // the live uncertain entry page still returns uncertain directly (not a
+      // plain conflict), with no write, no wake, no receipt, entry intact.
+      const retry = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(retry.status).toBe(502);
+      expect(JSON.parse(retry.body).code).toBe("uncertain");
+      let text = await readFile(argsFile, "utf8");
+      expect(setBlocks(text)).toHaveLength(1);
+      expect(wakeBlocks(text)).toHaveLength(0);
+      const again = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(JSON.parse(again.body).code).toBe("uncertain");
+      text = await readFile(argsFile, "utf8");
       expect(setBlocks(text)).toHaveLength(1);
       expect(wakeBlocks(text)).toHaveLength(0);
     } finally {

@@ -154,9 +154,12 @@ function isFailureEnvelope(stdout: string): boolean {
 }
 
 /**
- * The recorded comment's event id from a write reply, when the reply carries one
- * (an events list or an explicit field). Null when it does not; the receipt binding
- * then rests on the item, question, and answer hash alone.
+ * This write's own comment event id from a record reply, extracted only from
+ * identity that proves this call created it: a successful envelope
+ * (`ok:true` with a result object, the same shape the completed record path
+ * accepts) carrying an explicit comment event field. An events list or history
+ * dump never counts — its last commented event may belong to anyone — and any
+ * reply without that proof yields null, leaving the attempt unproven.
  */
 function commentEventIdOf(stdout: string): string | null {
   let data: unknown;
@@ -165,23 +168,18 @@ function commentEventIdOf(stdout: string): string | null {
   } catch {
     return null;
   }
-  if (!isObject(data) || !isObject(data.result)) return null;
+  if (!isObject(data) || data.ok !== true || !isObject(data.result)) return null;
   const result = data.result;
-  if (typeof result.commentEventId === "string" && result.commentEventId.trim() !== "") {
-    return result.commentEventId;
+  for (const field of ["commentEventId", "commentId"] as const) {
+    const value = result[field];
+    if (typeof value === "string" && value.trim() !== "") return value;
   }
-  if (Array.isArray(result.events)) {
-    // The write's own comment is the last commented event in any events list.
-    for (const event of [...result.events].reverse()) {
-      if (
-        isObject(event) &&
-        event.kind === "commented" &&
-        typeof event.id === "string" &&
-        event.id.trim() !== ""
-      ) {
-        return event.id;
-      }
-    }
+  if (
+    isObject(result.comment) &&
+    typeof result.comment.id === "string" &&
+    result.comment.id.trim() !== ""
+  ) {
+    return result.comment.id;
   }
   return null;
 }
