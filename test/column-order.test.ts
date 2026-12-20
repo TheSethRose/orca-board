@@ -403,7 +403,7 @@ describe("hidden bots in the shared settings", () => {
     createdAt: 0,
     closedAt: null,
     pr: null,
-    question: null,
+    questions: [],
     wait: null,
   });
   const botItems = [

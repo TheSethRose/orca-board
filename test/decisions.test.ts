@@ -25,7 +25,7 @@ const item = (overrides: Partial<Item>): Item => ({
   // No creation time by default: ordering falls back to last change.
   closedAt: null,
   pr: null,
-  question: null,
+  questions: [],
   wait: null,
   ...overrides,
   assigneeKind: overrides.assigneeKind ?? null,
@@ -277,11 +277,19 @@ describe("readOnlyDetail", () => {
       description: "Depends on: [atlas #1](item:1)",
       doneMeans: "You pick.",
       pr: { number: 12, url: "https://example.com/12" },
-      question: { id: "e1", prompt: "Which?", options: ["Red"] },
+      questions: [
+        {
+          id: "e1",
+          prompt: "Which?",
+          context: null,
+          options: [{ label: "Red", detail: null, recommended: false }],
+          multiple: false,
+        },
+      ],
     });
     const all = [held, item({ id: "itm_base", number: 1, status: "done", title: "Base" })];
     const detail = readOnlyDetail(held, all, 10_000);
-    expect(detail.question).toBeNull();
+    expect(detail.questions).toEqual([]);
     expect(detail.version).toBeNull();
     expect(detail.history).toEqual([]);
     expect(detail.links).toEqual([]);

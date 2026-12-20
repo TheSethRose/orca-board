@@ -147,7 +147,7 @@ export function readOnlyDetail(
       allItems,
       now,
     ),
-    question: null,
+    questions: [],
     wait: item.wait,
     version: null,
     prs: item.pr ? [{ number: item.pr.number, url: item.pr.url, state: null, title: null }] : [],

@@ -258,7 +258,7 @@ const rawItem = (overrides: Partial<Item>): Item => ({
   createdAt: 0,
   closedAt: null,
   pr: null,
-  question: null,
+  questions: [],
   wait: null,
   ...overrides,
 });
