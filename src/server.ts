@@ -8,6 +8,7 @@ import {
   AnswerWakeError,
   answerItem,
   parseAnswerInput,
+  wakeItemOwner,
 } from "./answer";
 import type { Item, ItemsResponse } from "./board";
 import index from "./client/index.html";
@@ -68,6 +69,8 @@ const fixtureCreated: Item[] = [];
 const fixtureCreatedDetails = new Map<string, ItemDetail>();
 /** Fixture items answered in memory: they read as In progress with no pending question. */
 const fixtureAnswered = new Set<string>();
+/** Fixture answers by uid, so a retry of the same submission is wake-only, never a conflict. */
+const fixtureAnswers = new Map<string, { answer: string; questionId: string | null }>();
 
 async function load(): Promise<ReadResult> {
   if (FIXTURE) {
@@ -213,8 +216,13 @@ async function itemDetail(uid: string): Promise<DetailReply> {
         return { status: 502, body: { ok: false, error: message } };
       })
       .then((reply) => {
-        detailCache.set(uid, { at: Date.now(), reply });
-        detailInFlight.delete(uid);
+        // Only the current in-flight read may fill the cache: an answer invalidates
+        // mid-read by dropping the entry, and this older completion must not then
+        // serve its pre-answer reply as fresh.
+        if (detailInFlight.get(uid) === pending) {
+          detailCache.set(uid, { at: Date.now(), reply });
+          detailInFlight.delete(uid);
+        }
         return reply;
       });
     detailInFlight.set(uid, pending);
@@ -297,22 +305,50 @@ async function createCard(req: Request): Promise<Response> {
   return json(201, { ok: true, number, title: input.title, woken });
 }
 
+/** The one log format for the answer path: fixed stage and code only, never CLI text. */
+function logAnswerFailure(
+  prefix: "answer_failed" | "answer_wake_failed",
+  error: AnswerFailedError | AnswerWakeError,
+) {
+  const exit = error.exitCode !== undefined ? ` exit=${error.exitCode}` : "";
+  console.error(`[orca-board] ${prefix} stage=${error.stage} code=${error.code}${exit}`);
+}
+
+/**
+ * True when a fresh detail read shows this exact answer already recorded for the
+ * named question: a comment after the ask event carrying the answer text, with the
+ * question no longer pending. A retry then re-delivers only the wake.
+ */
+function answerAlreadyRecorded(detail: ItemDetail, questionId: string | null, answer: string) {
+  if (questionId === null) return false;
+  if (detail.question && detail.question.id === questionId) return false;
+  const askAt = detail.history.findIndex((entry) => entry.id === questionId);
+  if (askAt < 0) return false;
+  return detail.history
+    .slice(askAt + 1)
+    .some((entry) => entry.kind === "comment" && entry.text.trim() === answer);
+}
+
 /**
  * Handles POST /api/items/:uid/answers with the same guards as a save: rejects foreign
- * origins and non-JSON bodies before reading the body, then checks the item is one the
- * board serves, still Needs you with a pending question. Records the answer through the
- * CLI (or, in fixture mode, in memory only) and drops every cached read of the item.
+ * origins and non-JSON bodies before reading the body. The item is then re-read
+ * fresh (never from cache) and the submission is bound to the question it names: a
+ * stale or already-answered question is a plain conflict with no write, unless the
+ * same answer is already recorded for it, in which case only the wake is retried.
+ * Records through the CLI (or, in fixture mode, in memory only) and drops every
+ * cached read of the item.
  */
 async function answerCard(req: Request, uid: string): Promise<Response> {
   const headers = { "cache-control": "no-store" };
   const json = (status: number, body: AnswerResponse) => Response.json(body, { status, headers });
+  const conflict = () => json(409, { ok: false, error: "That item is not waiting for an answer." });
   if (hasForeignOrigin(req)) {
     return json(403, { ok: false, error: "This answer did not come from the board page." });
   }
   if (!isJsonRequest(req)) {
     return json(415, { ok: false, error: "Send the answer as JSON." });
   }
-  let input: { answer: string };
+  let input: { answer: string; questionId: string | null };
   try {
     input = parseAnswerInput(await req.json().catch(() => null));
   } catch (error) {
@@ -320,50 +356,118 @@ async function answerCard(req: Request, uid: string): Promise<Response> {
       error instanceof AnswerValidationError ? error.message : "Send the answer as JSON.";
     return json(400, { ok: false, error: message });
   }
-  const list = await items();
-  if (!list.ok) {
+
+  const invalidate = () => {
+    // The board refreshes right after an answer, so never serve a pre-answer read again.
+    invalidateReads();
+    detailCache.delete(uid);
+    detailInFlight.delete(uid);
+  };
+
+  if (FIXTURE) {
+    const stored = fixtureAnswers.get(uid);
+    if (stored) {
+      // A retry of the recorded submission needs no new write and wakes nobody.
+      return stored.answer === input.answer &&
+        (input.questionId === null ||
+          stored.questionId === null ||
+          stored.questionId === input.questionId)
+        ? json(200, { ok: true, state: "answered" })
+        : conflict();
+    }
+    let detail: ItemDetail;
+    try {
+      detail = await loadDetail(uid);
+    } catch (error) {
+      if (error instanceof ItemNotFoundError) {
+        return json(404, { ok: false, error: "That item is no longer on the board." });
+      }
+      throw error;
+    }
+    const pending = detail.question;
+    const bound =
+      detail.status === "needs_you" &&
+      pending !== null &&
+      (input.questionId === null || pending.id === null || input.questionId === pending.id);
+    if (!bound) return conflict();
+    fixtureAnswers.set(uid, {
+      answer: input.answer,
+      questionId: input.questionId ?? pending.id,
+    });
+    fixtureAnswered.add(uid);
+    invalidate();
+    return json(200, { ok: true, state: "answered" });
+  }
+
+  let detail: ItemDetail;
+  try {
+    detail = await loadDetail(uid);
+  } catch (error) {
+    if (error instanceof ItemNotFoundError) {
+      return json(404, { ok: false, error: "That item is no longer on the board." });
+    }
+    console.error("[orca-board] answer_failed stage=lookup code=unavailable");
     return json(502, { ok: false, error: "Could not send the answer. Try again." });
   }
-  const item = list.items.find((candidate) => candidate.id === uid);
-  if (!item) {
-    return json(404, { ok: false, error: "That item is no longer on the board." });
+  const pending = detail.question;
+  const bound =
+    detail.status === "needs_you" &&
+    pending !== null &&
+    (input.questionId === null || pending.id === null || input.questionId === pending.id);
+
+  if (!bound && !answerAlreadyRecorded(detail, input.questionId, input.answer)) {
+    return conflict();
   }
-  if (item.status !== "needs_you" || !item.question) {
-    return json(409, { ok: false, error: "That item is not waiting for an answer." });
-  }
-  if (FIXTURE) {
-    fixtureAnswered.add(uid);
-  } else {
+
+  const wakeOnly = async (): Promise<Response> => {
     try {
-      await answerItem(run, { uid, owner: item.owner, number: item.number, answer: input.answer });
+      await wakeItemOwner(run, {
+        owner: detail.owner,
+        number: detail.number,
+        answer: input.answer,
+      });
     } catch (error) {
-      if (error instanceof AnswerWakeError) {
-        // The answer is recorded; only the wake mail failed, like a new card whose wake
-        // POST failed. Log it sanitized and still answer ok.
-        const where = error.stage
-          ? ` (${error.stage}${error.exitCode !== undefined ? `, exit ${error.exitCode}` : ""})`
-          : "";
-        console.error(
-          `[orca-board] Answer recorded but the wake mail was not sent${where}.${error.detail ? ` ${error.detail}` : ""}`,
-        );
-      } else if (error instanceof AnswerFailedError) {
-        const where = error.stage
-          ? ` (${error.stage}${error.exitCode !== undefined ? `, exit ${error.exitCode}` : ""})`
-          : "";
-        console.error(
-          `[orca-board] Could not record the answer${where}.${error.detail ? ` ${error.detail}` : ""}`,
-        );
-        return json(502, { ok: false, error: "Could not send the answer. Try again." });
-      } else {
-        throw error;
-      }
+      if (!(error instanceof AnswerWakeError)) throw error;
+      logAnswerFailure("answer_wake_failed", error);
+      invalidate();
+      return json(200, { ok: true, state: "recorded_not_woken" });
     }
+    invalidate();
+    return json(200, { ok: true, state: "answered" });
+  };
+  if (!bound) return wakeOnly();
+
+  try {
+    await answerItem(run, {
+      uid,
+      owner: detail.owner,
+      number: detail.number,
+      answer: input.answer,
+    });
+  } catch (error) {
+    if (error instanceof AnswerWakeError) {
+      // Recorded, but the wake mail failed: say so distinctly so the client can retry
+      // the wake alone, and log only the fixed stage and code.
+      logAnswerFailure("answer_wake_failed", error);
+      invalidate();
+      return json(200, { ok: true, state: "recorded_not_woken" });
+    }
+    if (!(error instanceof AnswerFailedError)) throw error;
+    logAnswerFailure("answer_failed", error);
+    if (error.stage === "record" && error.code === "timeout") {
+      // The write may have committed before the CLI stopped answering. Refresh the
+      // board behind the client's draft; a retry re-reads fresh and at most wakes.
+      invalidate();
+      return json(502, {
+        ok: false,
+        error: "This answer may already have been recorded. Check the board before trying again.",
+        code: "uncertain",
+      });
+    }
+    return json(502, { ok: false, error: "Could not send the answer. Try again." });
   }
-  // The board refreshes right after an answer, so never serve a pre-answer read again.
-  invalidateReads();
-  detailCache.delete(uid);
-  detailInFlight.delete(uid);
-  return json(200, { ok: true });
+  invalidate();
+  return json(200, { ok: true, state: "answered" });
 }
 
 /**

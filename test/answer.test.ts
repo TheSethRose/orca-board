@@ -26,8 +26,9 @@ const realQuestion = {
 };
 
 describe("parsePendingQuestion", () => {
-  test("reads the prompt and option labels from the real list/detail shape", () => {
+  test("reads the id, prompt and option labels from the real list/detail shape", () => {
     expect(parsePendingQuestion(realQuestion)).toEqual({
+      id: "e275",
       prompt: "Which test option should the board submit?",
       options: ["First test option", "Second test option"],
     });
@@ -45,7 +46,7 @@ describe("parsePendingQuestion", () => {
     expect(parsePendingQuestion({ decisions: "nope" })).toBeNull();
   });
 
-  test("options are the reply labels, string replies included, duplicates dropped", () => {
+  test("every reply in one decision stays, in order, duplicates included", () => {
     expect(
       parsePendingQuestion({
         decisions: [
@@ -55,36 +56,37 @@ describe("parsePendingQuestion", () => {
           },
         ],
       }),
-    ).toEqual({ prompt: "Pick one?", options: ["Alpha", "Beta"] });
+    ).toEqual({ id: null, prompt: "Pick one?", options: ["Alpha", "Beta", "Alpha"] });
   });
 
-  test("several decisions join their prompts and combine their options", () => {
+  test("a label repeated by a later decision is dropped (merged sources)", () => {
     expect(
       parsePendingQuestion({
         decisions: [
-          { question: "First?", replies: [{ label: "A" }] },
-          { question: "Second?", replies: [{ label: "B" }] },
+          { question: "First?", replies: [{ label: "Yes" }, { label: "No" }] },
+          { question: "Second?", replies: [{ label: "Yes" }, { label: "Maybe" }] },
         ],
       }),
-    ).toEqual({ prompt: "First?\nSecond?", options: ["A", "B"] });
+    ).toEqual({ id: null, prompt: "First?\nSecond?", options: ["Yes", "No", "Maybe"] });
+  });
+
+  test("eleven options all parse through, with no cap", () => {
+    const replies = Array.from({ length: 11 }, (_, i) => ({ label: `Opt ${i}` }));
+    const parsed = parsePendingQuestion({ decisions: [{ question: "Pick?", replies }] });
+    expect(parsed?.options).toEqual(Array.from({ length: 11 }, (_, i) => `Opt ${i}`));
   });
 
   test("a question with no replies keeps its prompt and no options", () => {
     expect(parsePendingQuestion({ decisions: [{ question: "Why?" }] })).toEqual({
+      id: null,
       prompt: "Why?",
       options: [],
     });
   });
-
-  test("options are capped at ten", () => {
-    const replies = Array.from({ length: 12 }, (_, i) => ({ label: `Opt ${i}` }));
-    const parsed = parsePendingQuestion({ decisions: [{ question: "Pick?", replies }] });
-    expect(parsed?.options).toHaveLength(10);
-  });
 });
 
 describe("question fields on items and details", () => {
-  test("normalizeItem carries the pending question from list replies", () => {
+  test("normalizeItem carries the pending question and its id from list replies", () => {
     const item = normalizeItem({
       uid: "itm_q",
       number: 3,
@@ -95,6 +97,7 @@ describe("question fields on items and details", () => {
       question: realQuestion,
     });
     expect(item?.question).toEqual({
+      id: "e275",
       prompt: "Which test option should the board submit?",
       options: ["First test option", "Second test option"],
     });
@@ -102,16 +105,26 @@ describe("question fields on items and details", () => {
     expect(bare?.question).toBeNull();
   });
 
-  test("parseItemDetail carries the pending question from detail replies", () => {
+  test("parseItemDetail carries the pending question and its id from detail replies", () => {
     const item = parseItemDetail(JSON.stringify(detailFixture.itm_101));
-    expect(item.question).toEqual({ prompt: "Which headline?", options: ["Option A", "Option B"] });
+    expect(item.question).toEqual({
+      id: "e5",
+      prompt: "Which headline?",
+      options: ["Option A", "Option B"],
+    });
   });
 });
 
 describe("parseAnswerInput", () => {
-  test("trims the answer", () => {
-    expect(parseAnswerInput({ answer: "  First test option  " })).toEqual({
+  test("trims the answer and carries the question id", () => {
+    expect(parseAnswerInput({ answer: "  First test option  ", questionId: " e275 " })).toEqual({
       answer: "First test option",
+      questionId: "e275",
+    });
+    expect(parseAnswerInput({ answer: "Red" })).toEqual({ answer: "Red", questionId: null });
+    expect(parseAnswerInput({ answer: "Red", questionId: null })).toEqual({
+      answer: "Red",
+      questionId: null,
     });
   });
 
@@ -122,10 +135,17 @@ describe("parseAnswerInput", () => {
     },
   );
 
+  test("rejects a non-text or overlong question id", () => {
+    expect(() => parseAnswerInput({ answer: "Red", questionId: 42 })).toThrow(/question id/);
+    expect(() => parseAnswerInput({ answer: "Red", questionId: "x".repeat(129) })).toThrow(
+      /question id/,
+    );
+  });
+
   test("an answer at the cap passes and one over it does not", () => {
-    expect(parseAnswerInput({ answer: "x".repeat(MAX_ANSWER_LENGTH) })).toEqual({
-      answer: "x".repeat(MAX_ANSWER_LENGTH),
-    });
+    expect(parseAnswerInput({ answer: "x".repeat(MAX_ANSWER_LENGTH) }).answer).toHaveLength(
+      MAX_ANSWER_LENGTH,
+    );
     expect(() => parseAnswerInput({ answer: "x".repeat(MAX_ANSWER_LENGTH + 1) })).toThrow(
       /too long/,
     );
@@ -139,6 +159,7 @@ function fakeRunner(reply: {
   wakeExit?: number;
   wakeStderr?: string;
   wakeStdout?: string;
+  recordThrows?: unknown;
 }): {
   run: Runner;
   calls: string[][];
@@ -168,6 +189,7 @@ function fakeRunner(reply: {
         code: 0,
       };
     }
+    if (reply.recordThrows) throw reply.recordThrows;
     return { stdout: reply.stdout, stderr: reply.stderr ?? "", code: reply.code ?? 0 };
   };
   return { run, calls, envs };
@@ -176,7 +198,7 @@ function fakeRunner(reply: {
 describe("answerItem", () => {
   const target = { uid: "itm_ans", owner: "atlas", number: 12, answer: "First test option" };
 
-  test("looks up the owner's home chat, sets the comment as that chat, then mails the bot", async () => {
+  test("looks up the owner home chat, records inline as that chat, then mails the bot", async () => {
     const { run, calls, envs } = fakeRunner({
       stdout: JSON.stringify({ ok: true, result: { item: { uid: "itm_ans" } } }),
     });
@@ -189,8 +211,7 @@ describe("answerItem", () => {
         "set",
         "--id",
         "itm_ans",
-        "--comment",
-        "First test option",
+        "--comment=First test option",
         "--status",
         "in-progress",
         "--json",
@@ -217,7 +238,85 @@ describe("answerItem", () => {
     expect(envs[2]).toBeUndefined();
   });
 
-  test("a failed wake mail throws AnswerWakeError with the answer already recorded", async () => {
+  test("exit 0 with unreadable output still counts as committed and still wakes", async () => {
+    const { run, calls } = fakeRunner({ stdout: "recorded, no json here" });
+    await expect(answerItem(run, target)).resolves.toBeUndefined();
+    expect(calls).toHaveLength(3);
+    expect(calls[2]?.[0]).toBe("orchestration");
+  });
+
+  test("a dash-leading answer travels inline as one --comment= value", async () => {
+    const { run, calls } = fakeRunner({ stdout: JSON.stringify({ ok: true, result: {} }) });
+    await answerItem(run, { ...target, answer: "--flag-like answer" });
+    expect(calls[1]).toContain("--comment=--flag-like answer");
+    expect(calls[1]).not.toContain("--flag-like answer");
+  });
+
+  test("an ok:false reply at exit 0 is a definite failure with fixed codes only", async () => {
+    const { run } = fakeRunner({
+      stdout: JSON.stringify({ ok: false, error: { message: "nope First test option" } }),
+    });
+    const error = await answerItem(run, target).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AnswerFailedError);
+    expect((error as AnswerFailedError).stage).toBe("record");
+    expect((error as AnswerFailedError).code).toBe("bad_reply");
+    expect((error as AnswerFailedError).exitCode).toBe(0);
+    expect((error as AnswerFailedError).message).not.toContain("First test option");
+  });
+
+  test("a failed exit carries stage, fixed code and exit code, and no CLI text", async () => {
+    const { run } = fakeRunner({
+      stdout: "",
+      code: 1,
+      stderr: 'boom "First test option" atlas-home-session http://x.test/y',
+    });
+    const error = await answerItem(run, target).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AnswerFailedError);
+    expect((error as AnswerFailedError).stage).toBe("record");
+    expect((error as AnswerFailedError).code).toBe("exit");
+    expect((error as AnswerFailedError).exitCode).toBe(1);
+    expect((error as Error).message).not.toContain("boom");
+  });
+
+  test("a timed-out record carries the timeout code at the record stage", async () => {
+    const { run, calls } = fakeRunner({
+      stdout: "",
+      recordThrows: new CliError("The Orca CLI did not answer within 20s.", "timeout"),
+    });
+    const error = await answerItem(run, target).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AnswerFailedError);
+    expect((error as AnswerFailedError).stage).toBe("record");
+    expect((error as AnswerFailedError).code).toBe("timeout");
+    // No wake attempt follows an uncertain record inside this call.
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a spawn failure maps to the spawn code at its stage", async () => {
+    const run: Runner = async () => {
+      throw new CliError("Could not start the Orca CLI (`/secret/path/orca`).", "ENOENT");
+    };
+    const error = await answerItem(run, target).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AnswerFailedError);
+    expect((error as AnswerFailedError).stage).toBe("lookup");
+    expect((error as AnswerFailedError).code).toBe("spawn");
+    expect((error as Error).message).not.toContain("/secret/path");
+  });
+
+  test("when the chats lookup fails, no item set is attempted", async () => {
+    const calls: string[][] = [];
+    const run: Runner = async (args) => {
+      calls.push(args);
+      return { stdout: "", stderr: "chats boom", code: 2 };
+    };
+    const error = await answerItem(run, target).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AnswerFailedError);
+    expect((error as AnswerFailedError).stage).toBe("lookup");
+    expect((error as AnswerFailedError).code).toBe("exit");
+    expect((error as AnswerFailedError).exitCode).toBe(2);
+    expect(calls).toEqual([["bot", "chats", "--bot", "atlas", "--json"]]);
+  });
+
+  test("a failed wake mail throws AnswerWakeError with fixed codes, answer recorded", async () => {
     const { run, calls } = fakeRunner({
       stdout: JSON.stringify({ ok: true, result: { item: { uid: "itm_ans" } } }),
       wakeExit: 1,
@@ -225,11 +324,9 @@ describe("answerItem", () => {
     });
     const error = await answerItem(run, target).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(AnswerWakeError);
-    const detail = (error as AnswerWakeError).detail ?? "";
-    expect(detail).toBe("mail boom [url] [redacted]");
     expect((error as AnswerWakeError).stage).toBe("wake");
+    expect((error as AnswerWakeError).code).toBe("exit");
     expect((error as AnswerWakeError).exitCode).toBe(1);
-    // The item write happened before the failed mail.
     expect(calls).toHaveLength(3);
     expect(calls[1]?.[1]).toBe("item");
   });
@@ -241,69 +338,18 @@ describe("answerItem", () => {
     });
     const error = await answerItem(run, target).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(AnswerWakeError);
-    expect((error as AnswerWakeError).detail).toBe("no mailbox");
+    expect((error as AnswerWakeError).code).toBe("bad_reply");
   });
 
-  test("exit 0 with unreadable output still counts as recorded", async () => {
-    const { run } = fakeRunner({ stdout: "recorded" });
-    await expect(answerItem(run, target)).resolves.toBeUndefined();
-  });
-
-  test("an ok:false reply at exit 0 is a definite failure", async () => {
-    const { run } = fakeRunner({
-      stdout: JSON.stringify({ ok: false, error: { message: "nope" } }),
-    });
-    const error = await answerItem(run, target).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(AnswerFailedError);
-    expect((error as AnswerFailedError).detail).toBe("nope");
-    expect((error as AnswerFailedError).stage).toBe("item answer");
-    expect((error as AnswerFailedError).exitCode).toBe(0);
-  });
-
-  test("a failed exit sanitizes the session id, a URL and the answer out of the detail", async () => {
-    const { run } = fakeRunner({
-      stdout: "",
-      code: 1,
-      stderr: "boom atlas-home-session http://x.test/y First test option\nnext line",
-    });
-    const error = await answerItem(run, target).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(AnswerFailedError);
-    const detail = (error as AnswerFailedError).detail ?? "";
-    expect(detail).toBe("boom [redacted] [url] [redacted] next line");
-    expect((error as Error).message).not.toContain("First test option");
-  });
-
-  test("when the chats lookup fails, no item set is attempted", async () => {
-    const calls: string[][] = [];
-    const run: Runner = async (args) => {
-      calls.push(args);
-      return { stdout: "", stderr: "chats boom", code: 2 };
-    };
-    const error = await answerItem(run, target).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(AnswerFailedError);
-    expect((error as AnswerFailedError).stage).toBe("chat lookup");
-    expect((error as AnswerFailedError).exitCode).toBe(2);
-    expect(calls).toEqual([["bot", "chats", "--bot", "atlas", "--json"]]);
-  });
-
-  test("a spawn failure carries only the safe error code and the spawn stage", async () => {
-    const run: Runner = async () => {
-      throw new CliError("Could not start the Orca CLI (`/secret/path/orca`).", "ENOENT");
-    };
-    const error = await answerItem(run, target).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(AnswerFailedError);
-    expect((error as AnswerFailedError).stage).toBe("spawn");
-    expect((error as AnswerFailedError).detail).toBe("ENOENT");
-  });
-
-  test("free text goes through the same set call as an option label", async () => {
+  test("free text goes through the same inline record call as an option label", async () => {
     const { run, calls } = fakeRunner({ stdout: JSON.stringify({ ok: true, result: {} }) });
     await answerItem(run, { ...target, answer: "My own words here" });
-    expect(calls[1]).toContain("My own words here");
+    expect(calls[1]).toContain("--comment=My own words here");
   });
 });
 
 describe("sendAnswer", () => {
+  let seq = 0;
   const stubFetch = (reply: { ok: boolean; status: number; body: unknown }) => {
     const seen: { url: string; init?: RequestInit }[] = [];
     const fetchFn = (async (url: string, init?: RequestInit) => {
@@ -320,36 +366,97 @@ describe("sendAnswer", () => {
     return { fetchFn, seen };
   };
 
-  test("posts the answer as JSON to the item's answers path", async () => {
-    const { fetchFn, seen } = stubFetch({ ok: true, status: 200, body: { ok: true } });
-    await expect(sendAnswer(fetchFn, "itm_ans", "Red")).resolves.toEqual({ ok: true });
-    expect(seen[0]?.url).toBe("/api/items/itm_ans/answers");
-    expect(seen[0]?.init?.method).toBe("POST");
-    expect(JSON.parse(String(seen[0]?.init?.body))).toEqual({ answer: "Red" });
+  test("posts the answer and question id as JSON to the item's answers path", async () => {
+    const { fetchFn, seen } = stubFetch({
+      ok: true,
+      status: 200,
+      body: { ok: true, state: "answered" },
+    });
+    await expect(sendAnswer(fetchFn, "itm_lock_a", "Red", "e1")).resolves.toEqual({
+      ok: true,
+      state: "answered",
+    });
+    expect(seen[0]?.url).toBe("/api/items/itm_lock_a/answers");
+    expect(JSON.parse(String(seen[0]?.init?.body))).toEqual({ answer: "Red", questionId: "e1" });
   });
 
-  test("a refusal comes back as its plain error, so the caller keeps the typed text", async () => {
+  test("concurrent submits for one item join a single POST", async () => {
+    seq++;
+    const uid = `itm_lock_${seq}`;
+    let release: ((v: Response) => void) | undefined;
+    let calls = 0;
+    const fetchFn = (async () => {
+      calls++;
+      return new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+    }) as unknown as typeof fetch;
+    const first = sendAnswer(fetchFn, uid, "Red", "e1");
+    const second = sendAnswer(fetchFn, uid, "Blue", "e1");
+    expect(calls).toBe(1);
+    release?.({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, state: "recorded_not_woken" }),
+    } as Response);
+    await expect(first).resolves.toEqual({ ok: true, state: "recorded_not_woken" });
+    await expect(second).resolves.toEqual({ ok: true, state: "recorded_not_woken" });
+    // After settling, the lock is free: a retry posts again.
+    const third = sendAnswer(fetchFn, uid, "Red", "e1");
+    expect(calls).toBe(2);
+    release?.({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, state: "answered" }),
+    } as Response);
+    await expect(third).resolves.toEqual({ ok: true, state: "answered" });
+  });
+
+  test("different items do not block each other", async () => {
+    seq++;
+    const { fetchFn, seen } = stubFetch({
+      ok: true,
+      status: 200,
+      body: { ok: true, state: "answered" },
+    });
+    await Promise.all([
+      sendAnswer(fetchFn, `itm_lock_${seq}_a`, "Red", "e1"),
+      sendAnswer(fetchFn, `itm_lock_${seq}_b`, "Blue", "e1"),
+    ]);
+    expect(seen).toHaveLength(2);
+  });
+
+  test("a refusal comes back as its plain error, uncertain included", async () => {
     const { fetchFn } = stubFetch({
       ok: false,
-      status: 502,
-      body: { ok: false, error: "Could not send the answer. Try again." },
+      status: 409,
+      body: { ok: false, error: "That item is not waiting for an answer." },
     });
-    await expect(sendAnswer(fetchFn, "itm_ans", "Red")).resolves.toEqual({
+    await expect(sendAnswer(fetchFn, "itm_lock_b", "Red", "e1")).resolves.toEqual({
       ok: false,
-      error: "Could not send the answer. Try again.",
+      error: "That item is not waiting for an answer.",
+    });
+    const { fetchFn: uncertain } = stubFetch({
+      ok: false,
+      status: 502,
+      body: { ok: false, error: "may have been recorded", code: "uncertain" },
+    });
+    await expect(sendAnswer(uncertain, "itm_lock_c", "Red", "e1")).resolves.toEqual({
+      ok: false,
+      error: "may have been recorded",
+      code: "uncertain",
     });
   });
 
   test("a non-JSON reply and a dead server both read as not sent", async () => {
     const { fetchFn } = stubFetch({ ok: false, status: 500, body: "plain text" });
-    const failed = await sendAnswer(fetchFn, "itm_ans", "Red");
+    const failed = await sendAnswer(fetchFn, "itm_lock_d", "Red", "e1");
     expect(failed.ok).toBe(false);
     if (!failed.ok) expect(failed.error).toContain("500");
     const dead = (async () => {
       throw new TypeError("fetch failed");
     }) as unknown as typeof fetch;
-    const unreachable = await sendAnswer(dead, "itm_ans", "Red");
-    expect(unreachable).toEqual({
+    await expect(sendAnswer(dead, "itm_lock_e", "Red", "e1")).resolves.toEqual({
       ok: false,
       error: "The board server is not reachable. The answer was not sent.",
     });
@@ -474,6 +581,9 @@ const fakeItem = (over: Record<string, unknown>) => ({
   ...over,
 });
 
+const fakeDetail = (item: Record<string, unknown>, events: unknown[] = []) =>
+  JSON.stringify({ ok: true, result: { item, events } });
+
 /** A fake `orca` that records its arguments and refuses an answer without the owner session. */
 async function writeFakeOrca(
   dir: string,
@@ -497,6 +607,13 @@ async function writeFakeOrca(
       ],
     },
   });
+  const details: Record<string, string> = {
+    itm_ans: fakeDetail(fakeItem({})),
+    itm_prog: fakeDetail(
+      fakeItem({ uid: "itm_prog", number: 13, status: "in_progress", question: null }),
+    ),
+    itm_noq: fakeDetail(fakeItem({ uid: "itm_noq", number: 14, question: null })),
+  };
   const cli = join(dir, "fake-orca");
   await writeFile(
     cli,
@@ -516,6 +633,14 @@ async function writeFakeOrca(
       ...(opts.setExit ? [`    exit ${opts.setExit}`] : []),
       `    printf '%s\\n' '{"ok":true,"result":{"item":{"uid":"itm_ans","status":"in_progress"}}}'`,
       "    ;;",
+      '  *" item show "*)',
+      `    case " $* " in`,
+      ...Object.entries(details).map(
+        ([uid, reply]) => `      *"${uid}"*) printf '%s\\n' '${reply}' ;;`,
+      ),
+      `      *) printf '%s\\n' '{"ok":false,"error":{"code":"not_found","message":"No such item."}}' ;;`,
+      "    esac",
+      "    ;;",
       '  *"bot chats"*)',
       `    printf '%s\\n' '{"ok":true,"result":{"chats":[{"id":"atlas-home-session","home":true,"homeOf":"owner","closed":false}]}}'`,
       "    ;;",
@@ -533,6 +658,101 @@ async function writeFakeOrca(
   return { cli, argsFile };
 }
 
+/**
+ * A stateful fake `orca` for one atlas item (`itm_ans`, question `e1`): the record
+ * call flips it to In progress with the answer in its history, so retries and stale
+ * reads behave like the real CLI. Options slow the first show or the record call,
+ * and fail the first wake deliveries.
+ */
+async function writeStatefulOrca(
+  dir: string,
+  opts: { setSleepSec?: number; wakeFailures?: number; slowFirstShowSec?: number } = {},
+): Promise<{ cli: string; argsFile: string; startedFile: string }> {
+  const argsFile = join(dir, "orca-args.txt");
+  const answeredFile = join(dir, "answered.txt");
+  const answerFile = join(dir, "answer.txt");
+  const showCount = join(dir, "show-count.txt");
+  const wakeCount = join(dir, "wake-count.txt");
+  const startedFile = join(dir, "show-started.txt");
+  await writeFile(argsFile, "");
+  await writeFile(showCount, "0");
+  await writeFile(wakeCount, "0");
+  const item = (status: string, question: unknown) => fakeItem({ status, question });
+  const pendingItem = JSON.stringify(item("needs_you", colourQuestion));
+  const doneItem = JSON.stringify(item("in_progress", null));
+  const askEvent = {
+    id: "e1",
+    kind: "commented",
+    actor: { kind: "bot", botId: "bot_atlas" },
+    data: {
+      text: "Which colour?",
+      ask: {
+        context: "Colour pick",
+        questions: [
+          {
+            prompt: "Which colour?",
+            options: [{ label: "Red" }, { label: "Blue" }],
+          },
+        ],
+      },
+    },
+    at: 1_700_000_000_000,
+  };
+  const pendingDetail = fakeDetail(item("needs_you", colourQuestion), [askEvent]);
+  const cli = join(dir, "fake-orca");
+  await writeFile(
+    cli,
+    [
+      "#!/bin/sh",
+      `printf '%s\\n' "$@" >> '${argsFile}'`,
+      `printf '%s\\n' '---' >> '${argsFile}'`,
+      'case " $* " in',
+      '  *"orchestration send "*)',
+      `    n=$(cat '${wakeCount}' 2>/dev/null || echo 0)`,
+      "    n=$((n + 1))",
+      `    printf '%s' "$n" > '${wakeCount}'`,
+      `    if [ "$n" -le ${opts.wakeFailures ?? 0} ]; then printf '%s\\n' 'wake boom' >&2; exit 1; fi`,
+      `    printf '%s\\n' '{"ok":true,"result":{"messageId":"msg_1"}}'`,
+      "    ;;",
+      '  *" item set "*)',
+      `    [ "$ORCA_AGENT_SESSION_ID" = "atlas-home-session" ] || { printf '%s\\n' 'missing caller session' >&2; exit 42; }`,
+      `    touch '${answeredFile}'`,
+      `    for a in "$@"; do case "$a" in --comment=*) printf '%s' "\${a#--comment=}" > '${answerFile}' ;; esac; done`,
+      ...(opts.setSleepSec ? [`    sleep ${opts.setSleepSec}`] : []),
+      `    printf '%s\\n' '{"ok":true,"result":{"item":{"uid":"itm_ans","status":"in_progress"}}}'`,
+      "    ;;",
+      '  *" item show "*)',
+      `    n=$(cat '${showCount}' 2>/dev/null || echo 0)`,
+      "    n=$((n + 1))",
+      `    printf '%s' "$n" > '${showCount}'`,
+      ...(opts.slowFirstShowSec
+        ? [`    if [ "$n" = "1" ]; then touch '${startedFile}'; sleep ${opts.slowFirstShowSec}; fi`]
+        : []),
+      `    if [ -f '${answeredFile}' ]; then`,
+      `      ans=$(cat '${answerFile}' 2>/dev/null)`,
+      `      printf '{"ok":true,"result":{"item":%s,"events":[%s,{"id":"e2","kind":"commented","actor":{"kind":"bot","botId":"bot_atlas"},"data":{"text":"%s"},"at":1700000001000},{"id":"e3","kind":"status","actor":{"kind":"bot","botId":"bot_atlas"},"data":{"from":"needs_you","to":"in_progress"},"at":1700000002000}]}}' '${doneItem}' '${JSON.stringify(askEvent)}' "$ans"`,
+      "      printf '\\n'",
+      "    else",
+      `      printf '%s\\n' '${pendingDetail}'`,
+      "    fi",
+      "    ;;",
+      '  *"bot chats"*)',
+      `    printf '%s\\n' '{"ok":true,"result":{"chats":[{"id":"atlas-home-session","home":true,"homeOf":"owner","closed":false}]}}'`,
+      "    ;;",
+      '  *"bot list"*)',
+      `    printf '%s\\n' '{"ok":true,"result":{"bots":[{"name":"atlas"}]}}'`,
+      "    ;;",
+      "  *)",
+      `    if [ -f '${answeredFile}' ]; then printf '%s\\n' '{"ok":true,"result":{"items":[${doneItem}]}}'; else printf '%s\\n' '{"ok":true,"result":{"items":[${pendingItem}]}}'; fi`,
+      "    ;;",
+      "esac",
+      "",
+    ].join("\n"),
+  );
+  await chmod(cli, 0o755);
+  return { cli, argsFile, startedFile };
+}
+
 function argBlocks(text: string): string[][] {
   return text
     .split("---\n")
@@ -541,16 +761,30 @@ function argBlocks(text: string): string[][] {
 }
 
 const setBlocks = (text: string) => argBlocks(text).filter((b) => b.includes("set"));
+const wakeBlocks = (text: string) => argBlocks(text).filter((b) => b[0] === "orchestration");
+
+async function waitForFile(path: string, timeoutMs = 8_000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    try {
+      await readFile(path, "utf8");
+      return;
+    } catch {
+      await Bun.sleep(20);
+    }
+  }
+  throw new Error(`timed out waiting for ${path}`);
+}
 
 describe("POST /api/items/:uid/answers with a stubbed orca executable", () => {
-  test("records an option answer through the owner's home chat session", async () => {
+  test("records an option answer bound to its question, then wakes the bot", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
     try {
       const { cli, argsFile } = await writeFakeOrca(dir);
       const board = await startBoard({ ORCA_CLI: cli });
-      const answered = await postAnswer(board, "itm_ans", { answer: "Red" });
+      const answered = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
       expect(answered.status).toBe(200);
-      expect(JSON.parse(answered.body)).toEqual({ ok: true });
+      expect(JSON.parse(answered.body)).toEqual({ ok: true, state: "answered" });
       const blocks = setBlocks(await readFile(argsFile, "utf8"));
       expect(blocks).toHaveLength(1);
       expect(blocks[0]).toEqual([
@@ -559,20 +793,12 @@ describe("POST /api/items/:uid/answers with a stubbed orca executable", () => {
         "set",
         "--id",
         "itm_ans",
-        "--comment",
-        "Red",
+        "--comment=Red",
         "--status",
         "in-progress",
         "--json",
       ]);
-      // The write needed the chats lookup first, for the same bot.
-      const all = argBlocks(await readFile(argsFile, "utf8"));
-      expect(all.some((b) => b.join(" ") === "bot chats --bot atlas --json")).toBe(true);
-
-      // The wake mail went to the owning bot about its item, with no caller session.
-      const wakes = argBlocks(await readFile(argsFile, "utf8")).filter(
-        (b) => b[0] === "orchestration",
-      );
+      const wakes = wakeBlocks(await readFile(argsFile, "utf8"));
       expect(wakes).toHaveLength(1);
       expect(wakes[0]).toEqual([
         "orchestration",
@@ -590,11 +816,33 @@ describe("POST /api/items/:uid/answers with a stubbed orca executable", () => {
         "--json",
       ]);
 
-      const free = await postAnswer(board, "itm_ans", { answer: "  Neither, thanks  " });
+      const free = await postAnswer(board, "itm_ans", {
+        answer: "  Neither, thanks  ",
+        questionId: "e1",
+      });
       expect(free.status).toBe(200);
       const after = setBlocks(await readFile(argsFile, "utf8"));
       expect(after).toHaveLength(2);
-      expect(after[1]).toContain("Neither, thanks");
+      expect(after[1]).toContain("--comment=Neither, thanks");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a dash-leading answer is recorded verbatim as data", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeFakeOrca(dir);
+      const board = await startBoard({ ORCA_CLI: cli });
+      const answered = await postAnswer(board, "itm_ans", {
+        answer: "--flag-like answer",
+        questionId: "e1",
+      });
+      expect(answered.status).toBe(200);
+      const blocks = setBlocks(await readFile(argsFile, "utf8"));
+      expect(blocks).toHaveLength(1);
+      expect(blocks[0]).toContain("--comment=--flag-like answer");
+      expect(blocks[0]).not.toContain("--flag-like answer");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -608,28 +856,22 @@ describe("POST /api/items/:uid/answers with a stubbed orca executable", () => {
       const foreign = await postAnswer(
         board,
         "itm_ans",
-        { answer: "Red" },
-        {
-          origin: "https://evil.example",
-        },
+        { answer: "Red", questionId: "e1" },
+        { origin: "https://evil.example" },
       );
       expect(foreign.status).toBe(403);
       const plain = await postAnswer(
         board,
         "itm_ans",
-        { answer: "Red" },
-        {
-          contentType: "text/plain",
-        },
+        { answer: "Red", questionId: "e1" },
+        { contentType: "text/plain" },
       );
       expect(plain.status).toBe(415);
       const evilHost = await postAnswer(
         board,
         "itm_ans",
-        { answer: "Red" },
-        {
-          host: `evil.example:${board.port}`,
-        },
+        { answer: "Red", questionId: "e1" },
+        { host: `evil.example:${board.port}` },
       );
       expect(evilHost.status).toBe(403);
       expect(setBlocks(await readFile(argsFile, "utf8"))).toHaveLength(0);
@@ -637,10 +879,8 @@ describe("POST /api/items/:uid/answers with a stubbed orca executable", () => {
       const sameOrigin = await postAnswer(
         board,
         "itm_ans",
-        { answer: "Red" },
-        {
-          origin: `http://127.0.0.1:${board.port}`,
-        },
+        { answer: "Red", questionId: "e1" },
+        { origin: `http://127.0.0.1:${board.port}` },
       );
       expect(sameOrigin.status).toBe(200);
       expect(setBlocks(await readFile(argsFile, "utf8"))).toHaveLength(1);
@@ -649,18 +889,35 @@ describe("POST /api/items/:uid/answers with a stubbed orca executable", () => {
     }
   });
 
-  test("validation refuses unknown, answered-under-way and question-less items without writing", async () => {
+  test("fresh-read validation refuses stale, answered-under-way and question-less items", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
     try {
       const { cli, argsFile } = await writeFakeOrca(dir);
       const board = await startBoard({ ORCA_CLI: cli });
-      expect((await postAnswer(board, "itm_missing", { answer: "Red" })).status).toBe(404);
-      expect((await postAnswer(board, "itm_prog", { answer: "Red" })).status).toBe(409);
-      expect((await postAnswer(board, "itm_noq", { answer: "Red" })).status).toBe(409);
-      expect((await postAnswer(board, "itm_ans", { answer: "   " })).status).toBe(400);
+      expect(
+        (await postAnswer(board, "itm_missing", { answer: "Red", questionId: "e1" })).status,
+      ).toBe(404);
+      expect(
+        (await postAnswer(board, "itm_prog", { answer: "Red", questionId: "e1" })).status,
+      ).toBe(409);
+      expect((await postAnswer(board, "itm_noq", { answer: "Red", questionId: "e1" })).status).toBe(
+        409,
+      );
+      // A question id that is not the pending one must not take the answer.
+      expect((await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e9" })).status).toBe(
+        409,
+      );
+      expect((await postAnswer(board, "itm_ans", { answer: "   ", questionId: "e1" })).status).toBe(
+        400,
+      );
       expect((await postAnswer(board, "itm_ans", { answer: 42 })).status).toBe(400);
       expect(
-        (await postAnswer(board, "itm_ans", { answer: "x".repeat(MAX_ANSWER_LENGTH + 1) })).status,
+        (
+          await postAnswer(board, "itm_ans", {
+            answer: "x".repeat(MAX_ANSWER_LENGTH + 1),
+            questionId: "e1",
+          })
+        ).status,
       ).toBe(400);
       expect((await postAnswer(board, "--help", { answer: "Red" })).status).toBe(400);
       expect(setBlocks(await readFile(argsFile, "utf8"))).toHaveLength(0);
@@ -669,63 +926,143 @@ describe("POST /api/items/:uid/answers with a stubbed orca executable", () => {
     }
   });
 
-  test("a CLI failure stays generic to the client and sanitized in the server log", async () => {
+  test("a CLI failure stays generic to the client and logs only fixed codes", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
     try {
       const { cli, argsFile } = await writeFakeOrca(dir, {
         setExit: 1,
-        setStderr: "boom atlas-home-session http://x.test/y Red",
+        setStderr: 'boom \\"Red\\" atlas-home-session http://x.test/y Red',
       });
       const board = await startBoard({ ORCA_CLI: cli });
-      const answered = await postAnswer(board, "itm_ans", { answer: "Red" });
+      const answered = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
       expect(answered.status).toBe(502);
       expect(JSON.parse(answered.body)).toEqual({
         ok: false,
         error: "Could not send the answer. Try again.",
       });
-      for (const secret of ["atlas-home-session", "x.test", "boom"]) {
-        expect(answered.body).not.toContain(secret);
-      }
-      const expected =
-        "[orca-board] Could not record the answer (item answer, exit 1). boom [redacted] [url] [redacted]";
+      const expected = "[orca-board] answer_failed stage=record code=exit exit=1";
       const deadline = Date.now() + 5_000;
       while (!board.stderrText().includes(expected) && Date.now() < deadline) {
         await Bun.sleep(25);
       }
       const log = board.stderrText();
-      expect(log).toContain(expected);
-      const line = log.split("\n").find((l) => l.includes("Could not record the answer"));
+      const line = log.split("\n").find((l) => l.includes("answer_failed"));
       expect(line).toBe(expected);
+      for (const secret of ["boom", "Red", "atlas-home-session", "x.test"]) {
+        expect(line).not.toContain(secret);
+        expect(answered.body).not.toContain(secret);
+      }
       // A failed record never reaches the wake mail.
-      const wakes = argBlocks(await readFile(argsFile, "utf8")).filter(
-        (b) => b[0] === "orchestration",
-      );
-      expect(wakes).toHaveLength(0);
+      expect(wakeBlocks(await readFile(argsFile, "utf8"))).toHaveLength(0);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
 
-  test("a failed wake mail still counts as sent, with the failure only in the log", async () => {
+  test("a failed wake mail returns recorded_not_woken, logged with fixed codes only", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
     try {
       const { cli, argsFile } = await writeFakeOrca(dir, {
         wakeExit: 1,
-        wakeStderr: "mail boom http://x.test/y Red",
+        wakeStderr: 'mail boom \\"Red\\" atlas-home-session http://x.test/y',
       });
       const board = await startBoard({ ORCA_CLI: cli });
-      const answered = await postAnswer(board, "itm_ans", { answer: "Red" });
+      const answered = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
       expect(answered.status).toBe(200);
-      expect(JSON.parse(answered.body)).toEqual({ ok: true });
+      expect(JSON.parse(answered.body)).toEqual({ ok: true, state: "recorded_not_woken" });
       expect(setBlocks(await readFile(argsFile, "utf8"))).toHaveLength(1);
-      const expected =
-        "[orca-board] Answer recorded but the wake mail was not sent (wake, exit 1). mail boom [url] [redacted]";
+      const expected = "[orca-board] answer_wake_failed stage=wake code=exit exit=1";
+      const deadline = Date.now() + 5_000;
+      while (!board.stderrText().includes(expected) && Date.now() < deadline) {
+        await Bun.sleep(25);
+      }
+      const line = board
+        .stderrText()
+        .split("\n")
+        .find((l) => l.includes("answer_wake_failed"));
+      expect(line).toBe(expected);
+      for (const secret of ["boom", "Red", "atlas-home-session", "x.test"]) {
+        expect(line).not.toContain(secret);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("POST answers retries with a stateful stubbed orca", () => {
+  test("a retry after wake failure sends no second write, only the wake", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeStatefulOrca(dir, { wakeFailures: 1 });
+      const board = await startBoard({ ORCA_CLI: cli });
+      const first = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(JSON.parse(first.body)).toEqual({ ok: true, state: "recorded_not_woken" });
+      const retry = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(retry.status).toBe(200);
+      expect(JSON.parse(retry.body)).toEqual({ ok: true, state: "answered" });
+      const text = await readFile(argsFile, "utf8");
+      expect(setBlocks(text)).toHaveLength(1);
+      expect(wakeBlocks(text)).toHaveLength(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a timeout after a possible commit is uncertain, and the retry writes at most once", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeStatefulOrca(dir, { setSleepSec: 2 });
+      const board = await startBoard({ ORCA_CLI: cli, ORCA_CLI_TIMEOUT_MS: "400" });
+      const first = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(first.status).toBe(502);
+      expect(JSON.parse(first.body)).toEqual({
+        ok: false,
+        error: "This answer may already have been recorded. Check the board before trying again.",
+        code: "uncertain",
+      });
+      const expected = "[orca-board] answer_failed stage=record code=timeout";
       const deadline = Date.now() + 5_000;
       while (!board.stderrText().includes(expected) && Date.now() < deadline) {
         await Bun.sleep(25);
       }
       expect(board.stderrText()).toContain(expected);
-      expect(answered.body).not.toContain("mail boom");
+      const retry = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(retry.status).toBe(200);
+      expect(JSON.parse(retry.body)).toEqual({ ok: true, state: "answered" });
+      const text = await readFile(argsFile, "utf8");
+      expect(setBlocks(text)).toHaveLength(1);
+      expect(wakeBlocks(text)).toHaveLength(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an older in-flight detail read cannot refill the cache after an answer", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile, startedFile } = await writeStatefulOrca(dir, {
+        slowFirstShowSec: 2,
+      });
+      const board = await startBoard({ ORCA_CLI: cli });
+      const host = `127.0.0.1:${board.port}`;
+      const firstGet = httpRequest(board.port, "GET", "/api/items/itm_ans", undefined, host);
+      await waitForFile(startedFile);
+      const answered = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(answered.status).toBe(200);
+      const first = await firstGet;
+      expect(first.status).toBe(200);
+      // Immediately after, inside any cache window: the stale reply must not be served.
+      const second = JSON.parse(
+        (await httpRequest(board.port, "GET", "/api/items/itm_ans", undefined, host)).body,
+      );
+      expect(second.ok).toBe(true);
+      expect(second.item.status).toBe("in_progress");
+      expect(second.item.question).toBeNull();
+      const shows = argBlocks(await readFile(argsFile, "utf8")).filter((b) =>
+        b.join(" ").includes("item show"),
+      );
+      expect(shows.length).toBeGreaterThanOrEqual(3);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -733,7 +1070,7 @@ describe("POST /api/items/:uid/answers with a stubbed orca executable", () => {
 });
 
 describe("POST /api/items/:uid/answers in fixture mode", () => {
-  test("records the sent state in memory only, with no CLI call", async () => {
+  test("records in memory only; the same retry is wake-only, a different answer conflicts", async () => {
     const board = await startBoard({
       ORCA_BOARD_FIXTURE: "fixtures/items.json",
       // A CLI that cannot run proves fixture mode never calls it.
@@ -744,9 +1081,9 @@ describe("POST /api/items/:uid/answers in fixture mode", () => {
     const before = await httpRequest(board.port, "GET", "/api/items/itm_101", undefined, host);
     expect(JSON.parse(before.body).item.status).toBe("needs_you");
 
-    const answered = await postAnswer(board, "itm_101", { answer: "Option A" });
+    const answered = await postAnswer(board, "itm_101", { answer: "Option A", questionId: "e5" });
     expect(answered.status).toBe(200);
-    expect(JSON.parse(answered.body)).toEqual({ ok: true });
+    expect(JSON.parse(answered.body)).toEqual({ ok: true, state: "answered" });
 
     const list = JSON.parse(
       (await httpRequest(board.port, "GET", "/api/items", undefined, host)).body,
@@ -761,8 +1098,17 @@ describe("POST /api/items/:uid/answers in fixture mode", () => {
     expect(detail.item.status).toBe("in_progress");
     expect(detail.item.question).toBeNull();
 
-    // Answered once, the item is no longer waiting for an answer.
-    expect((await postAnswer(board, "itm_101", { answer: "Option B" })).status).toBe(409);
+    // The same worker test submission again: wake-only, no conflict, no second write.
+    const retry = await postAnswer(board, "itm_101", { answer: "Option A", questionId: "e5" });
+    expect(retry.status).toBe(200);
+    expect(JSON.parse(retry.body)).toEqual({ ok: true, state: "answered" });
+    // A different answer, or the wrong question, conflicts with the recorded one.
+    expect(
+      (await postAnswer(board, "itm_101", { answer: "Option B", questionId: "e5" })).status,
+    ).toBe(409);
+    expect(
+      (await postAnswer(board, "itm_101", { answer: "Option A", questionId: "e9" })).status,
+    ).toBe(409);
     expect((await postAnswer(board, "itm_102", { answer: "x" })).status).toBe(409);
     expect((await postAnswer(board, "itm_999", { answer: "x" })).status).toBe(404);
     expect((await postAnswer(board, "itm_201", { answer: " " })).status).toBe(400);

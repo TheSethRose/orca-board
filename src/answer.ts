@@ -1,57 +1,63 @@
 import { MAX_ANSWER_LENGTH } from "./board";
-import { CreateFailedError, envelopeMessage, failureDetail, parseBotHomeChatId } from "./new-card";
+import { CreateFailedError, parseBotHomeChatId } from "./new-card";
 import { CliError, type Runner, type RunResult } from "./orca";
 
-/** Body of POST /api/items/:uid/answers. */
-export type AnswerResponse = { ok: true } | { ok: false; error: string };
+/**
+ * Body of POST /api/items/:uid/answers. `state:"answered"` is recorded and woken;
+ * `state:"recorded_not_woken"` is recorded but the wake mail failed, so the client
+ * can offer a wake retry. `code:"uncertain"` marks a write that may have landed.
+ */
+export type AnswerResponse =
+  | { ok: true; state: "answered" | "recorded_not_woken" }
+  | { ok: false; error: string; code?: "uncertain" };
 
 export interface AnswerInput {
   answer: string;
+  /** The pending question's id (`question.eventId`), or null when the client has none. */
+  questionId: string | null;
 }
 
 export class AnswerValidationError extends Error {}
 
-/** Which step of an answer failed, for the server log line. */
-export type AnswerStage = "chat lookup" | "item answer" | "wake" | "spawn";
+/** Which step of an answer failed. Log-only, with a fixed error code; never free text. */
+export type AnswerStage = "lookup" | "record" | "wake";
+
+/** Fixed log codes for an answer failure. No CLI text ever reaches the log from this path. */
+export type AnswerErrorCode = "exit" | "bad_reply" | "spawn" | "timeout" | "canceled";
 
 /**
- * The answer was recorded, but the wake mail to the owning bot could not be sent.
- * Like a new card whose wake POST failed, the answer still counts as sent; this only
- * feeds the server log line. `detail` is sanitized CLI error text, log-only.
+ * The answer was not (or may not have been) recorded. A `timeout` at the record stage
+ * is uncertain: the write may have committed before the CLI stopped answering.
  */
-export class AnswerWakeError extends Error {
-  readonly detail?: string;
-  readonly stage?: AnswerStage;
+export class AnswerFailedError extends Error {
+  readonly stage: AnswerStage;
+  readonly code: AnswerErrorCode;
   readonly exitCode?: number;
 
   constructor(
     message: string,
-    options: { detail?: string; stage?: AnswerStage; exitCode?: number } = {},
+    options: { stage: AnswerStage; code: AnswerErrorCode; exitCode?: number },
   ) {
     super(message);
-    this.detail = options.detail;
     this.stage = options.stage;
+    this.code = options.code;
     this.exitCode = options.exitCode;
   }
 }
 
-/**
- * The CLI definitely did not record the answer (non-zero exit, or an `ok:false` reply).
- * `detail` is sanitized CLI error text for the server log only; it is never sent to
- * the browser. `stage` and `exitCode` say where the call failed.
- */
-export class AnswerFailedError extends Error {
-  readonly detail?: string;
-  readonly stage?: AnswerStage;
+/** The answer is recorded, but the wake mail to the owning bot could not be sent. */
+export class AnswerWakeError extends Error {
+  readonly stage: AnswerStage;
+  readonly code: AnswerErrorCode;
   readonly exitCode?: number;
 
   constructor(
     message: string,
-    options: { detail?: string; stage?: AnswerStage; exitCode?: number } = {},
+    options: { stage: AnswerStage; code: AnswerErrorCode; exitCode?: number },
   ) {
     super(message);
-    this.detail = options.detail;
     this.stage = options.stage;
+    this.code = options.code;
     this.exitCode = options.exitCode;
   }
 }
@@ -61,7 +67,13 @@ type Raw = Record<string, unknown>;
 const isObject = (value: unknown): value is Raw =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Reads the request body. The answer is required once trimmed and capped for a short box. */
+/** Longest question id accepted from a client; real ids are event ids or short tokens. */
+const MAX_QUESTION_ID_LENGTH = 128;
+
+/**
+ * Reads the request body. The answer is required once trimmed and capped for a short
+ * box; `questionId` is the pending question the client saw, when it has one.
+ */
 export function parseAnswerInput(value: unknown): AnswerInput {
   if (!isObject(value)) throw new AnswerValidationError("Send the answer as JSON.");
   if (typeof value.answer !== "string") {
@@ -72,25 +84,35 @@ export function parseAnswerInput(value: unknown): AnswerInput {
   if (answer.length > MAX_ANSWER_LENGTH) {
     throw new AnswerValidationError("That answer is too long.");
   }
-  return { answer };
+  let questionId: string | null = null;
+  if (value.questionId !== undefined && value.questionId !== null) {
+    if (typeof value.questionId !== "string") {
+      throw new AnswerValidationError("Send the question id as text.");
+    }
+    const trimmed = value.questionId.trim();
+    if (trimmed.length > MAX_QUESTION_ID_LENGTH) {
+      throw new AnswerValidationError("That question id is too long.");
+    }
+    questionId = trimmed === "" ? null : trimmed;
+  }
+  return { answer, questionId };
 }
 
-/** Values that must never reach the server log from a failed answer. */
-function logSecrets(answer: string, sessionId?: string): string[] {
-  const secrets = [...(sessionId ? [sessionId] : []), answer];
-  if (answer.trim() !== answer) secrets.push(answer.trim());
-  return secrets;
+/** Maps a runner failure to one fixed log code. Spawn errnos all read as "spawn". */
+function codeOf(error: CliError): AnswerErrorCode {
+  if (error.code === "timeout") return "timeout";
+  if (error.code === "canceled") return "canceled";
+  return "spawn";
 }
 
 /**
- * Runs one answer-stage CLI call. A runner failure becomes a definite failure whose
- * detail is only the safe error code: spawn failures (the CLI cannot start) get the
- * "spawn" stage, other runner failures keep the call's stage.
+ * Runs one answer-stage CLI call. A runner failure becomes a failure carrying only
+ * the stage and a fixed code; no CLI text crosses into a log line from this path.
  */
 async function runAnswerCall(
   run: Runner,
   args: string[],
-  stage: "chat lookup" | "item answer" | "wake",
+  stage: AnswerStage,
   message: string,
   env?: Record<string, string>,
 ): Promise<RunResult> {
@@ -98,61 +120,64 @@ async function runAnswerCall(
     return await run(args, undefined, env);
   } catch (error) {
     if (error instanceof CliError) {
-      const spawn =
-        error.code !== undefined && error.code !== "timeout" && error.code !== "canceled";
-      throw new AnswerFailedError(message, {
-        detail: error.code,
-        stage: spawn ? "spawn" : stage,
-      });
+      throw new AnswerFailedError(message, { stage, code: codeOf(error) });
     }
     throw error;
   }
 }
 
+/** True when an exit-0 CLI reply is an `ok:false` envelope: a definite failure. */
+function isFailureEnvelope(stdout: string): boolean {
+  try {
+    const data: unknown = JSON.parse(stdout);
+    return isObject(data) && data.ok === false;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Records Seth's answer on a Needs-you item the way Orca's own quick reply does: a
- * comment carrying the answer, with the item moved back to In progress, then a handoff
- * mail to the owning bot's item chat so it wakes on the answer. The CLI only accepts
- * item writes from a bot's own chat, named by ORCA_AGENT_SESSION_ID in the call's
- * environment, and the board has no bot session (under launchd it has none at all),
- * so the write names the owning bot's home chat, whose id is its session id. The mail
- * needs no caller session. A failed mail throws AnswerWakeError instead: the answer
- * is already recorded, so it still counts as sent. Errors stay plain to the browser:
- * they never echo the answer back.
+ * Records an answer on a Needs-you item and wakes the owning bot.
+ *
+ * There is no supported CLI owner-answer operation: the CLI item handlers are only
+ * add/set/comment/done/cancel/link/reassign/list/show, none binds an answer to a
+ * question, and a clean-environment item write is refused outright. So the record
+ * step is the closest supported write, run as the owning bot's home chat (the CLI
+ * accepts item writes only from a bot's own chat, named by ORCA_AGENT_SESSION_ID;
+ * the board has no bot session of its own), with the answer text passed inline as
+ * `--comment=<text>` so dash-leading text stays data. Exit zero counts as committed
+ * even when stdout cannot be parsed; only an `ok:false` envelope at exit zero is a
+ * definite failure. The wake step then mails the owning bot a handoff about its
+ * item. A failed wake throws AnswerWakeError: the answer is already recorded.
  */
 export async function answerItem(
   run: Runner,
   input: { uid: string; owner: string; number: number | null; answer: string },
 ): Promise<void> {
-  const lookupSecrets = logSecrets(input.answer);
   const chats = await runAnswerCall(
     run,
     ["bot", "chats", "--bot", input.owner, "--json"],
-    "chat lookup",
+    "lookup",
     "The Orca CLI could not find the bot's home chat.",
   );
   if (chats.code !== 0) {
     throw new AnswerFailedError("The Orca CLI could not find the bot's home chat.", {
-      detail: failureDetail(chats.stderr, chats.stdout, lookupSecrets),
-      stage: "chat lookup",
+      stage: "lookup",
+      code: "exit",
       exitCode: chats.code,
     });
   }
   let sessionId: string;
   try {
-    sessionId = parseBotHomeChatId(chats.stdout, input.owner, lookupSecrets);
+    sessionId = parseBotHomeChatId(chats.stdout, input.owner);
   } catch (error) {
-    if (error instanceof CreateFailedError) {
-      throw new AnswerFailedError("The Orca CLI could not find the bot's home chat.", {
-        detail: error.detail,
-        stage: "chat lookup",
-        exitCode: error.exitCode,
-      });
-    }
-    throw error;
+    if (!(error instanceof CreateFailedError)) throw error;
+    throw new AnswerFailedError("The Orca CLI could not find the bot's home chat.", {
+      stage: "lookup",
+      code: "bad_reply",
+    });
   }
-  const secrets = logSecrets(input.answer, sessionId);
-  const { stdout, stderr, code } = await runAnswerCall(
+  const recorded = await runAnswerCall(
     run,
     [
       "bot",
@@ -160,52 +185,42 @@ export async function answerItem(
       "set",
       "--id",
       input.uid,
-      "--comment",
-      input.answer,
+      `--comment=${input.answer}`,
       "--status",
       "in-progress",
       "--json",
     ],
-    "item answer",
+    "record",
     "The Orca CLI could not record the answer.",
     { ORCA_AGENT_SESSION_ID: sessionId },
   );
   // A non-zero exit is a definite failure, whatever the reply says.
-  if (code !== 0) {
+  if (recorded.code !== 0) {
     throw new AnswerFailedError("The Orca CLI could not record the answer.", {
-      detail: failureDetail(stderr, stdout, secrets),
-      stage: "item answer",
-      exitCode: code,
+      stage: "record",
+      code: "exit",
+      exitCode: recorded.code,
     });
   }
-  // Exit 0 with an `ok:false` envelope is still a definite failure. Any other exit-0
-  // reply counts as recorded: a retry is safe, and re-answering a cleared question is
-  // refused by the item's new status before it ever reaches the CLI again.
-  let data: unknown;
-  try {
-    data = JSON.parse(stdout);
-  } catch {
-    return;
-  }
-  if (isObject(data) && data.ok === false) {
+  if (isFailureEnvelope(recorded.stdout)) {
     throw new AnswerFailedError("The Orca CLI could not record the answer.", {
-      detail: envelopeMessage(data, secrets),
-      stage: "item answer",
+      stage: "record",
+      code: "bad_reply",
       exitCode: 0,
     });
   }
-  await wakeOwner(run, input, secrets);
+  await wakeItemOwner(run, input);
 }
 
 /**
  * Mails the owning bot a handoff about its item, landing in the chat that owns the
- * item, so the bot wakes on Seth's answer the way an answer in Orca wakes it. Any
- * failure becomes an AnswerWakeError: the answer is recorded either way.
+ * item, so the bot wakes on the recorded answer. Exported so a retry after a failed
+ * wake can re-deliver only the wake, with no second answer write. Any failure
+ * becomes an AnswerWakeError carrying only a stage, a fixed code, and an exit code.
  */
-async function wakeOwner(
+export async function wakeItemOwner(
   run: Runner,
   input: { owner: string; number: number | null; answer: string },
-  secrets: readonly string[],
 ): Promise<void> {
   const label = input.number === null ? "an item" : `item #${input.number}`;
   const args = [
@@ -222,26 +237,31 @@ async function wakeOwner(
     `The pending question on ${label} was answered from the board: "${input.answer}". The item is back In progress with the answer recorded as a comment.`,
     "--json",
   ];
-  const fail = (detail?: string, stage?: AnswerStage, exitCode?: number): never => {
-    throw new AnswerWakeError("The Orca CLI could not wake the bot.", { detail, stage, exitCode });
-  };
   let sent: RunResult;
   try {
     sent = await runAnswerCall(run, args, "wake", "The Orca CLI could not wake the bot.");
   } catch (error) {
-    if (error instanceof AnswerFailedError) fail(error.detail, error.stage, error.exitCode);
+    if (error instanceof AnswerFailedError) {
+      throw new AnswerWakeError(error.message, {
+        stage: error.stage,
+        code: error.code,
+        exitCode: error.exitCode,
+      });
+    }
     throw error;
   }
   if (sent.code !== 0) {
-    fail(failureDetail(sent.stderr, sent.stdout, secrets), "wake", sent.code);
+    throw new AnswerWakeError("The Orca CLI could not wake the bot.", {
+      stage: "wake",
+      code: "exit",
+      exitCode: sent.code,
+    });
   }
-  let data: unknown;
-  try {
-    data = JSON.parse(sent.stdout);
-  } catch {
-    return;
-  }
-  if (isObject(data) && data.ok === false) {
-    fail(envelopeMessage(data, secrets), "wake", 0);
+  if (isFailureEnvelope(sent.stdout)) {
+    throw new AnswerWakeError("The Orca CLI could not wake the bot.", {
+      stage: "wake",
+      code: "bad_reply",
+      exitCode: 0,
+    });
   }
 }

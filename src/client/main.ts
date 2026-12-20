@@ -113,6 +113,7 @@ function renderCard(item: Item): HTMLElement {
         itemId: item.id,
         question: item.question,
         onSent: () => refresh(),
+        onUncertain: () => refresh(),
       }),
     );
   }

@@ -670,6 +670,26 @@ svg {
   font-weight: 600;
 }
 
+.answer-not-woken {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.answer-not-woken-text {
+  margin: 0;
+  color: var(--urgent);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.answer-retry-wake:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 /* Details modal */
 
 .detail-backdrop {
