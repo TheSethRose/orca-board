@@ -119,6 +119,12 @@ describe("attachments beside their comment in a loaded history", () => {
     expect(prop(findByClass(row, "event-text") as FakeElement, "innerHTML")).toContain(
       "Notes from the first pass.",
     );
+    expect(prop(findByClass(row, "event-text") as FakeElement, "innerHTML")).not.toContain(
+      "agent-session-attachments",
+    );
+    expect(prop(findByClass(row, "event-text") as FakeElement, "innerHTML")).not.toContain(
+      "/Users/fixture",
+    );
     expect(row.textContent).not.toContain("agent-session-attachments");
     expect(JSON.stringify(loadedDetail)).not.toContain("agent-session-attachments");
 
@@ -162,6 +168,9 @@ describe("attachments beside their comment in a loaded history", () => {
   test("hist-2's text drops the store reference it became a download row for", () => {
     const entry = loadedDetail.history.find((candidate) => candidate.id === "hist-2");
     expect(entry?.text).toBe("Notes from the first pass.\n\n(1 image)");
+    // The same cleaned text on the first-load parse, before any paging assembly.
+    const firstLoad = generated.history.find((candidate) => candidate.id === "hist-2");
+    expect(firstLoad?.text).toBe("Notes from the first pass.\n\n(1 image)");
   });
 });
 
@@ -202,6 +211,57 @@ describe("file references and names", () => {
     expect(findByClass(row, "attachment-file-name")?.textContent).toBe("run.log");
     expect(prop(fileRow as FakeElement, "href")).toBe("/api/items/itm_x/attachments/e5__0");
     expect((fileRow as FakeElement).getAttribute("download")).toBe("run.log");
+  });
+
+  test("prose mentioning a store-shaped path stays byte-identical and is no attachment", () => {
+    const shot = `${STORE}/22222222-3333-4444-8555-666666666666/shot.png`;
+    const prose = `Ask @sam about ${LOG_PATH} later.\n\n\nSecond paragraph keeps its gaps.  \n`;
+    const item = parseItemDetail(
+      envelope([
+        {
+          id: "e5",
+          kind: "commented",
+          actor: { kind: "bot", botId: "bot_atlas" },
+          data: { text: prose, images: [{ path: shot, name: "shot.png", bytes: 42 }] },
+          at: 1_700_000_000_000,
+        },
+      ]),
+    );
+    // The mention is prose, not a host-appended reference: the text is untouched
+    // (even its blank runs) and only the structured image is an attachment. The
+    // trailing "(1 image)" line is the parser's own image note, added after.
+    expect(item.history[0]?.text).toBe(`${prose}\n\n(1 image)`);
+    expect(item.history[0]?.attachments?.map((a) => a.id)).toEqual(["e5__0"]);
+  });
+
+  test("a store reference to an image attached from metadata leaves the text, row renders", () => {
+    const shot = `${STORE}/22222222-3333-4444-8555-666666666666/shot.png`;
+    const item = parseItemDetail(
+      envelope([
+        {
+          id: "e5",
+          kind: "commented",
+          actor: { kind: "bot", botId: "bot_atlas" },
+          data: {
+            text: `Shot attached.\n\n@${shot}`,
+            images: [{ path: shot, name: "shot.png", bytes: 42 }],
+          },
+          at: 1_700_000_000_000,
+        },
+      ]),
+    );
+    expect(item.history[0]?.text).toBe("Shot attached.\n\n(1 image)");
+    expect(item.history[0]?.attachments).toEqual([
+      { id: "e5__0", kind: "image", name: "shot.png", path: shot, type: "image/png", bytes: 42 },
+    ]);
+
+    const rows = rowsOf(item.id, publicItemDetail(item).history);
+    const row = rows[0] as FakeElement;
+    expect(prop(findByClass(row, "attachment-thumb-img") as FakeElement, "src")).toBe(
+      "/api/items/itm_x/attachments/e5__0",
+    );
+    expect(findByClass(row, "attachment-image-name")?.textContent).toBe("shot.png");
+    expect(row.textContent).not.toContain("agent-session-attachments");
   });
 
   test("markup in a file name renders as literal text", () => {

@@ -376,8 +376,10 @@ function fileRefsOf(text: string): string[] {
   for (const match of text.matchAll(/@"((?:\\.|[^"])*)"|@'([^']*)'/g)) {
     found.push({ at: match.index, path: (match[1] ?? match[2] ?? "").replace(/\\"/g, '"') });
   }
+  // A store layout reference starts at a path root right after the @, so a
+  // capture never spans prose words before the path ("ask @sam about /…").
   const layout =
-    /@([A-Za-z0-9_.\-\\/ ]*agent-session-attachments[\\/][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\\/][^\s"'\n]+)/gi;
+    /(?:^|\s)@((?:~|\/|[A-Za-z]:[\\/])[A-Za-z0-9_.\-\\/ ]*agent-session-attachments[\\/][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\\/][^\s"'\n]+)/gi;
   for (const match of text.matchAll(layout)) {
     found.push({ at: match.index, path: match[1] as string });
   }
@@ -455,23 +457,31 @@ function attachmentsOf(eventId: string, data: Raw): DetailAttachment[] {
 }
 
 /**
- * The comment text with committed store file references removed: a reference that became a
- * file attachment shows as that attachment's download row beside the comment, so its store
- * path never renders as text. References that are not committed store paths stay in the
- * text exactly as written. Only the ends and blank runs left by a removal are tidied.
+ * The comment text with committed store references removed: a reference whose file already
+ * shows beside the comment (as a download row, or as an image the host attached from
+ * metadata) never renders as text. References to anything else stay exactly as written,
+ * and when nothing is removed the text comes back byte-identical; only the ends and blank
+ * runs left by a removal are tidied. A store layout reference must start at a path root
+ * right after the @, so prose mentioning a path keeps its words.
  */
 function withoutFileRefs(text: string, paths: ReadonlySet<string>): string {
-  const drop = (path: string) => (paths.has(path) ? "" : path);
+  let removed = false;
+  const drop = (path: string) => {
+    if (!paths.has(path)) return path;
+    removed = true;
+    return "";
+  };
   const quoted = text.replace(
     /@"((?:\\.|[^"])*)"|@'([^']*)'/g,
     (match, double: string | undefined, single: string | undefined) =>
-      paths.has((double ?? single ?? "").replace(/\\"/g, '"')) ? "" : match,
+      drop((double ?? single ?? "").replace(/\\"/g, '"')) === "" ? "" : match,
   );
   const layout = quoted.replace(
-    /@([A-Za-z0-9_.\-\\/ ]*agent-session-attachments[\\/][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\\/][^\s"'\n]+)/gi,
-    (match, path: string) => (drop(path) === "" ? "" : match),
+    /(^|\s)@((?:~|\/|[A-Za-z]:[\\/])[A-Za-z0-9_.\-\\/ ]*agent-session-attachments[\\/][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\\/][^\s"'\n]+)/gi,
+    (match: string, before: string, path: string) => (drop(path) === "" ? before : match),
   );
   const bare = layout.replace(/@(\S+)/g, (match, path: string) => (drop(path) === "" ? "" : match));
+  if (!removed) return text;
   return bare
     .split("\n")
     .map((line) => line.trimEnd())
@@ -613,13 +623,13 @@ function readHistory(events: unknown[], botNames: Map<string, string>): HistoryE
     const data = isObject(event.data) ? event.data : {};
     const id = str(event.id) ?? `event-${index}`;
     const attachments = kind === "commented" ? attachmentsOf(id, data) : [];
-    // A file reference that became a download row leaves the text it was read from.
-    const filePaths = new Set(
-      attachments.filter((a) => a.kind === "file" && a.path).map((a) => a.path as string),
-    );
+    // A reference whose file already shows beside the comment leaves the text:
+    // download rows from text references, and images the host attached from
+    // metadata (their text references were deduped into the image row).
+    const shownPaths = new Set(attachments.flatMap((a) => (a.path ? [a.path] : [])));
     const shownData =
-      filePaths.size && typeof data.text === "string"
-        ? { ...data, text: withoutFileRefs(data.text, filePaths) }
+      shownPaths.size && typeof data.text === "string"
+        ? { ...data, text: withoutFileRefs(data.text, shownPaths) }
         : data;
     entries.push({
       id,
