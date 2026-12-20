@@ -6,9 +6,9 @@ import {
   buildBoard,
   COLUMNS,
   type ColumnKey,
+  captureDoneClear,
   cardNumberLabel,
   type DoneClearState,
-  doneClearAt,
   type Item,
   type ItemsResponse,
   itemLabel,
@@ -194,8 +194,12 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
     const rendered = [...boardEl.querySelectorAll<HTMLElement>('section[data-key="done"] .card')]
       .map((card) => card.dataset.id ?? "")
       .filter((id) => id !== "");
-    doneClear = doneClearAt(Date.now(), rendered, doneClear);
-    writeLocal(DONE_CLEARED_KEY, JSON.stringify(doneClear));
+    doneClear = captureDoneClear({
+      at: Date.now(),
+      renderedIds: rendered,
+      previous: doneClear,
+      store: (state) => writeLocal(DONE_CLEARED_KEY, JSON.stringify(state)),
+    });
     if (loadedAt !== null) renderColumns();
   });
   collapsible.append(

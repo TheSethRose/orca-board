@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildBoard,
+  captureDoneClear,
   cardNumberLabel,
   columnFor,
-  doneClearAt,
+  type DoneClearState,
   type Item,
   itemLabel,
   mergePages,
@@ -511,23 +512,33 @@ describe("parseDoneClear", () => {
     expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual(["c"]);
   });
 
-  test("doneClearAt stores rendered ids even when a card just crossed the 24-hour boundary", () => {
+  test("the Clear click capture stores rendered ids, no prior state, across the 24-hour boundary", () => {
     const HOUR = 3_600_000;
-    // At the click moment this card is already over 24 hours old, so recomputing the
-    // board then would miss it. It was rendered, so the stored set must contain it.
+    // The target was rendered in Done and crossed 24 hours before this click, so
+    // recomputing the board at click time would miss it. There is no prior clear
+    // state holding its id anywhere.
     const crossed = item({
       id: "crossed",
       status: "done",
       closedAt: now - 25 * HOUR,
       changedAt: now - 25 * HOUR,
     });
-    const state = doneClearAt(now, ["crossed", "crossed", ""], {
-      at: now - 2 * HOUR,
-      ids: ["earlier", "crossed"],
+    let stored: DoneClearState | undefined;
+    const state = captureDoneClear({
+      at: now,
+      renderedIds: ["crossed", "fresh-shown"],
+      previous: null,
+      store: (saved) => {
+        stored = saved;
+      },
     });
-    expect(state).toEqual({ at: now, ids: ["earlier", "crossed"] });
-    expect(state.ids).toContain(crossed.id);
-    const board = buildBoard([crossed], { now, doneClear: state });
+    // If capture stored nothing, `stored` stays undefined and this fails.
+    expect(stored?.ids).toContain(crossed.id);
+    expect(stored).toBe(state);
+    expect(state).toEqual({ at: now, ids: ["crossed", "fresh-shown"] });
+    // Later activity cannot bring it back: close time cleared, change time recent.
+    const touched = { ...crossed, closedAt: null, changedAt: now - 1_000 };
+    const board = buildBoard([touched], { now, doneClear: stored });
     expect(board.columns.find((c) => c.key === "done")?.items).toEqual([]);
   });
 

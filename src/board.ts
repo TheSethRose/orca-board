@@ -246,6 +246,22 @@ export function doneClearAt(
   };
 }
 
+/**
+ * The Clear click capture as the handler in the client runs it: build the new state
+ * from the rendered Done ids (with any earlier clear kept) and store it, returning
+ * the stored state. The browser supplies the rendered ids and the storage write.
+ */
+export function captureDoneClear(options: {
+  at: number;
+  renderedIds: readonly string[];
+  previous?: DoneClearState | null;
+  store: (state: DoneClearState) => void;
+}): DoneClearState {
+  const state = doneClearAt(options.at, options.renderedIds, options.previous);
+  options.store(state);
+  return state;
+}
+
 export function columnFor(status: Status): ColumnKey | null {
   return status === "canceled" ? null : status;
 }
