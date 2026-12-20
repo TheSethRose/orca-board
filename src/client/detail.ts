@@ -19,6 +19,7 @@ import type {
   AutomationDetail,
   AutomationResponse,
   DetailLink,
+  HistoryEntry,
   ItemDetail,
   ItemDetailResponse,
 } from "../detail";
@@ -35,6 +36,14 @@ import {
   renderAttachments,
 } from "./attachment";
 import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
+import {
+  type HistoryPagingInfo,
+  initialHistoryUrl,
+  mergeOlderEntries,
+  olderHistoryUrl,
+  pagingInfoOf,
+  scrollTopForAnchor,
+} from "./history-paging";
 import { ARROW_ICON, CLOSE_ICON, PR_ICON } from "./icons";
 
 type Dialog = HTMLElement & { open: boolean; api: { open: () => unknown } };
@@ -62,6 +71,38 @@ function setDetailLocked(locked: boolean) {
 
 /** The item the modal shows. A newer open makes older replies stale. */
 let current: string | null = null;
+
+/**
+ * Older-history paging for the open detail: the cursor from the newest page reply
+ * while older events remain. Null for a full-history reply (no paging fields), the
+ * read-only decisions path, and every closed or failed detail. One click loads one
+ * page; the state object itself is the guard, so a click finishing after a switch
+ * away and back lands nowhere.
+ */
+interface HistoryPagingState extends HistoryPagingInfo {
+  itemId: string;
+  loading: boolean;
+  failed: boolean;
+}
+
+let historyPaging: HistoryPagingState | null = null;
+
+/** History entries loaded so far for the open item, oldest first, as replies carry them. */
+let loadedHistory: HistoryEntry[] = [];
+
+/** Replaces the paging state from a detail reply, or clears it for a full-history reply. */
+function setHistoryPaging(itemId: string, info: HistoryPagingInfo | null) {
+  historyPaging =
+    info === null
+      ? null
+      : {
+          itemId,
+          hasMore: info.hasMore,
+          nextCursor: info.nextCursor,
+          loading: false,
+          failed: false,
+        };
+}
 
 /** The open detail's attach controls, set by each render; paste and drop attach through it. */
 let attachControls: AttachControls | null = null;
@@ -614,6 +655,7 @@ function renderDetail(
   onOpenItem?: (prerequisite: ResolvedDependency) => void,
   readOnly = false,
   cardMessages: readonly BotMessage[] = [],
+  paging: HistoryPagingInfo | null = null,
 ): Node[] {
   const parts: Node[] = [
     summary(item.statusLabel, item.status, item.owner, item.number, item.assignee, item.changedAt),
@@ -731,7 +773,7 @@ function renderDetail(
       ]),
     );
   }
-  const history = historySection(item);
+  const history = historySection(item, paging);
   if (history) parts.push(history);
   if (cardMessages.length) {
     // Details and history stay left; this card's bot messages take the right column.
@@ -743,19 +785,188 @@ function renderDetail(
 }
 
 /**
- * The History section: every event newest first, collapsible comments as built by
- * historyRow, with a comment's attachments appended under it (after its toggle, so the
- * toggle stays directly after the comment text it measures).
+ * Row nodes for entries, newest first, collapsible comments as built by historyRow,
+ * with a comment's attachments appended under it (after its toggle, so the toggle
+ * stays directly after the comment text it measures). Each row carries its event id,
+ * so a page merge can anchor the scroll position on the event being read.
  */
-function historySection(item: ItemDetail): HTMLElement | null {
-  const history = historyRows(item.history);
-  if (!history.length) return null;
-  const rows = history.map((row) => {
-    const entry = historyRow(item.id, row);
-    if (row.attachments.length) entry.append(renderAttachments(item.id, row.attachments));
+function historyRowElements(itemId: string, entries: readonly HistoryEntry[]): HTMLElement[] {
+  return historyRows(entries).map((row) => {
+    const entry = historyRow(itemId, row);
+    entry.dataset.eventId = row.id;
+    if (row.attachments.length) entry.append(renderAttachments(itemId, row.attachments));
     return entry;
   });
-  const built = section("History", [el("ol", { className: "history" }, rows)]);
+}
+
+interface LoadOlderAffordance {
+  root: HTMLElement;
+  button: HTMLButtonElement;
+  error: HTMLElement;
+}
+
+/** The "Load older" control and its error line, at the top of the History section. */
+function loadOlderAffordance(itemId: string): HTMLElement {
+  const button = el(
+    "button",
+    { type: "button", className: "button-secondary history-load-older-button" },
+    ["Load older"],
+  );
+  button.addEventListener("click", () => {
+    void loadOlderHistory(itemId);
+  });
+  const error = el("p", { className: "history-load-error", role: "alert" }, [
+    "Could not load older history.",
+  ]);
+  error.hidden = true;
+  return el("div", { className: "history-load-older" }, [button, error]);
+}
+
+function findLoadOlderAffordance(section: HTMLElement): LoadOlderAffordance | null {
+  const root = section.querySelector<HTMLElement>(".history-load-older");
+  const button = section.querySelector<HTMLButtonElement>(".history-load-older-button");
+  const error = section.querySelector<HTMLElement>(".history-load-error");
+  return root && button && error ? { root, button, error } : null;
+}
+
+/** The affordance in its loading, ready, or failed (retry) state. */
+function paintLoadOlderAffordance(
+  affordance: LoadOlderAffordance,
+  state: "loading" | "ready" | "failed",
+) {
+  affordance.button.disabled = state === "loading";
+  affordance.button.textContent =
+    state === "loading" ? "Loading older…" : state === "failed" ? "Retry" : "Load older";
+  affordance.error.hidden = state !== "failed";
+}
+
+/** Where the reader sits: the first history row in view, its event, and its place in the scrolled content. */
+interface ScrollAnchor {
+  scrollTop: number;
+  eventId: string;
+  offset: number;
+}
+
+function captureScrollAnchor(scope: HTMLElement): ScrollAnchor | null {
+  try {
+    const containerTop = bodyEl.getBoundingClientRect().top;
+    const scrollTop = bodyEl.scrollTop || 0;
+    for (const row of scope.querySelectorAll<HTMLElement>(".event")) {
+      if (row.getBoundingClientRect().bottom > containerTop) {
+        const eventId = row.dataset.eventId ?? "";
+        return eventId
+          ? {
+              scrollTop,
+              eventId,
+              offset: row.getBoundingClientRect().top - containerTop + scrollTop,
+            }
+          : null;
+      }
+    }
+    return null;
+  } catch {
+    // No readable layout: the merge still loads, it just keeps the browser's position.
+    return null;
+  }
+}
+
+/** Puts the viewport back on the anchor event after rows were inserted or measured. */
+function restoreScrollAnchor(scope: HTMLElement, anchor: ScrollAnchor | null) {
+  if (!anchor) return;
+  try {
+    for (const row of scope.querySelectorAll<HTMLElement>(".event")) {
+      if (row.dataset.eventId !== anchor.eventId) continue;
+      const offset =
+        row.getBoundingClientRect().top - bodyEl.getBoundingClientRect().top + bodyEl.scrollTop;
+      bodyEl.scrollTop = scrollTopForAnchor(anchor.scrollTop, anchor.offset, offset);
+      return;
+    }
+  } catch {
+    // The anchor row is gone or unmeasurable; loaded history stays readable either way.
+  }
+}
+
+/**
+ * Loads the next older page into the open history, one page per click. Existing rows
+ * stay in place: new rows extend the oldest end of the newest-first list, entries
+ * already loaded never enter twice, and the scroll anchor is restored after the
+ * merge so the viewport stays on the event being read. A failed fetch changes no
+ * history, keeps the affordance as a retry, and restores the anchor. A 400 means
+ * the cursor event is gone: the affordance clears and the loaded history stays.
+ */
+async function loadOlderHistory(itemId: string) {
+  const paging = historyPaging;
+  if (
+    !paging ||
+    paging.itemId !== itemId ||
+    paging.loading ||
+    !paging.hasMore ||
+    !paging.nextCursor
+  ) {
+    return;
+  }
+  const section = bodyEl.querySelector<HTMLElement>(".history-section");
+  const affordance = section ? findLoadOlderAffordance(section) : null;
+  if (!section || !affordance) return;
+  const cursor = paging.nextCursor;
+  const hadFocus = document.activeElement === affordance.button;
+  paging.loading = true;
+  paintLoadOlderAffordance(affordance, "loading");
+  const anchor = captureScrollAnchor(section);
+  try {
+    const response = await fetch(olderHistoryUrl(itemId, cursor), { cache: "no-store" });
+    const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
+    if (current !== itemId || historyPaging !== paging) return;
+    if (response.status === 400) {
+      paging.loading = false;
+      paging.failed = false;
+      paging.hasMore = false;
+      paging.nextCursor = null;
+      affordance.root.remove();
+      restoreScrollAnchor(section, anchor);
+      return;
+    }
+    if (!body?.ok) throw new Error("older page failed");
+    const { merged, added } = mergeOlderEntries(loadedHistory, body.item.history);
+    loadedHistory = merged;
+    if (added.length)
+      section.querySelector<HTMLElement>(".history")?.append(...historyRowElements(itemId, added));
+    const info = pagingInfoOf(body.hasMore, body.nextCursor);
+    paging.loading = false;
+    paging.failed = false;
+    paging.hasMore = info?.hasMore === true;
+    paging.nextCursor = info?.hasMore ? info.nextCursor : null;
+    measureComments();
+    restoreScrollAnchor(section, anchor);
+    if (!paging.hasMore || !paging.nextCursor || (!added.length && paging.nextCursor === cursor)) {
+      paging.hasMore = false;
+      paging.nextCursor = null;
+      affordance.root.remove();
+    } else {
+      paintLoadOlderAffordance(affordance, "ready");
+      if (hadFocus) affordance.button.focus({ preventScroll: true });
+    }
+  } catch {
+    if (current !== itemId || historyPaging !== paging) return;
+    paging.loading = false;
+    paging.failed = true;
+    paintLoadOlderAffordance(affordance, "failed");
+    restoreScrollAnchor(section, anchor);
+    if (hadFocus) affordance.button.focus({ preventScroll: true });
+  }
+}
+
+/**
+ * The History section: every loaded event newest first. A paged reply with older
+ * events still to come carries the "Load older" affordance at its top; a
+ * full-history reply carries none and renders exactly as before paging.
+ */
+function historySection(item: ItemDetail, paging?: HistoryPagingInfo | null): HTMLElement | null {
+  if (!item.history.length) return null;
+  const parts: Node[] = [];
+  if (paging?.hasMore) parts.push(loadOlderAffordance(item.id));
+  parts.push(el("ol", { className: "history" }, historyRowElements(item.id, item.history)));
+  const built = section("History", parts);
   built.classList.add("history-section");
   return built;
 }
@@ -767,10 +978,13 @@ function historySection(item: ItemDetail): HTMLElement | null {
  */
 async function refreshHistory(id: string, onAnswered?: () => void) {
   try {
-    const response = await fetch(`/api/items/${encodeURIComponent(id)}`, { cache: "no-store" });
+    const response = await fetch(initialHistoryUrl(id), { cache: "no-store" });
     const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
     if (current !== id || !body?.ok) return;
-    const rebuilt = historySection(body.item);
+    const pagingInfo = pagingInfoOf(body.hasMore, body.nextCursor);
+    setHistoryPaging(body.item.id, pagingInfo);
+    loadedHistory = [...body.item.history];
+    const rebuilt = historySection(body.item, pagingInfo);
     const existing = bodyEl.querySelector(".history-section");
     if (existing && rebuilt) existing.replaceWith(rebuilt);
     else if (rebuilt) bodyEl.append(rebuilt);
@@ -806,7 +1020,7 @@ async function load(
   })();
   let message: string;
   try {
-    const response = await fetch(`/api/items/${encodeURIComponent(id)}`, { cache: "no-store" });
+    const response = await fetch(initialHistoryUrl(id), { cache: "no-store" });
     const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
     if (current !== id) return;
     if (body?.ok) {
@@ -815,7 +1029,15 @@ async function load(
         owner: body.item.owner,
         number: body.item.number,
       };
-      bodyEl.replaceChildren(...renderDetail(body.item, onAnswered, onUncertain, onOpenItem));
+      // The details open on the newest page. A reply with paging fields and older
+      // events still to come carries the "Load older" affordance; a full-history
+      // reply (no paging fields) carries none and renders exactly as before.
+      const pagingInfo = pagingInfoOf(body.hasMore, body.nextCursor);
+      setHistoryPaging(body.item.id, pagingInfo);
+      loadedHistory = [...body.item.history];
+      bodyEl.replaceChildren(
+        ...renderDetail(body.item, onAnswered, onUncertain, onOpenItem, false, [], pagingInfo),
+      );
       measureComments();
       wireCommentResize();
       titleEl.textContent = body.item.title;
@@ -835,6 +1057,8 @@ async function load(
   }
   setDetailWide(false);
   clearAttachControls();
+  historyPaging = null;
+  loadedHistory = [];
   bodyEl.removeAttribute("aria-busy");
   bodyEl.querySelector(".detail-loading")?.remove();
   bodyEl.append(
@@ -863,6 +1087,8 @@ export function openDetail(
   // Detach the previous card's attach controls synchronously, before the new detail
   // loads: paste or drop landing during the switch must not reach the old item.
   clearAttachControls();
+  historyPaging = null;
+  loadedHistory = [];
   titleEl.textContent = item.title;
   bodyEl.setAttribute("aria-busy", "true");
   bodyEl.replaceChildren(
@@ -884,6 +1110,9 @@ export function openDetailReadOnly(detail: ItemDetail) {
   setDetailLocked(false);
   current = detail.id;
   clearAttachControls();
+  // Read-only details carry no paging fields and no "Load older" affordance.
+  historyPaging = null;
+  loadedHistory = [...detail.history];
   titleEl.textContent = detail.title;
   bodyEl.replaceChildren(...renderDetail(detail, undefined, undefined, undefined, true));
   measureComments();
@@ -901,6 +1130,8 @@ dialogEl.addEventListener("openchangecomplete", (event) => {
   if (!current) return;
   const id = current;
   current = null;
+  historyPaging = null;
+  loadedHistory = [];
   if (document.activeElement && document.activeElement !== document.body) return;
   document
     .querySelector<HTMLElement>(`.card[data-id="${CSS.escape(id)}"] button.card-open`)
