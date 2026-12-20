@@ -1,11 +1,17 @@
 import {
   automationWakeAt,
+  type BotMessage,
   type Item,
   itemLabel,
+  MESSAGE_PREVIEW_LINES,
+  type MessageCardRef,
+  type MessagesResponse,
+  messagesForCard,
   NO_ACTIVE_WAIT_LABEL,
   NO_DEADLINE_LABEL,
   nextWakeAt,
   type ResolvedDependency,
+  splitMessageLines,
   untilLabel,
   waitState,
 } from "../board";
@@ -442,6 +448,50 @@ function measureComments() {
   }
 }
 
+/** Detail messages showing every line instead of the first few, by message id. */
+const expandedDetailMessages = new Set<string>();
+
+/** One bot message naming this card, in the details right column: route, subject, first lines. */
+function detailMessageRow(message: BotMessage): HTMLElement {
+  const full = expandedDetailMessages.has(message.id);
+  const lines = splitMessageLines(message.body);
+  const text = el("p", { className: "message-text" }, [
+    (full ? lines : lines.slice(0, MESSAGE_PREVIEW_LINES)).join("\n"),
+  ]);
+  const li = el("li", { className: "detail-message" }, [
+    el("div", { className: "event-head" }, [
+      el("span", { className: "event-who" }, [
+        message.to ? `${message.from} → ${message.to}` : message.from,
+      ]),
+      time(message.at),
+    ]),
+    el("p", { className: "detail-message-subject" }, [message.subject]),
+    text,
+  ]);
+  if (lines.length > MESSAGE_PREVIEW_LINES) {
+    const toggle = el(
+      "button",
+      { type: "button", className: "message-toggle", ariaExpanded: String(full) },
+      [full ? "Show less" : "Show more"],
+    );
+    toggle.addEventListener("click", () => {
+      const next = !expandedDetailMessages.has(message.id);
+      if (next) expandedDetailMessages.add(message.id);
+      else expandedDetailMessages.delete(message.id);
+      text.textContent = (next ? lines : lines.slice(0, MESSAGE_PREVIEW_LINES)).join("\n");
+      toggle.setAttribute("aria-expanded", String(next));
+      toggle.textContent = next ? "Show less" : "Show more";
+    });
+    li.append(toggle);
+  }
+  return li;
+}
+
+/** Widens the dialog while the two-column layout (details plus card messages) is shown. */
+function setDetailWide(wide: boolean) {
+  dialogEl.querySelector('[data-slot="dialog-content"]')?.classList.toggle("detail-wide", wide);
+}
+
 let resizeWired = false;
 let measureFrame: number | null = null;
 
@@ -512,12 +562,58 @@ function waitSection(item: ItemDetail): HTMLElement | null {
   return section("Wait", children);
 }
 
+/** The right column holding this card's bot messages. */
+function messagesAside(cardMessages: readonly BotMessage[]): HTMLElement {
+  return el("aside", { className: "detail-messages" }, [
+    section("Messages", [
+      el("ul", { className: "detail-message-list" }, cardMessages.map(detailMessageRow)),
+    ]),
+  ]);
+}
+
+/**
+ * Moves the painted details into the left column and adds the messages column beside
+ * them once the messages read lands. The existing nodes move as they are, so an answer
+ * draft, attach controls, and comment clamp state in the open details survive the
+ * widening. Moving nodes drops focus from the focused field, so the focused element
+ * and its selection are put back after the move. A failed or empty read leaves the
+ * single column exactly as painted.
+ */
+function insertMessagesColumn(matched: readonly BotMessage[]) {
+  if (!matched.length || bodyEl.querySelector(".detail-messages")) return;
+  const active = document.activeElement as HTMLElement | null;
+  const restoreFocus = active !== null && bodyEl.contains(active) ? active : null;
+  const tag = restoreFocus?.tagName;
+  const field =
+    tag === "INPUT" || tag === "TEXTAREA"
+      ? (restoreFocus as HTMLInputElement | HTMLTextAreaElement)
+      : null;
+  const selection =
+    field !== null ? { start: field.selectionStart, end: field.selectionEnd } : null;
+  const main = el("div", { className: "detail-main" });
+  main.append(...bodyEl.childNodes);
+  bodyEl.replaceChildren(el("div", { className: "detail-layout" }, [main, messagesAside(matched)]));
+  setDetailWide(true);
+  if (restoreFocus !== null) {
+    restoreFocus.focus({ preventScroll: true });
+    if (field !== null && selection !== null) {
+      try {
+        field.setSelectionRange(selection.start, selection.end);
+      } catch {
+        // Some input types reject selection ranges; focus and value are already back.
+      }
+    }
+  }
+  measureComments();
+}
+
 function renderDetail(
   item: ItemDetail,
   onAnswered?: () => void,
   onUncertain?: () => void,
   onOpenItem?: (prerequisite: ResolvedDependency) => void,
   readOnly = false,
+  cardMessages: readonly BotMessage[] = [],
 ): Node[] {
   const parts: Node[] = [
     summary(item.statusLabel, item.status, item.owner, item.number, item.assignee, item.changedAt),
@@ -637,6 +733,12 @@ function renderDetail(
   }
   const history = historySection(item);
   if (history) parts.push(history);
+  if (cardMessages.length) {
+    // Details and history stay left; this card's bot messages take the right column.
+    // On narrow screens the two stack, messages below the history.
+    const main = el("div", { className: "detail-main" }, parts);
+    return [el("div", { className: "detail-layout" }, [main, messagesAside(cardMessages)])];
+  }
   return parts;
 }
 
@@ -688,18 +790,42 @@ async function load(
   onAnswered?: () => void,
   onUncertain?: () => void,
   onOpenItem?: (prerequisite: ResolvedDependency) => void,
+  boardItems?: readonly Item[],
 ) {
+  // This card's bot messages load beside the details, read-only, but never block the
+  // paint: the details render first in the single column, and the messages column is
+  // inserted around them when the read lands. A failed read leaves the single column.
+  const messagesPromise = (async (): Promise<BotMessage[]> => {
+    try {
+      const response = await fetch("/api/messages", { cache: "no-store" });
+      const body = (await response.json().catch(() => null)) as MessagesResponse | null;
+      return body?.ok ? body.messages : [];
+    } catch {
+      return [];
+    }
+  })();
   let message: string;
   try {
     const response = await fetch(`/api/items/${encodeURIComponent(id)}`, { cache: "no-store" });
     const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
     if (current !== id) return;
     if (body?.ok) {
+      const subject: MessageCardRef = {
+        id: body.item.id,
+        owner: body.item.owner,
+        number: body.item.number,
+      };
       bodyEl.replaceChildren(...renderDetail(body.item, onAnswered, onUncertain, onOpenItem));
       measureComments();
       wireCommentResize();
       titleEl.textContent = body.item.title;
       bodyEl.removeAttribute("aria-busy");
+      void messagesPromise.then((all) => {
+        if (current !== id) return;
+        insertMessagesColumn(
+          messagesForCard(all, subject, boardItems?.length ? boardItems : [subject]),
+        );
+      });
       return;
     }
     message = body?.error ?? `The board server answered ${response.status}.`;
@@ -707,6 +833,7 @@ async function load(
     if (current !== id) return;
     message = "The board server is not reachable.";
   }
+  setDetailWide(false);
   clearAttachControls();
   bodyEl.removeAttribute("aria-busy");
   bodyEl.querySelector(".detail-loading")?.remove();
@@ -727,8 +854,10 @@ export function openDetail(
   columnTitle: string,
   onAnswered?: () => void,
   onOpenItem?: (prerequisite: ResolvedDependency) => void,
+  boardItems?: readonly Item[],
 ) {
   setDetailLocked(false);
+  setDetailWide(false);
   wireAttachInput();
   current = item.id;
   // Detach the previous card's attach controls synchronously, before the new detail
@@ -742,7 +871,7 @@ export function openDetail(
   );
   if (!dialogEl.open) dialogEl.api.open();
   // An uncertain outcome refreshes the board behind the modal, like a confirmed one.
-  load(item.id, onAnswered, onAnswered, onOpenItem);
+  load(item.id, onAnswered, onAnswered, onOpenItem, boardItems);
 }
 
 /**
