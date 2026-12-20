@@ -164,6 +164,47 @@ async function postMultipart(
   return { status: response.status, body };
 }
 
+describe("POST /api/items done-means empty versus absent", () => {
+  test("an explicit empty done-means stores empty while an absent one keeps the default", async () => {
+    const { dir, seen, argsFile, stub, board } = await stagedBoard();
+    try {
+      const post = async (payload: Record<string, unknown>) => {
+        const response = await fetch(`http://127.0.0.1:${board.port}/api/items`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        return {
+          status: response.status,
+          body: (await response.json()) as Record<string, unknown>,
+        };
+      };
+
+      const empty = await post({ title: "Empty done means", details: "", doneMeans: "" });
+      expect(empty.status).toBe(201);
+      expect(empty.body).toMatchObject({ ok: true, bot: "Chief", woken: true });
+
+      const absent = await post({ title: "Default done means", details: "" });
+      expect(absent.status).toBe(201);
+      expect(absent.body).toMatchObject({ ok: true, bot: "Chief", woken: true });
+
+      const blocks = argBlocks(await readFile(argsFile, "utf8"));
+      const adds = blockIndexes(blocks, isAdd).map((index) => blocks[index] as string[]);
+      expect(adds).toHaveLength(2);
+      // The empty argument was dropped by the line split, so --for follows --done-means.
+      expect(adds[0]?.[adds[0].indexOf("--done-means") + 1]).toBe("--for");
+      expect(adds[1]).toContain("Chief routes it and links the work");
+      expect(seen).toEqual([
+        { bot: "Chief", number: 777, title: "Empty done means" },
+        { bot: "Chief", number: 777, title: "Default done means" },
+      ]);
+    } finally {
+      stub.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("POST /api/items multipart saves with files", () => {
   test("stores each file on the new item before the single chosen-bot wake", async () => {
     const { dir, seen, argsFile, stub, board } = await stagedBoard();

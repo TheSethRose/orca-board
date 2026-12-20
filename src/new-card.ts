@@ -21,7 +21,11 @@ export interface NewCardInput {
   bot: string;
   /** True when the save named a bot, so the name is checked against the known bots first. */
   botExplicit: boolean;
-  /** Done-means as entered, trimmed at both ends; the default text when the save gave none. */
+  /**
+   * Done-means as entered, trimmed at both ends. Absent, null, or whitespace-only keeps
+   * the default text; an explicitly empty string stores empty, for a form that leaves
+   * Done means for the bot to write when it breaks the card down.
+   */
   doneMeans: string;
   /** The client's key for this one save attempt, or null for a save with no retry key. */
   idempotencyKey: string | null;
@@ -62,8 +66,10 @@ const isObject = (value: unknown): value is Raw =>
  * `bot` is optional: absent, null, or empty after trimming means Chief, and the name is not
  * flagged as chosen, so a default save runs exactly as it did before. A named bot is flagged
  * chosen and checked against the known bots before anything is created. `doneMeans` is
- * optional too: trimmed at both ends, and absent, null, or empty after trimming means the
- * default text, `CHIEF_DONE_MEANS`, whichever bot the card is for. `idempotencyKey` is the
+ * trimmed at both ends. Absent, null, or whitespace-only means the default text,
+ * `CHIEF_DONE_MEANS`, whichever bot the card is for, exactly as saves have always read it.
+ * An explicitly empty string is the one exception: it stores empty Done means, so a form
+ * that sends it (the board's New card form does) leaves the text to the bot. `idempotencyKey` is the
  * client's key for one save attempt: absent, null, or empty after trimming means no key.
  */
 export function parseNewCardInput(value: unknown): NewCardInput {
@@ -91,8 +97,13 @@ export function parseNewCardInput(value: unknown): NewCardInput {
     if (typeof value.doneMeans !== "string") {
       throw new NewCardValidationError("Done means must be text.");
     }
-    const entered = value.doneMeans.trim();
-    if (entered) doneMeans = entered;
+    // Untouched text is trimmed and kept. An exactly empty string was sent on purpose:
+    // it stores empty, while whitespace-only keeps the default above, as it always has.
+    if (value.doneMeans === "") doneMeans = "";
+    else {
+      const entered = value.doneMeans.trim();
+      if (entered) doneMeans = entered;
+    }
   }
   let idempotencyKey: string | null = null;
   if (value.idempotencyKey !== undefined && value.idempotencyKey !== null) {

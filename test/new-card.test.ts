@@ -88,8 +88,15 @@ describe("parseNewCardInput", () => {
     ).toEqual(defaultInput({ doneMeans: "Ships it when tests pass" }));
   });
 
-  test.each(["", "   ", null])("an empty done-means (%p) means the default text", (doneMeans) => {
+  test.each(["   ", null])("a blank done-means (%p) means the default text", (doneMeans) => {
     expect(parseNewCardInput({ title: "Hello", doneMeans })).toEqual(defaultInput());
+  });
+
+  test("an explicitly empty done-means stores empty, unlike an absent one", () => {
+    expect(parseNewCardInput({ title: "Hello", doneMeans: "" })).toEqual(
+      defaultInput({ doneMeans: "" }),
+    );
+    expect(parseNewCardInput({ title: "Hello" })).toEqual(defaultInput());
   });
 
   test("the save key is trimmed, and an empty one means no key", () => {
@@ -668,6 +675,15 @@ describe("createItemForBot", () => {
     expect(calls[0]).toEqual(["bot", "chats", "--bot", "Chief", "--json"]);
     expect(calls[1]).toContain("bot:Chief");
     expect(calls[1]).toContain(CHIEF_DONE_MEANS);
+  });
+
+  test("an explicitly empty done-means reaches the CLI as an empty argument", async () => {
+    const { run, calls } = fakeRunner({ stdout: created(63) });
+    const input = parseNewCardInput({ title: "Form card", details: "", doneMeans: "" });
+    await createItemForBot(run, input);
+    const add = calls[1] as string[];
+    expect(add[add.indexOf("--done-means") + 1]).toBe("");
+    expect(add).toContain("bot:Chief");
   });
 });
 
