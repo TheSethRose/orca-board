@@ -54,10 +54,13 @@ export function initSearch(config: SearchConfig): {
   let lastOpenedId: string | null = null;
   let detailOpen = false;
   /**
-   * Set when closePanel returns focus to the box: the focus event that return
-   * fires is the close finishing, not a new opening, so the focus listener
-   * consumes this flag instead of reopening the panel it just closed. A real
-   * opening (typing, or a later click focus) clears it through showPanel.
+   * Set only when a close actually moves focus into the box: the focus event
+   * that move fires is the close finishing, not a new opening, so the focus
+   * listener consumes this flag instead of reopening the panel it just
+   * closed. It is never set when the box already has focus (Escape from the
+   * box itself fires no focus event, so nothing would ever consume it and
+   * the next genuine click focus would be swallowed), and a genuine press
+   * in the box or a real opening clears it.
    */
   let ignoreNextFocusOpen = false;
 
@@ -91,11 +94,13 @@ export function initSearch(config: SearchConfig): {
 
   function closePanel(returnFocus: boolean) {
     if (searchPanel.hidden) return;
-    if (returnFocus) {
+    if (returnFocus && document.activeElement !== searchInput) {
       // Focus first, while the panel still reads open, and mark that focus
       // event as the return (see ignoreNextFocusOpen): hiding first would
       // let the input's own focus listener reopen the panel in the same
-      // press, which is exactly the Escape-from-a-row miss.
+      // press, which is exactly the Escape-from-a-row miss. When the box
+      // already has focus (Escape from the box) there is no focus event to
+      // mark, and setting the flag would strand it over the next click.
       ignoreNextFocusOpen = true;
       searchInput.focus({ preventScroll: true });
     }
@@ -183,6 +188,11 @@ export function initSearch(config: SearchConfig): {
   }
 
   searchInput.addEventListener("input", showPanel);
+  // A genuine press in the box is never the programmatic return the flag was
+  // set for, so it clears any pending suppression before the focus it causes.
+  searchInput.addEventListener("pointerdown", () => {
+    ignoreNextFocusOpen = false;
+  });
   searchInput.addEventListener("focus", () => {
     if (ignoreNextFocusOpen) {
       ignoreNextFocusOpen = false;

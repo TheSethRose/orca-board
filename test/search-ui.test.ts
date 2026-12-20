@@ -262,6 +262,32 @@ describe("header search panel", () => {
     expect((world.doc as unknown as { activeElement: unknown }).activeElement).toBe(world.input);
   });
 
+  test("Escape from the box itself leaves no suppression for the next genuine focus", () => {
+    const world = makeWorld();
+    initSearch({ getItems: () => [oldDone], openItem: () => {} });
+    type(world, "106");
+    expect(world.panel.hidden).toBe(false);
+    // Escape with the box already focused: no focus event fires on the
+    // close return, so nothing may be left armed against the next focus.
+    world.input.focus();
+    world.doc.dispatchEvent({
+      type: "keydown",
+      key: "Escape",
+      preventDefault() {},
+    });
+    expect(world.panel.hidden).toBe(true);
+    // A later genuine focus (another element held focus in between, as a
+    // peer view opening would leave it) opens the panel on that one focus.
+    world.state.focus();
+    world.input.focus();
+    world.input.dispatchEvent({ type: "focus" });
+    expect(world.panel.hidden).toBe(false);
+    expect((world.doc as unknown as { activeElement: unknown }).activeElement).toBe(world.input);
+    type(world, "login");
+    expect(world.input.value).toBe("login");
+    expect(world.panel.hidden).toBe(false);
+  });
+
   test("Escape closes the panel and returns focus to the search box", () => {
     const world = makeWorld();
     initSearch({ getItems: () => [oldDone], openItem: () => {} });

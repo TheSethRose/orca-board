@@ -984,6 +984,32 @@ try {
   await flush();
   checkBoardIntact("reopen escape close:");
 
+  // The QA sequence: that Escape closed from the box itself (no focus event
+  // on the return), so no suppression may survive into the next interaction.
+  // Open Stale, then ONE click into the box must open Search on that click.
+  byId("stale-open").dispatchEvent(click);
+  await flush();
+  check("stale open for qa sequence", byId("stale-view").hidden, false);
+  const qaInput = byId("board-search");
+  qaInput.focus();
+  await flush();
+  check("one click into the box opens search", byId("search-panel").hidden, false);
+  check("stale closed by the one click", byId("stale-view").hidden, true);
+  check("decisions still hidden in qa sequence", byId("decisions-view").hidden, true);
+  check("snoozed still hidden in qa sequence", byId("snoozed-panel").hidden, true);
+  check("board visible in qa sequence", board.hidden, false);
+  check("focus in box after one click", doc.activeElement, qaInput);
+  qaInput.value = "login";
+  qaInput.dispatchEvent({ type: "input" });
+  await flush();
+  check("typing lands after one click", qaInput.value, "login");
+  check("focus still in box while typing", doc.activeElement, qaInput);
+  console.log("STEP input-escape-then-stale-search-click");
+
+  doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  await flush();
+  checkBoardIntact("qa sequence escape close:");
+
   byId("stale-open").dispatchEvent(click);
   await flush();
   check("stale row before refresh", byId("stale-list").querySelectorAll(".stale-open").length, 1);
@@ -1050,6 +1076,7 @@ describe("stale view through the real client entry", () => {
       expect(stdout).toContain("STEP decisions-to-search-focus-kept");
       expect(stdout).toContain("STEP row-escape-closes-panel");
       expect(stdout).toContain("STEP search-reopen-after-row-escape");
+      expect(stdout).toContain("STEP input-escape-then-stale-search-click");
       expect(stdout).toContain("STEP filter-set-atlas planned=0 in-progress=2");
       expect(stdout).toContain("STEP refresh-recomputes-open-list");
       expect(stdout).toContain("DONE");
