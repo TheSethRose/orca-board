@@ -21,6 +21,7 @@ const item = (overrides: Partial<Item>): Item => ({
   changedAt: NOW - 1_000,
   createdAt: NOW - DAY,
   closedAt: null,
+  workers: null,
   pr: null,
   questions: [],
   wait: null,
