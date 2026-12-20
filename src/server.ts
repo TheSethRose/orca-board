@@ -10,7 +10,7 @@ import {
   recordAnswer,
   wakeItemOwner,
 } from "./answer";
-import type { Item, ItemsResponse } from "./board";
+import { type Item, type ItemsResponse, resolveDependencyChain } from "./board";
 import index from "./client/index.html";
 import {
   type AutomationDetail,
@@ -24,6 +24,7 @@ import {
   isValidUid,
   readAutomationFixture,
   readDetailFixture,
+  withDependencyChain,
 } from "./detail";
 import { readFixture } from "./fixture";
 import {
@@ -107,6 +108,8 @@ function createFixtureItem(input: NewCardInput): number {
     owner: "Chief",
     assignee: null,
     doneMeans: CHIEF_DONE_MEANS,
+    description: input.details.trim() ? input.details : null,
+    snoozedUntil: null,
     changedAt,
     closedAt: null,
     pr: null,
@@ -123,6 +126,18 @@ function createFixtureItem(input: NewCardInput): number {
     changedAt,
     doneMeans: CHIEF_DONE_MEANS,
     description: input.details.trim() ? input.details : null,
+    dependencies: resolveDependencyChain(
+      {
+        id: uid,
+        owner: "Chief",
+        number,
+        title: input.title,
+        status: "planned",
+        description: input.details.trim() ? input.details : null,
+      },
+      [],
+      changedAt,
+    ),
     question: null,
     version: 1,
     prs: [],
@@ -255,7 +270,13 @@ async function itemDetail(uid: string): Promise<DetailReply> {
   let pending = detailInFlight.get(uid);
   if (!pending) {
     pending = loadDetail(uid)
-      .then((item): DetailReply => ({ status: 200, body: { ok: true, item } }))
+      .then(async (item): Promise<DetailReply> => {
+        // The chain resolves against the full list read (cached like the board read).
+        // A list failure keeps the detail as read rather than failing the open.
+        const list = await items();
+        const resolved = list.ok ? withDependencyChain(item, list.items) : item;
+        return { status: 200, body: { ok: true, item: resolved } };
+      })
       .catch((error: unknown): DetailReply => {
         const message = error instanceof Error ? error.message : String(error);
         if (error instanceof ItemNotFoundError) {

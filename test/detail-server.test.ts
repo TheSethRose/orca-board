@@ -55,6 +55,22 @@ describe("GET /api/items/:uid", () => {
     expect(json.item.history.length).toBe(6);
   });
 
+  test("resolves the Depends on chain against the full fixture list", async () => {
+    const { item } = JSON.parse((await get("/api/items/itm_eng_38")).body);
+    expect(item.dependencies.prerequisites).toEqual([
+      expect.objectContaining({
+        label: "Eng-Lead #37",
+        itemId: "itm_eng_37",
+        status: "planned",
+        statusLabel: "Planned",
+        satisfied: false,
+        missing: false,
+      }),
+    ]);
+    expect(item.dependencies.blockedLabel).toBe("Blocked by Eng-Lead #37");
+    expect(item.dependencies.loop).toBe(false);
+  });
+
   test("fixture times line up with the card's time on the board", async () => {
     const list = JSON.parse((await get("/api/items")).body);
     const card = list.items.find((i: { id: string }) => i.id === "itm_101");

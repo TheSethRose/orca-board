@@ -1,9 +1,12 @@
 import {
   COLUMNS,
+  type DependencyState,
+  type Item,
   normalizeItem,
   ParseError,
   type PendingQuestion,
   parsePendingQuestion,
+  resolveDependencyChain,
   type Status,
   validTime,
 } from "./board";
@@ -60,6 +63,8 @@ export interface ItemDetail {
   changedAt: number | null;
   doneMeans: string | null;
   description: string | null;
+  /** The Depends on chain resolved against the full list, or against no list when read alone. */
+  dependencies: DependencyState;
   /** The bot's pending question on a Needs-you item, or null when none is waiting. */
   question: PendingQuestion | null;
   /** The item's version from the detail reply, for a version-checked answer write. */
@@ -319,6 +324,8 @@ export function parseItemDetail(stdout: string): ItemDetail {
     changedAt: item.changedAt || null,
     doneMeans: item.doneMeans,
     description: str(rawItem.description),
+    // Read alone there is no list to resolve against; the server re-resolves for the reply.
+    dependencies: resolveDependencyChain(item, []),
     question: parsePendingQuestion(rawItem.question),
     version: itemVersion(rawItem.version),
     ...readLinks(rawItem.links),
@@ -349,6 +356,29 @@ export function readDetailFixture(text: string, uid: string, changedAt: number |
     ...detail,
     changedAt,
     history: detail.history.map((entry) => ({ ...entry, at: entry.at + shift })),
+  };
+}
+
+/** The detail with its Depends on chain resolved against the full loaded list. */
+export function withDependencyChain(
+  detail: ItemDetail,
+  allItems: readonly Item[],
+  now: number = Date.now(),
+): ItemDetail {
+  return {
+    ...detail,
+    dependencies: resolveDependencyChain(
+      {
+        id: detail.id,
+        owner: detail.owner,
+        number: detail.number,
+        title: detail.title,
+        status: detail.status,
+        description: detail.description,
+      },
+      allItems,
+      now,
+    ),
   };
 }
 

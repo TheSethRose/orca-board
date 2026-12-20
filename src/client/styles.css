@@ -692,6 +692,12 @@ svg {
   white-space: nowrap;
 }
 
+.card-blocked {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+}
+
 .card-foot {
   display: flex;
   align-items: center;
@@ -1146,6 +1152,31 @@ svg {
 .detail-row-text {
   color: var(--ink-soft);
   overflow-wrap: anywhere;
+}
+
+.dependency-link {
+  all: unset;
+  cursor: pointer;
+  border-radius: 4px;
+  color: var(--primary);
+  font-weight: 550;
+}
+
+.dependency-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.dependency-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.dependency-loop {
+  margin: 0;
+  color: var(--urgent);
+  font-size: var(--text-sm);
+  font-weight: 600;
 }
 
 .event {

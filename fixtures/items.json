@@ -512,5 +512,103 @@
         }
       ]
     }
+  },
+  {
+    "ok": true,
+    "result": {
+      "botId": "bot_eng-lead",
+      "botName": "Eng-Lead",
+      "nextCursor": null,
+      "items": [
+        {
+          "uid": "itm_eng_37",
+          "number": 37,
+          "owner": {
+            "botId": "bot_eng-lead",
+            "name": "Eng-Lead"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_eng-lead",
+            "name": "Eng-Lead"
+          },
+          "title": "1. Build the report data",
+          "description": null,
+          "doneMeans": "The report data is ready to publish.",
+          "status": "planned",
+          "links": [],
+          "updatedAt": 1799990000000,
+          "lastActivityAt": 1799990000000,
+          "createdAt": 1799900000000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_eng_38",
+          "number": 38,
+          "owner": {
+            "botId": "bot_eng-lead",
+            "name": "Eng-Lead"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_eng-lead",
+            "name": "Eng-Lead"
+          },
+          "title": "2. Publish the report page",
+          "description": "Depends on: [Eng-Lead #37](item:37)",
+          "doneMeans": "The report page is live.",
+          "status": "planned",
+          "links": [],
+          "updatedAt": 1799991000000,
+          "lastActivityAt": 1799991000000,
+          "createdAt": 1799901000000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_eng_39",
+          "number": 39,
+          "owner": {
+            "botId": "bot_eng-lead",
+            "name": "Eng-Lead"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_eng-lead",
+            "name": "Eng-Lead"
+          },
+          "title": "3. Set up report analytics",
+          "description": null,
+          "doneMeans": "Report views are counted.",
+          "status": "done",
+          "links": [],
+          "updatedAt": 1799980000000,
+          "lastActivityAt": 1799980000000,
+          "createdAt": 1799890000000,
+          "closedAt": 1799980000000
+        },
+        {
+          "uid": "itm_eng_40",
+          "number": 40,
+          "owner": {
+            "botId": "bot_eng-lead",
+            "name": "Eng-Lead"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_eng-lead",
+            "name": "Eng-Lead"
+          },
+          "title": "4. Announce the report",
+          "description": "Depends on: [Eng-Lead #39](item:39)",
+          "doneMeans": "The announcement is sent.",
+          "status": "planned",
+          "links": [],
+          "updatedAt": 1799985000000,
+          "lastActivityAt": 1799985000000,
+          "createdAt": 1799895000000,
+          "closedAt": null
+        }
+      ]
+    }
   }
 ]
