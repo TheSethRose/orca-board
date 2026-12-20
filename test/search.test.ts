@@ -138,6 +138,31 @@ describe("search matching", () => {
     expect(ids("106 notes", pool)).toEqual(["itm_titled"]);
   });
 
+  test("invalid numeric queries return nothing, never a title fallback", () => {
+    const zeroTitled = item({ id: "itm_zero", number: 999, title: "Release 0 notes" });
+    const hugeTitled = item({
+      id: "itm_huge",
+      number: 998,
+      title: "Build 99999999999999999999 milestone",
+    });
+    const precisionTitled = item({
+      id: "itm_precision",
+      number: 997,
+      title: "Cap 9007199254740993 reached",
+    });
+    const pool = [zeroTitled, hugeTitled, precisionTitled, oldDone];
+    for (const query of ["#0", "0", " 0 "]) {
+      expect(ids(query, pool)).toEqual([]);
+    }
+    expect(ids("99999999999999999999", pool)).toEqual([]);
+    expect(ids("#99999999999999999999", pool)).toEqual([]);
+    expect(ids("9007199254740993", pool)).toEqual([]);
+    // Valid forms and mixed text queries behave as before.
+    expect(ids("#106", pool)).toEqual(["itm_106"]);
+    expect(ids("106", pool)).toEqual(["itm_106"]);
+    expect(ids("0 notes", pool)).toEqual(["itm_zero"]);
+  });
+
   test("exact number matches sort newest change first", () => {
     const older = item({ id: "itm_old214", number: 214, title: "Older 214", changedAt: NOW - DAY });
     const newer = item({ id: "itm_new214", number: 214, title: "Newer 214", changedAt: NOW });

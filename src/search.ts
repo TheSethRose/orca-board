@@ -43,17 +43,24 @@ export function closeSummary(
 const BARE_NUMBER = /^#?\s*(\d+)$/;
 const PR_NUMBER = /^(?:pr|pull request)\s*#?\s*(\d+)$/i;
 
+/** A parsed pure number query: a valid equality target, or an invalid number that matches nothing. */
+type NumberQuery = { number: number; prOnly: boolean } | "invalid";
+
 /**
- * The number a query names exactly: bare digits with an optional `#` match an
- * item number or a PR number, while a PR reference like "PR #214" names a PR
- * number only.
+ * Parses a query that is only a number: bare digits with an optional `#` match
+ * an item number or a PR number, while a PR reference like "PR #214" names a
+ * PR number only. Numeric syntax with an unusable value (zero, or beyond the
+ * safe integer range) parses as invalid, never as a text query. Null when the
+ * query has no numeric syntax at all.
  */
-function exactNumber(query: string): { number: number; prOnly: boolean } | null {
+function exactNumber(query: string): NumberQuery | null {
   const prMatch = PR_NUMBER.exec(query);
   const match = prMatch ?? BARE_NUMBER.exec(query);
   if (!match?.[1]) return null;
-  const number = Number(match[1]);
-  if (!Number.isSafeInteger(number) || number <= 0) return null;
+  const core = match[1].replace(/^0+/, "");
+  if (core === "" || core.length > 16) return "invalid";
+  const number = Number(core);
+  if (!Number.isSafeInteger(number) || number <= 0) return "invalid";
   return { number, prOnly: prMatch !== null };
 }
 
@@ -69,9 +76,11 @@ function numberMatches(item: Item, exact: { number: number; prOnly: boolean }): 
  * `#`, surrounding spaces ignored) matches by equality only: that item number
  * or that pull request number, never a number containing the digits, and
  * never as text inside a title or label. A PR-prefixed query matches the pull
- * request number only. Every other query, mixed ones like "106 migrate"
- * included, matches as plain text: the whole query as typed must appear in
- * the title, the bot name, or the bot-and-number label.
+ * request number only. A numeric query with an unusable value (zero, or
+ * beyond the safe integer range) matches nothing at all, never title text.
+ * Every other query, mixed ones like "106 migrate" included, matches as
+ * plain text: the whole query as typed must appear in the title, the bot
+ * name, or the bot-and-number label.
  *
  * The list is the board's full loaded list, before the bot filter, hidden
  * bots or columns, the 24-hour Done window, or a Done clear hide anything, so
@@ -86,6 +95,7 @@ export function searchItems(items: readonly Item[], query: string): Item[] {
   if (text === "#") return [];
   const lower = text.toLowerCase();
   const exact = exactNumber(text);
+  if (exact === "invalid") return [];
   const seen = new Set<string>();
   const hits: { item: Item; exact: boolean }[] = [];
   for (const item of items) {

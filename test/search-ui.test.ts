@@ -45,6 +45,23 @@ const doneNoTime = item({
   closedAt: null,
 });
 
+const canceledNoTime = item({
+  id: "itm_108",
+  number: 108,
+  title: "Drop the old survey",
+  status: "canceled",
+  changedAt: NOW - 12 * DAY,
+  closedAt: null,
+});
+
+const inProgress = item({
+  id: "itm_109",
+  number: 109,
+  title: "Run the survey",
+  status: "in_progress",
+  changedAt: NOW - 12 * DAY,
+});
+
 interface World {
   doc: FakeDocument;
   input: FakeElement;
@@ -99,18 +116,36 @@ describe("header search panel", () => {
     expect(rowText).toContain("atlas #106");
     expect(rowText).toContain("Done");
     expect(rowText).toContain("Closed 12d ago");
+    expect(rowText).toContain("Last activity 12d ago");
     expect(rowText).not.toContain("Shipped to production.");
     expect(opened).toEqual([]);
   });
 
   test("a finished result with no evidenced close time labels its last activity time", () => {
     const world = makeWorld();
-    initSearch({ getItems: () => [doneNoTime], openItem: () => {} });
+    initSearch({ getItems: () => [doneNoTime, canceledNoTime], openItem: () => {} });
     type(world, "107");
+    const doneText = world.list.textContent;
+    expect(doneText).toContain("Wrap up the survey");
+    expect(doneText).toContain("Done");
+    expect(doneText).toContain("Last activity");
+    expect(doneText).not.toContain("Closed");
+    type(world, "108");
+    const canceledText = world.list.textContent;
+    expect(canceledText).toContain("Drop the old survey");
+    expect(canceledText).toContain("Canceled");
+    expect(canceledText).toContain("Last activity");
+    expect(canceledText).not.toContain("Closed");
+  });
+
+  test("an open result labels its activity time and shows no close wording", () => {
+    const world = makeWorld();
+    initSearch({ getItems: () => [inProgress], openItem: () => {} });
+    type(world, "109");
     const rowText = world.list.textContent;
-    expect(rowText).toContain("Wrap up the survey");
-    expect(rowText).toContain("Done");
-    expect(rowText).toContain("Last activity");
+    expect(rowText).toContain("Run the survey");
+    expect(rowText).toContain("In progress");
+    expect(rowText).toContain("Last activity 12d ago");
     expect(rowText).not.toContain("Closed");
   });
 
