@@ -212,14 +212,18 @@ export interface Board {
 
 export function buildBoard(
   items: Item[],
-  options: { now: number; bots?: readonly string[] },
+  options: { now: number; bots?: readonly string[]; doneCutoff?: number | null },
 ): Board {
+  const doneCutoff = validTime(options.doneCutoff);
   const visible = items.filter((item) => {
     const key = columnFor(item.status);
     if (!key) return false;
     if (key !== "done") return true;
     // A comment after an item is done changes its activity time, so the cutoff uses closedAt.
-    const age = options.now - (item.closedAt ?? item.changedAt);
+    const closedAt = item.closedAt ?? item.changedAt;
+    // Cards finished at or before the clear moment stay hidden; both cutoffs apply.
+    if (doneCutoff !== null && closedAt <= doneCutoff) return false;
+    const age = options.now - closedAt;
     return age <= DONE_WINDOW_MS && age >= -CLOCK_SKEW_MS;
   });
   const bots = [...new Set(visible.map((item) => item.owner))].sort((a, b) => a.localeCompare(b));

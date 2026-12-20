@@ -343,6 +343,60 @@ describe("buildBoard", () => {
     ]);
   });
 
+  test("hides Done cards finished at or before the clear cutoff", () => {
+    const HOUR = 3_600_000;
+    const cutoff = now - 2 * HOUR;
+    const board = buildBoard(
+      [
+        item({ id: "before", status: "done", closedAt: cutoff - 1, changedAt: now - HOUR }),
+        item({ id: "at", status: "done", closedAt: cutoff, changedAt: now - HOUR }),
+        item({ id: "after", status: "done", closedAt: cutoff + 1, changedAt: now - HOUR }),
+        item({ id: "no-finish-at", status: "done", closedAt: null, changedAt: cutoff }),
+        item({ id: "no-finish-after", status: "done", closedAt: null, changedAt: cutoff + 1 }),
+        item({ id: "open-old", status: "planned", closedAt: cutoff - 1, changedAt: now - 2 * DAY }),
+      ],
+      { now, doneCutoff: cutoff },
+    );
+    expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual([
+      "after",
+      "no-finish-after",
+    ]);
+    expect(board.columns.find((c) => c.key === "planned")?.items.map((i) => i.id)).toEqual([
+      "open-old",
+    ]);
+  });
+
+  test("the clear cutoff and the 24-hour rule both hide Done cards", () => {
+    const HOUR = 3_600_000;
+    const board = buildBoard(
+      [
+        item({ id: "fresh", status: "done", closedAt: now - HOUR, changedAt: now - HOUR }),
+        item({
+          id: "after-cutoff-but-old",
+          status: "done",
+          closedAt: now - 25 * HOUR,
+          changedAt: now - HOUR,
+        }),
+      ],
+      { now, doneCutoff: now - 26 * HOUR },
+    );
+    expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual(["fresh"]);
+  });
+
+  test("with no clear cutoff stored, Done shows the usual 24-hour list", () => {
+    const HOUR = 3_600_000;
+    const items = [
+      item({ id: "fresh", status: "done", closedAt: now - HOUR, changedAt: now - HOUR }),
+      item({ id: "old", status: "done", closedAt: now - 2 * DAY, changedAt: now - HOUR }),
+    ];
+    for (const doneCutoff of [undefined, null]) {
+      const board = buildBoard(items, { now, doneCutoff });
+      expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual([
+        "fresh",
+      ]);
+    }
+  });
+
   test("drops Done items dated in the future beyond a minute of clock skew", () => {
     const board = buildBoard(
       [
