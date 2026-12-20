@@ -25,13 +25,18 @@ export type Runner = (
 /**
  * A CLI call failure. `code` is a short safe name for the kind of failure (a spawn
  * errno, "timeout", or "canceled") that can go in a log without paths or arguments.
+ * `stdout` carries whatever the CLI had already written when a timeout or cancel
+ * stopped the call, so a caller can recover proven output (like a write's event
+ * id) without inventing any.
  */
 export class CliError extends Error {
   readonly code?: string;
+  readonly stdout?: string;
 
-  constructor(message: string, code?: string) {
+  constructor(message: string, code?: string, stdout?: string) {
     super(message);
     this.code = code;
+    this.stdout = stdout;
   }
 }
 
@@ -65,21 +70,47 @@ export function spawnRunner(cli: string, timeoutMs: number): Runner {
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort: (() => void) | undefined;
+    // Stdout accumulates as it arrives so a timeout can carry what was already
+    // written (a completed write reply printed before the CLI stalled).
+    let collected = "";
     const stop = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         proc.kill("SIGKILL");
-        reject(new CliError(`The Orca CLI did not answer within ${timeoutMs / 1000}s.`, "timeout"));
+        reject(
+          new CliError(
+            `The Orca CLI did not answer within ${timeoutMs / 1000}s.`,
+            "timeout",
+            collected || undefined,
+          ),
+        );
       }, timeoutMs);
       onAbort = () => {
         proc.kill("SIGKILL");
-        reject(new CliError("The Orca CLI read was canceled.", "canceled"));
+        reject(new CliError("The Orca CLI read was canceled.", "canceled", collected || undefined));
       };
       signal?.addEventListener("abort", onAbort, { once: true });
     });
     // Race instead of awaiting the pipes: a grandchild can keep them open after the kill.
+    const drain = async (stream: ReadableStream<Uint8Array>, onChunk: (text: string) => void) => {
+      const reader = stream.getReader();
+      const decoder = new TextDecoder();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const text = decoder.decode(value, { stream: true });
+        onChunk(text);
+      }
+      const rest = decoder.decode();
+      if (rest) onChunk(rest);
+    };
+    let collectedStderr = "";
     const work = Promise.all([
-      new Response(proc.stdout as ReadableStream).text(),
-      new Response(proc.stderr as ReadableStream).text(),
+      drain(proc.stdout as ReadableStream<Uint8Array>, (text) => {
+        collected += text;
+      }).then(() => collected),
+      drain(proc.stderr as ReadableStream<Uint8Array>, (text) => {
+        collectedStderr += text;
+      }).then(() => collectedStderr),
       proc.exited,
     ]).then(([stdout, stderr, code]) => ({ stdout, stderr, code }));
     try {

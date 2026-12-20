@@ -579,7 +579,9 @@ async function answerCard(req: Request, uid: string): Promise<Response> {
       }
       if (entry?.outcome === "uncertain" && exactRecordedComment(entry, detail) !== null) {
         // The timed-out attempt's own exact write, proven by its known event ID:
-        // no write and no wake from this route, only a receipt bound to the entry.
+        // promote the entry to recorded-unwoken first, then issue its receipt.
+        // No write and no wake happens on this route either way.
+        entry.outcome = "recorded_unwoken";
         return recordedNotWoken(entry);
       }
       if (
@@ -593,6 +595,21 @@ async function answerCard(req: Request, uid: string): Promise<Response> {
         return uncertain();
       }
       return conflict();
+    }
+
+    // Consult the ledger before the write branch: an uncertain entry for this
+    // exact attempt whose outcome is unproven (no event-ID-verified recorded
+    // comment) keeps its provenance — return uncertain with the existing entry
+    // intact, no replacement entry, no second write, no wake, no receipt. A
+    // proven exact match promotes the entry first, and only then issues.
+    const prior = ledgerEntry(uid, input.questionId, input.answer);
+    if (prior?.outcome === "uncertain") {
+      if (exactRecordedComment(prior, detail) !== null) {
+        prior.outcome = "recorded_unwoken";
+        return recordedNotWoken(prior);
+      }
+      invalidate();
+      return uncertain();
     }
 
     const version = detail.version as number;
@@ -630,9 +647,11 @@ async function answerCard(req: Request, uid: string): Promise<Response> {
       if (!(error instanceof AnswerFailedError)) throw error;
       logAnswerFailure("answer_failed", error);
       if (error.stage === "record" && error.code === "timeout") {
-        // The write may have committed before the CLI stopped answering. The ledgered
-        // attempt stays so a retry can prove the specific recorded comment and wake
-        // only, never write twice. Refresh the board behind the client's draft.
+        // The write may have committed before the CLI stopped answering. Keep any
+        // event ID the collected output provably carried, and keep the ledgered
+        // attempt so a retry can prove its exact comment and wake only, never
+        // write twice. Refresh the board behind the client's draft.
+        if (error.commentEventId !== null) entry.commentEventId = error.commentEventId;
         entry.outcome = "uncertain";
         invalidate();
         return uncertain();

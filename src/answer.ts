@@ -35,15 +35,26 @@ export class AnswerFailedError extends Error {
   readonly stage: AnswerStage;
   readonly code: AnswerErrorCode;
   readonly exitCode?: number;
+  /**
+   * The recorded comment's event ID recovered from output the CLI wrote before a
+   * timeout stopped the call, when one was provably there; null when none was.
+   */
+  readonly commentEventId: string | null;
 
   constructor(
     message: string,
-    options: { stage: AnswerStage; code: AnswerErrorCode; exitCode?: number },
+    options: {
+      stage: AnswerStage;
+      code: AnswerErrorCode;
+      exitCode?: number;
+      commentEventId?: string | null;
+    },
   ) {
     super(message);
     this.stage = options.stage;
     this.code = options.code;
     this.exitCode = options.exitCode;
+    this.commentEventId = options.commentEventId ?? null;
   }
 }
 
@@ -122,7 +133,11 @@ async function runAnswerCall(
     return await run(args, undefined, env);
   } catch (error) {
     if (error instanceof CliError) {
-      throw new AnswerFailedError(message, { stage, code: codeOf(error) });
+      // Best-effort only: an event ID is carried solely when the collected stdout
+      // provably contains one; nothing is ever invented.
+      const commentEventId =
+        error.code === "timeout" && error.stdout ? commentEventIdOf(error.stdout) : null;
+      throw new AnswerFailedError(message, { stage, code: codeOf(error), commentEventId });
     }
     throw error;
   }
