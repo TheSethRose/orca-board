@@ -11,6 +11,7 @@ import {
   validTime,
   type WaitSummary,
 } from "./board";
+import { LONG_HISTORY_ITEM_ID, longHistoryDetailReply } from "./fixture";
 import type { Runner } from "./orca";
 
 /** Item uids are lowercase UUIDs from the CLI (fixtures use `itm_101`). A leading letter or digit keeps a uid from reading as a flag. */
@@ -96,8 +97,101 @@ export interface ItemDetail {
   history: HistoryEntry[];
 }
 
-/** Body of GET /api/items/:uid. */
-export type ItemDetailResponse = { ok: true; item: ItemDetail } | { ok: false; error: string };
+/**
+ * Body of GET /api/items/:uid. On a paged reply (a `before` or `limit` query parameter was
+ * sent) `hasMore` and `nextCursor` are present: `nextCursor` is the oldest event id in the
+ * returned page while older events remain, and null once they do not. A reply with no query
+ * parameters carries neither field and holds the full history, exactly as before paging.
+ */
+export type ItemDetailResponse =
+  | { ok: true; item: ItemDetail; hasMore?: boolean; nextCursor?: string | null }
+  | { ok: false; error: string };
+
+/** Page size used when a paged reply sends no `limit`. */
+export const HISTORY_PAGE_DEFAULT_SIZE = 20;
+
+/** The largest page a paged reply can ask for. Bigger `limit` values clamp to this. */
+export const HISTORY_PAGE_MAX_SIZE = 50;
+
+/** A malformed history paging request. The message is a fixed sentence safe to show. */
+export class HistoryPageError extends Error {}
+
+/** One page of older history: entries oldest first, plus where the next older page starts. */
+export interface HistoryPage {
+  entries: HistoryEntry[];
+  /** True while events older than this page remain. */
+  hasMore: boolean;
+  /** The oldest entry id in this page while `hasMore` is true, else null. Pass it as `before`. */
+  nextCursor: string | null;
+}
+
+/** A parsed paging query for GET /api/items/:uid: older than `before`, at most `limit` entries. */
+export interface HistoryPageQuery {
+  /** Send older events than this event id, exclusive. Null means start from the newest. */
+  before: string | null;
+  limit: number;
+  /** True when the caller sent a `before` or a `limit`, so the reply is one page, not the full history. */
+  paging: boolean;
+}
+
+/**
+ * Reads the paging query parameters. A missing `limit` takes the default size. A `limit` that
+ * is not a positive whole number is refused with HistoryPageError; a larger one clamps to
+ * HISTORY_PAGE_MAX_SIZE. A `before` that is empty or over 256 characters is refused here; a
+ * well-formed `before` naming no event is refused by pageHistory, once the history is known.
+ * The cursor is an event id, not a time, so it stays exact when fixture times shift and when
+ * several events share one time.
+ */
+export function parseHistoryPageQuery(params: URLSearchParams): HistoryPageQuery {
+  const beforeRaw = params.get("before");
+  const limitRaw = params.get("limit");
+  let before: string | null = null;
+  if (beforeRaw !== null) {
+    if (beforeRaw.trim() === "" || beforeRaw.length > 256) {
+      throw new HistoryPageError("That history page link is not valid.");
+    }
+    before = beforeRaw;
+  }
+  let limit = HISTORY_PAGE_DEFAULT_SIZE;
+  if (limitRaw !== null) {
+    if (!/^\d+$/.test(limitRaw)) {
+      throw new HistoryPageError("That history page size is not valid.");
+    }
+    const asked = Number(limitRaw);
+    if (asked < 1) {
+      throw new HistoryPageError("That history page size is not valid.");
+    }
+    limit = Math.min(asked, HISTORY_PAGE_MAX_SIZE);
+  }
+  return { before, limit, paging: beforeRaw !== null || limitRaw !== null };
+}
+
+/**
+ * Takes one page of older history from a full oldest-first list. The page holds the newest
+ * `limit` entries older than `before` (the newest `limit` entries overall when `before` is
+ * null), still oldest first. The cursor is exclusive: the entry it names is never in the page,
+ * so two pages in a row never repeat an event. A `before` at the oldest entry gives an empty
+ * page with `hasMore` false. A `before` naming no entry throws HistoryPageError.
+ */
+export function pageHistory(
+  history: readonly HistoryEntry[],
+  query: Pick<HistoryPageQuery, "before" | "limit">,
+): HistoryPage {
+  if (!Number.isSafeInteger(query.limit) || query.limit < 1) {
+    throw new HistoryPageError("That history page size is not valid.");
+  }
+  let end = history.length;
+  if (query.before !== null) {
+    end = history.findIndex((entry) => entry.id === query.before);
+    if (end < 0) {
+      throw new HistoryPageError("That history page link is not valid.");
+    }
+  }
+  const start = Math.max(0, end - query.limit);
+  const entries = history.slice(start, end);
+  const hasMore = start > 0;
+  return { entries, hasMore, nextCursor: hasMore ? (entries[0]?.id ?? null) : null };
+}
 
 /** The CLI said the item does not exist. */
 export class ItemNotFoundError extends ParseError {}
@@ -551,21 +645,27 @@ export function parseItemDetail(stdout: string): ItemDetail {
 
 /**
  * Reads one item from the details fixture: a JSON object of `orca bot item show --json` replies
- * keyed by uid. When `changedAt` is given (the card's shifted time on the board), every time
- * moves by the same amount so the details match the card.
+ * keyed by uid. The generated long-history item (see longHistoryDetailReply in fixture.ts)
+ * needs no file entry and is built in code instead. When `changedAt` is given (the card's
+ * shifted time on the board), every time moves by the same amount so the details match the card.
  */
 export function readDetailFixture(text: string, uid: string, changedAt: number | null): ItemDetail {
-  let replies: unknown;
-  try {
-    replies = JSON.parse(text);
-  } catch {
-    throw new ParseError("The details fixture is not JSON.");
+  let detail: ItemDetail;
+  if (uid === LONG_HISTORY_ITEM_ID) {
+    detail = parseItemDetail(JSON.stringify(longHistoryDetailReply()));
+  } else {
+    let replies: unknown;
+    try {
+      replies = JSON.parse(text);
+    } catch {
+      throw new ParseError("The details fixture is not JSON.");
+    }
+    if (!isObject(replies))
+      throw new ParseError("The details fixture must be an object keyed by uid.");
+    if (!Object.hasOwn(replies, uid))
+      throw new ItemNotFoundError(`No item ${uid} in the details fixture.`);
+    detail = parseItemDetail(JSON.stringify(replies[uid]));
   }
-  if (!isObject(replies))
-    throw new ParseError("The details fixture must be an object keyed by uid.");
-  if (!Object.hasOwn(replies, uid))
-    throw new ItemNotFoundError(`No item ${uid} in the details fixture.`);
-  const detail = parseItemDetail(JSON.stringify(replies[uid]));
   if (changedAt === null || detail.changedAt === null) return detail;
   const shift = changedAt - detail.changedAt;
   return {
