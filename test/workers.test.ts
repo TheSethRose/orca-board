@@ -333,6 +333,8 @@ describe("bot work list and worker progress replies", () => {
         startedAt: 1_000,
         pr: { number: 3, url: "https://example.test/pr/3" },
         workspace: "ws-a",
+        source: null,
+        server: null,
       },
     ]);
   });

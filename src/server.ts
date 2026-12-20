@@ -24,12 +24,16 @@ import {
 } from "./attachment";
 import {
   type BotMessage,
+  type BotWorkList,
   type BotWorkRow,
   boardAnswerableQuestion,
   classifyWorkerState,
+  collectLinkedDispatchIds,
+  findOrphanWorkers,
   type Item,
   type ItemsResponse,
   type MessagesResponse,
+  type OrphanReport,
   parseDependsOnLine,
   resolveDependencyChain,
   WORKER_STATE_LABELS,
@@ -178,6 +182,14 @@ const WORKER_FETCH_TIMEOUT_MS = 5_000;
 const retainedWorkers = new Map<string, WorkerSummary>();
 const RETAINED_WORKER_LIMIT = 1_000;
 
+/**
+ * The latest completed orphan comparison, kept across cache windows like retained worker
+ * enrichment: a fresh board body carries it at once, and the next in-flight comparison
+ * replaces it. Null until the first comparison lands, so early bodies carry no `orphans`
+ * key at all (not checked yet, never an all-clear).
+ */
+let retainedOrphanReport: OrphanReport | null = null;
+
 function retainWorker(summary: WorkerSummary): void {
   if (!summary.dispatchId) return;
   retainedWorkers.delete(summary.dispatchId);
@@ -226,22 +238,41 @@ function logWorkerFailure(stage: "list" | "progress", error: unknown) {
  * it (paint-first): the base render uses what the item links already carry, and this
  * fills the same summary objects in place when it lands, so a slow or failed enrichment
  * never delays or breaks the base render. Fixture mode never reaches here: its worker
- * data rides the fixture links, with zero CLI calls.
+ * data rides the fixture links, with zero CLI calls. On the board load path the same
+ * work-list reads also feed the orphan comparison (see `orphanCompare`), published as
+ * the retained report the next board body carries; it never delays first paint either.
  */
-async function enrichWorkerSummaries(groups: WorkerSummary[][], bots: string[]): Promise<void> {
+async function enrichWorkerSummaries(
+  groups: WorkerSummary[][],
+  bots: string[],
+  orphanCompare?: { linkedIds: Iterable<string> },
+): Promise<void> {
   const summaries = groups.flat();
-  if (!summaries.length) return;
+  // The orphan comparison needs the work lists even when no card links a worker.
+  if (!summaries.length && !orphanCompare) return;
   try {
     const workRows = new Map<string, BotWorkRow>();
     const lists = await Promise.allSettled(
       bots.map((bot) => fetchBotWorkList(run, bot, AbortSignal.timeout(WORKER_FETCH_TIMEOUT_MS))),
     );
-    for (const list of lists) {
+    const perBot: BotWorkList[] = [];
+    const failedBots: string[] = [];
+    lists.forEach((list, index) => {
+      const bot = bots[index] as string;
       if (list.status === "fulfilled") {
+        perBot.push({ bot, rows: list.value });
         for (const row of list.value) workRows.set(row.dispatchId, row);
       } else {
+        failedBots.push(bot);
         logWorkerFailure("list", list.reason);
       }
+    });
+    // Same reads, second use: the board load path compares every fetched work list with
+    // the dispatch ids the loaded items link. A failed page (failure or timeout above)
+    // marks the report incomplete, which suppresses its count conclusion. The detail
+    // path passes no comparison, so its single-bot read never publishes a global report.
+    if (orphanCompare) {
+      retainedOrphanReport = findOrphanWorkers(orphanCompare.linkedIds, perBot, failedBots);
     }
     for (const summary of summaries) {
       if (!summary.dispatchId) continue;
@@ -314,8 +345,13 @@ async function load(): Promise<ReadResult> {
   // enrichment below then updates the same summaries in place when it lands.
   applyRetainedWorkers(groups);
   // Paint-first: serve the list read now; enrichment fills the same summary objects in
-  // place when it lands, so the next poll shows it and this read never waits on it.
-  void enrichWorkerSummaries(groups, [...new Set(read.items.map((item) => item.owner))]);
+  // place when it lands, so the next poll shows it and this read never waits on it. The
+  // comparison reads every bot the list read loaded (a bot with no items can still hold
+  // a running worker), falling back to item owners for reads that list no bots.
+  const bots = read.bots?.length ? read.bots : [...new Set(read.items.map((item) => item.owner))];
+  void enrichWorkerSummaries(groups, bots, {
+    linkedIds: collectLinkedDispatchIds(read.items),
+  });
   return read;
 }
 
@@ -410,19 +446,26 @@ function invalidateReads() {
   inFlight = null;
 }
 
+/** Attaches the retained orphan report to a board body, once any comparison has landed. */
+function withRetainedOrphans(body: ItemsResponse): ItemsResponse {
+  if (body.ok && retainedOrphanReport !== null) body.orphans = retainedOrphanReport;
+  return body;
+}
+
 async function items(): Promise<ItemsResponse> {
-  if (cached && Date.now() - cached.at < CACHE_MS) return cached.body;
+  if (cached && Date.now() - cached.at < CACHE_MS) return withRetainedOrphans(cached.body);
   if (inFlight && inFlight.generation === readGeneration) return inFlight.promise;
   const generation = readGeneration;
   const holder: { promise?: Promise<ItemsResponse> } = {};
   const promise = load()
     .then(
-      ({ items, warning }): ItemsResponse => ({
-        ok: true,
-        items,
-        fetchedAt: Date.now(),
-        ...(warning ? { warning } : {}),
-      }),
+      ({ items, warning }): ItemsResponse =>
+        withRetainedOrphans({
+          ok: true,
+          items,
+          fetchedAt: Date.now(),
+          ...(warning ? { warning } : {}),
+        }),
     )
     .catch((error: unknown): ItemsResponse => {
       const message = error instanceof Error ? error.message : String(error);

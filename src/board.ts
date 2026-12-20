@@ -37,6 +37,13 @@ export interface Item {
   wait: WaitSummary | null;
   /** Workers linked to the item, each once by latest dispatch, or null when none link and the owning bot is not doing it itself. */
   workers: WorkerSummary[] | null;
+  /**
+   * Every dispatch id this item's dispatch links carry: each link's original id (`ref`) and
+   * its latest id (`latest`), deduped in link order. Present only when a link carries an id.
+   * Kept beside `workers` (which shows each worker once, by latest) because orphan matching
+   * must count a worker as linked by either id, not only the latest one shown.
+   */
+  dispatchIds?: string[];
 }
 
 /** One quick-reply option of a pending question: its label, any detail text, and whether it is the recommended pick. */
@@ -422,6 +429,27 @@ function workerLinkRow(raw: unknown, index: number): WorkerLinkRow | null {
 
 const rowTime = (row: WorkerLinkRow) => row.settledAt ?? row.startedAt ?? 0;
 
+/**
+ * Every dispatch id a link list carries, original and latest alike, deduped in link order.
+ * Identity comes only from the ids themselves: a link row naming neither proves nothing.
+ */
+export function linkedDispatchIds(links: unknown): string[] {
+  if (!Array.isArray(links)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const link of links) {
+    const row = workerLinkRow(link, 0);
+    if (!row) continue;
+    for (const id of [row.ref, row.latest]) {
+      if (id !== null && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  return out;
+}
+
 /** The self-work summary for an item the owning bot is doing itself, with no dispatch behind it. */
 function selfWorkerSummary(): WorkerSummary {
   return {
@@ -578,9 +606,23 @@ export interface BotWorkRow {
   startedAt: number | null;
   pr: { number: number; url: string } | null;
   workspace: string | null;
+  /** Where the work came from, as one plain label, or null when the row carries none. */
+  source: string | null;
+  /** The server the work runs under, as one plain label, or null when the row carries none. */
+  server: string | null;
 }
 
-/** Parses the stdout of `orca bot work list --json`. Throws ParseError like parsePage. Rows without a dispatch id are dropped. */
+/**
+ * One carried label (`source`, `server`, `workspace`) as plain text: the string itself, or
+ * for an object its title, name, or id label, first usable wins. Anything else is null.
+ */
+function carriedLabel(value: unknown): string | null {
+  if (isObject(value))
+    return str(value.title) ?? str(value.name) ?? str(value.source) ?? str(value.id);
+  return str(value);
+}
+
+/** Parses the stdout of `orca bot work list --json`. Throws ParseError like parsePage. Rows without a dispatch id are dropped: with no id a row has no identity to match or list, and it is never matched by title or name instead. */
 export function parseBotWorkList(stdout: string): BotWorkRow[] {
   const result = successResult(stdout, "The Orca CLI could not list the bot's work.");
   if (!Array.isArray(result.items)) {
@@ -598,10 +640,125 @@ export function parseBotWorkList(stdout: string): BotWorkRow[] {
       title: str(raw.title),
       startedAt: workerTime(raw.startedAt),
       pr: workerPrOf(raw),
-      workspace: str(raw.workspace),
+      workspace: carriedLabel(raw.workspace),
+      source: carriedLabel(raw.source),
+      server: carriedLabel(raw.server),
     });
   }
   return rows;
+}
+
+/**
+ * One active worker with no card: a work-list row whose dispatch id no loaded item links,
+ * by original or latest id. Carries the row as the CLI sent it, plus the bot whose list
+ * it came from. `state` is the raw state word; running is the only orphan state.
+ */
+export interface OrphanWorker {
+  dispatchId: string;
+  bot: string;
+  agent: string | null;
+  title: string | null;
+  state: string | null;
+  startedAt: number | null;
+  pr: { number: number; url: string } | null;
+  source: string | null;
+  workspace: string | null;
+  server: string | null;
+}
+
+/**
+ * The orphan comparison for one board load. `complete` is false when any bot's work-list
+ * page failed, timed out, or read partial, and then `total` is absent on purpose: the
+ * client must not be able to read "no orphans" (or any count conclusion) from an
+ * incomplete result, even when `orphans` is empty. Orphans found on bots that did read
+ * are still listed. When `complete`, `total` is the deduped orphan count.
+ */
+export interface OrphanReport {
+  complete: boolean;
+  orphans: OrphanWorker[];
+  /** The conclusion count, present only when coverage is complete. */
+  total?: number;
+  /** Bots whose work list could not be read this cycle, deduped. Empty when complete. */
+  incompleteBots: string[];
+}
+
+/** One bot's successfully read work list, as fetched for the comparison. */
+export interface BotWorkList {
+  bot: string;
+  rows: readonly BotWorkRow[];
+}
+
+/**
+ * Every dispatch id any loaded item links, original and latest alike, deduped. An item's
+ * carried `dispatchIds` (from its links) lead; each worker summary's dispatch id (its
+ * latest) joins too, so items built without link ids still contribute their shown worker.
+ */
+export function collectLinkedDispatchIds(items: readonly Item[]): Set<string> {
+  const linked = new Set<string>();
+  for (const item of items) {
+    for (const id of item.dispatchIds ?? []) linked.add(id);
+    for (const worker of item.workers ?? []) {
+      if (worker.dispatchId !== null) linked.add(worker.dispatchId);
+    }
+  }
+  return linked;
+}
+
+/**
+ * The workers with no card: active work-list rows whose dispatch id no loaded item links
+ * by original or latest id. The rules, exactly:
+ * - Active means the running classification only (`working`, `running`, `active`,
+ *   `in_progress`, `dispatched`). Finished, failed, and unknown-state rows are never
+ *   orphans: this view is about running work with no card.
+ * - Identity is the dispatch id alone. A row with no usable id is neither matched (never
+ *   by title or name similarity) nor listed: unmatched only when active and identifiable.
+ * - A dispatch id seen twice (one list repeating a row, or two bots listing it) lists
+ *   once, first row wins; an id linked from two items is simply in the linked set.
+ * - `failedBots` (a page that failed, timed out, or stopped partial) makes coverage
+ *   incomplete overall and suppresses `total`; an empty successful list is
+ *   complete-empty, distinct from failed.
+ * Orphans sort newest start first (no start time last), then by dispatch id.
+ */
+export function findOrphanWorkers(
+  linkedIds: Iterable<string>,
+  perBot: readonly BotWorkList[],
+  failedBots: readonly string[] = [],
+): OrphanReport {
+  const linked = new Set(linkedIds);
+  const incompleteBots = [...new Set(failedBots)];
+  const seen = new Set<string>();
+  const orphans: OrphanWorker[] = [];
+  for (const { bot, rows } of perBot) {
+    for (const row of rows) {
+      const dispatchId = str(row.dispatchId);
+      if (dispatchId === null || seen.has(dispatchId)) continue;
+      seen.add(dispatchId);
+      if (linked.has(dispatchId)) continue;
+      if (classifyWorkerState(row.state) !== "running") continue;
+      orphans.push({
+        dispatchId,
+        bot,
+        agent: row.agent,
+        title: row.title,
+        state: row.state,
+        startedAt: row.startedAt,
+        pr: row.pr,
+        source: row.source,
+        workspace: row.workspace,
+        server: row.server,
+      });
+    }
+  }
+  orphans.sort(
+    (a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0) || a.dispatchId.localeCompare(b.dispatchId),
+  );
+  const complete = incompleteBots.length === 0;
+  return {
+    complete,
+    orphans,
+    ...(complete ? { total: orphans.length } : {}),
+    incompleteBots,
+  };
 }
 
 /** The progress fields of one dispatch, from `orca orchestration worker-show --json --full`. */
@@ -703,6 +860,11 @@ export function normalizeItem(raw: unknown): Item | null {
     questions: parsePendingQuestions(raw.question),
     wait: parseWait(raw.wait, raw.links),
     workers: summarizeWorkers(raw.links, { owner, assigneeIsSelf, status }),
+    // Only when a link actually carries an id, so id-less items keep no key at all.
+    ...(() => {
+      const ids = linkedDispatchIds(raw.links);
+      return ids.length ? { dispatchIds: ids } : {};
+    })(),
   };
 }
 
@@ -1719,6 +1881,13 @@ export type ItemsResponse =
       fetchedAt: number;
       /** Set when the read stopped early, so `items` may be missing some cards. */
       warning?: string;
+      /**
+       * Workers with no card, compared server-side on this load path. Absent until the
+       * first comparison lands (paint-first, and in fixture mode where no comparison
+       * runs): absent means not checked yet, never "no orphans". When present with
+       * `complete: false`, `total` is absent too, so no all-clear can be read from it.
+       */
+      orphans?: OrphanReport;
     }
   | { ok: false; error: string; fetchedAt: number };
 

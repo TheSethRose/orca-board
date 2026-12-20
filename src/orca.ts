@@ -189,6 +189,8 @@ export interface ReadResult {
   items: Item[];
   /** Set when rows could not be read or some bot was not read to the end, so `items` is partial. */
   warning: string | null;
+  /** Every bot the read listed, including bots with no items. Absent in fixture mode. */
+  bots?: string[];
 }
 
 /** Default budget for one whole read: the bot list plus every page of every bot. */
@@ -234,7 +236,11 @@ export async function fetchAllItems(
     const perBot = settled.flatMap((s) => (s.status === "fulfilled" ? [s.value] : []));
     const stopped = perBot.flatMap((read) => (read.stopped ? [read.stopped] : []));
     const pages = perBot.flatMap((read) => read.pages);
-    return { items: mergePages(pages), warning: readWarning(countSkipped(pages), stopped) };
+    return {
+      items: mergePages(pages),
+      warning: readWarning(countSkipped(pages), stopped),
+      bots,
+    };
   } finally {
     clearTimeout(timer);
   }
