@@ -77,13 +77,27 @@ function prExcludes(pr: PrRef): boolean {
  * latest retry never hides a distinct open PR an older dispatch linked. Only
  * when every linked PR is merged or closed (or there are none) does this pass,
  * and a linked PR with no state carried counts as not finished wherever it sits.
+ *
+ * Mentions of one PR URL collapse to the latest mention, across the item's own
+ * links first and then each worker's PRs in order: a PR closed early and
+ * reopened later excludes at its reopened state, and one open early and closed
+ * later does not.
  */
 function hasExcludingPr(item: Item): boolean {
-  const linked = item.prs ?? (item.pr ? [item.pr] : []);
-  if (linked.some((pr) => prExcludes(pr))) return true;
-  return (item.workers ?? []).some(
-    (worker) => prExcludes(worker.pr) || (worker.prs ?? []).some((pr) => prExcludes(pr)),
-  );
+  type LinkedPr = NonNullable<Item["pr"]>;
+  const byUrl = new Map<string, LinkedPr>();
+  const mention = (pr: LinkedPr | null | undefined) => {
+    if (pr) byUrl.set(pr.url, pr);
+  };
+  // The item list already carries the latest state per URL from the load; the
+  // first-PR fallback covers shapes built without one.
+  for (const pr of item.prs ?? []) mention(pr);
+  if (!item.prs) mention(item.pr);
+  for (const worker of item.workers ?? []) {
+    for (const pr of worker.prs ?? []) mention(pr);
+    mention(worker.pr);
+  }
+  return [...byUrl.values()].some((pr) => prExcludes(pr));
 }
 
 /** Whether a live worker is on the card: a worker still running, and no other state. */

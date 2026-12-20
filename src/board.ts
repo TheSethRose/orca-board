@@ -45,9 +45,12 @@ export interface Item {
    */
   pr: { number: number; url: string; state?: string | null } | null;
   /**
-   * Every pull request linked on the item, in reply order, present only when the
-   * reply carries at least one. `pr` above stays the first of these for the card link;
-   * checks that ask whether any linked PR is still open must read this list, not `pr`.
+   * Every distinct pull request linked on the item, one entry per PR URL in
+   * first-mention order carrying the latest mention's state, present only when the
+   * reply carries at least one. `pr` above stays the first mention for the card
+   * link; checks that ask whether any linked PR is still open must read this list,
+   * not `pr`, so a reopened PR counts at its latest state however often the reply
+   * mentions it.
    */
   prs?: { number: number; url: string; state?: string | null }[];
   /** The bot's pending questions on a Needs-you item, each kept separate, or none. */
@@ -346,11 +349,13 @@ export const WORKER_STATE_LABELS: Record<WorkerState, string> = {
  *
  * `pr` is the one pull request the summary shows, from the most recent dispatch row
  * that carries one. `prs` is present only when the worker's dispatches (its retries)
- * carry more than one distinct pull request between them: every distinct PR across
- * all of the worker's rows, in row order. Retries summarize to one worker for
- * display, but a newer retry must never hide a distinct PR an older dispatch
- * linked, so checks that ask whether any linked PR is still open read `prs`
- * wherever it is present, together with `pr`.
+ * carry more than one distinct pull request between them: one entry per distinct
+ * PR URL across all of the worker's rows, in first-mention order, carrying the
+ * latest mention's state. Retries summarize to one worker for display, but a newer
+ * retry must never hide a distinct PR an older dispatch linked, and a PR mentioned
+ * again (closed, then reopened) counts at its latest state, so checks that ask
+ * whether any linked PR is still open read `prs` wherever it is present, together
+ * with `pr`.
  */
 export interface WorkerSummary {
   dispatchId: string | null;
@@ -366,7 +371,7 @@ export interface WorkerSummary {
   startedAt: number | null;
   settledAt: number | null;
   pr: { number: number; url: string; state?: string | null } | null;
-  /** Every distinct pull request across this worker's dispatches, present only when there is more than one. */
+  /** Every distinct pull request across this worker's dispatches, latest state per URL, present only when there is more than one. */
   prs?: { number: number; url: string; state?: string | null }[];
 }
 
@@ -539,15 +544,11 @@ export function summarizeWorkers(
     const state = classifyWorkerState(own.state);
     const started = ordered.flatMap((row) => (row.startedAt === null ? [] : [row.startedAt]));
     const settled = ordered.flatMap((row) => (row.settledAt === null ? [] : [row.settledAt]));
-    // Distinct PRs survive the retry merge by URL: the same PR linked on several
-    // rows is one PR, and a newer retry's PR never replaces an older distinct one.
-    const distinctPrs: NonNullable<WorkerSummary["pr"]>[] = [];
-    const seenPrUrls = new Set<string>();
-    for (const row of ordered) {
-      if (row.pr === null || seenPrUrls.has(row.pr.url)) continue;
-      seenPrUrls.add(row.pr.url);
-      distinctPrs.push(row.pr);
-    }
+    // Distinct PRs survive the retry merge by URL, at their latest mention: the
+    // same PR linked on several rows is one PR carrying the last row's state (a
+    // closed PR reopened on a retry is open again), and a newer retry's PR never
+    // replaces an older distinct one.
+    const distinctPrs = latestPrPerUrl(ordered.flatMap((row) => (row.pr === null ? [] : [row.pr])));
     return {
       dispatchId,
       agent: pick("agent") as string | null,
@@ -704,6 +705,20 @@ function toPrs(links: unknown): { number: number; url: string; state?: string | 
   return prs;
 }
 
+type PrMention = { number: number; url: string; state?: string | null };
+
+/**
+ * One entry per distinct PR URL, in first-mention order, carrying the latest
+ * mention in the list: a PR closed early in a reply and reopened later counts
+ * once, at its reopened state, and the reverse (open, then closed) counts
+ * closed. Distinct PRs each keep their own entry.
+ */
+function latestPrPerUrl(mentions: readonly PrMention[]): PrMention[] {
+  const byUrl = new Map<string, PrMention>();
+  for (const pr of mentions) byUrl.set(pr.url, pr);
+  return [...byUrl.values()];
+}
+
 /** Normalizes one raw CLI item, or returns null when it lacks an id or a known status. */
 export function normalizeItem(raw: unknown): Item | null {
   if (!isObject(raw)) return null;
@@ -728,6 +743,7 @@ export function normalizeItem(raw: unknown): Item | null {
   const assigneeIsSelf =
     isObject(raw.assignee) && raw.assignee.kind === "bot" && str(raw.assignee.name) === owner;
   const prs = toPrs(raw.links);
+  const latestPrs = latestPrPerUrl(prs);
   return {
     id,
     number: itemNumber(raw.number),
@@ -751,7 +767,9 @@ export function normalizeItem(raw: unknown): Item | null {
     createdAt: validTime(raw.createdAt) ?? 0,
     closedAt: validTime(raw.closedAt),
     pr: prs[0] ?? null,
-    ...(prs.length ? { prs } : {}),
+    // The list carries one entry per distinct URL at its latest state; the card
+    // link above stays the first mention, exactly as it always read.
+    ...(latestPrs.length ? { prs: latestPrs } : {}),
     questions: parsePendingQuestions(raw.question),
     wait: parseWait(raw.wait, raw.links),
     workers: summarizeWorkers(raw.links, { owner, assigneeIsSelf, status }),

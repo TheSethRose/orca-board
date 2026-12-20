@@ -566,3 +566,133 @@ describe("distinct worker PRs across retry dispatches", () => {
     expect(ids(card ? staleEntries([card], { now, days: 7 }) : [])).toEqual(["itm_retry"]);
   });
 });
+
+describe("latest state per PR URL", () => {
+  type Mention = { number: number; state: string };
+  const prOf = (mention: Mention) => ({
+    number: mention.number,
+    url: `https://github.com/acme/web/pull/${mention.number}`,
+    state: mention.state,
+  });
+
+  // One worker across three dispatches (chained by dispatch id), oldest first:
+  // each dispatch row links one PR mention, in the order given.
+  const pageWithWorkerMentions = (mentions: Mention[]) =>
+    parsePage(
+      JSON.stringify({
+        ok: true,
+        result: {
+          items: [
+            {
+              uid: "itm_reopened",
+              number: 4,
+              owner: { name: "atlas" },
+              title: "Worker-only PR mentions",
+              status: "in_progress",
+              lastActivityAt: now - 20 * DAY,
+              links: mentions.map((mention, index) => {
+                const last = index === mentions.length - 1;
+                return {
+                  kind: "dispatch",
+                  ref: last ? "ctx_last" : `ctx_${index}`,
+                  latest: "ctx_last",
+                  title: "Mention work",
+                  state: "completed",
+                  agent: "opencode",
+                  startedAt: now - (30 - index * 5) * DAY,
+                  settledAt: now - (29 - index * 5) * DAY,
+                  report: null,
+                  reason: null,
+                  pr: prOf(mention),
+                };
+              }),
+            },
+          ],
+        },
+      }),
+    ).items[0];
+
+  const pageWithItemMentions = (mentions: Mention[]) =>
+    parsePage(
+      JSON.stringify({
+        ok: true,
+        result: {
+          items: [
+            {
+              uid: "itm_mentions",
+              number: 5,
+              owner: { name: "atlas" },
+              title: "Item PR mentions",
+              status: "in_progress",
+              lastActivityAt: now - 20 * DAY,
+              links: mentions.map((mention) => ({
+                kind: "pr",
+                ref: `pr:acme/web#${mention.number}`,
+                pr: prOf(mention),
+              })),
+            },
+          ],
+        },
+      }),
+    ).items[0];
+
+  test("closed #11 then reopened #11 with closed #13 on a worker-only card excludes it", () => {
+    const card = pageWithWorkerMentions([
+      { number: 11, state: "closed" },
+      { number: 13, state: "closed" },
+      { number: 11, state: "open" },
+    ]);
+    expect(card?.pr).toBeNull();
+    const byUrl = new Map((card?.workers?.[0]?.prs ?? []).map((pr) => [pr.url, pr.state] as const));
+    expect(byUrl.get("https://github.com/acme/web/pull/11")).toBe("open");
+    expect(byUrl.get("https://github.com/acme/web/pull/13")).toBe("closed");
+    expect(card && staleEntries([card], { now, days: 7 })).toEqual([]);
+  });
+
+  test("open #11 then closed #11 with closed #13 on a worker-only card leaves it eligible", () => {
+    const card = pageWithWorkerMentions([
+      { number: 11, state: "open" },
+      { number: 13, state: "closed" },
+      { number: 11, state: "closed" },
+    ]);
+    const byUrl = new Map((card?.workers?.[0]?.prs ?? []).map((pr) => [pr.url, pr.state] as const));
+    expect(byUrl.get("https://github.com/acme/web/pull/11")).toBe("closed");
+    expect(ids(card ? staleEntries([card], { now, days: 7 }) : [])).toEqual(["itm_reopened"]);
+  });
+
+  test("item links collapse to the latest state per URL, closed then reopened excluded", () => {
+    const card = pageWithItemMentions([
+      { number: 11, state: "closed" },
+      { number: 11, state: "open" },
+      { number: 13, state: "closed" },
+    ]);
+    expect(card?.prs?.map((pr) => [pr.number, pr.state])).toEqual([
+      [11, "open"],
+      [13, "closed"],
+    ]);
+    expect(card && staleEntries([card], { now, days: 7 })).toEqual([]);
+  });
+
+  test("item links open then closed for one URL leave the card eligible", () => {
+    const card = pageWithItemMentions([
+      { number: 11, state: "open" },
+      { number: 11, state: "closed" },
+      { number: 13, state: "closed" },
+    ]);
+    expect(ids(card ? staleEntries([card], { now, days: 7 }) : [])).toEqual(["itm_mentions"]);
+  });
+
+  test("a worker mention later than the item mention wins for the same URL", () => {
+    const card = item({
+      id: "itm_cross",
+      pr: { number: 11, url: "https://github.com/acme/web/pull/11", state: "open" },
+      workers: [
+        worker({
+          state: "finished",
+          pr: { number: 11, url: "https://github.com/acme/web/pull/11", state: "closed" },
+        }),
+      ],
+    });
+    expect(ids(staleEntries([card], { now, days: 7 }))).toEqual(["itm_cross"]);
+  });
+});

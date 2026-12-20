@@ -540,7 +540,7 @@ let itemsPayload = {
       number: 206,
       title: "Snoozed future card",
       status: "planned",
-      owner: "nova",
+      owner: "atlas",
       snoozedUntil: T0 + DAY,
       changedAt: T0 - 2 * DAY,
       lastActivityAt: T0 - 2 * DAY,
@@ -711,6 +711,21 @@ try {
   check("planned count at boot", countOf("planned"), "1");
   console.log("STEP boot real-markup stale=1 decisions=1 snoozed=1");
 
+  // Non-default board state goes on before any view opens: an Atlas bot
+  // filter over a hidden Waiting column, asserted on every close below.
+  byId("bot-filter").dispatchEvent({
+    type: "valuechange",
+    detail: { value: ["atlas"] },
+    preventDefault() {},
+  });
+  await flush();
+  check("filter stored bots", storage.get("orca-board:bots"), JSON.stringify(["atlas"]));
+  check("planned count under atlas filter", countOf("planned"), "0");
+  check("in progress count under atlas filter", countOf("in_progress"), "2");
+  check("waiting still hidden under filter", sectionKeys().includes("waiting"), false);
+  check("stale count stays global under filter", byId("stale-count").textContent, "1");
+  console.log("STEP filter-set-atlas planned=0 in-progress=2");
+
   const board = byId("board");
   const firstCard = board.querySelector(".card");
   const firstCardId = firstCard?.dataset.id ?? "";
@@ -731,6 +746,9 @@ try {
     check(label + " window scroll", (globals.window as { scrollY: number }).scrollY, 55);
     check(label + " waiting still hidden", sectionKeys().includes("waiting"), false);
     check(label + " stale count intact", byId("stale-count").textContent, "1");
+    check(label + " filter intact", storage.get("orca-board:bots"), JSON.stringify(["atlas"]));
+    check(label + " planned count intact", countOf("planned"), "0");
+    check(label + " in progress count intact", countOf("in_progress"), "2");
   }
 
   byId("stale-open").dispatchEvent(click);
@@ -876,32 +894,6 @@ try {
   checkBoardIntact("snoozed-to-stale close:");
   console.log("STEP snoozed-to-stale-close-restores-board");
 
-  byId("bot-filter").dispatchEvent({
-    type: "valuechange",
-    detail: { value: ["atlas"] },
-    preventDefault() {},
-  });
-  await flush();
-  check("filter stored bots", storage.get("orca-board:bots"), JSON.stringify(["atlas"]));
-  check("planned count under atlas filter", countOf("planned"), "0");
-  check("in progress count under atlas filter", countOf("in_progress"), "2");
-  check("waiting still hidden under filter", sectionKeys().includes("waiting"), false);
-  check("stale count stays global under filter", byId("stale-count").textContent, "1");
-
-  byId("stale-open").dispatchEvent(click);
-  await flush();
-  check("stale opens under filter", byId("stale-view").hidden, false);
-  byId("stale-close").dispatchEvent(click);
-  await flush();
-  check("board back after filtered stale close", board.hidden, false);
-  check("filter intact after stale close", storage.get("orca-board:bots"), JSON.stringify(["atlas"]));
-  check("planned count intact after stale close", countOf("planned"), "0");
-  check("in progress count intact after stale close", countOf("in_progress"), "2");
-  check("waiting still hidden after stale close", sectionKeys().includes("waiting"), false);
-  check("board scrollLeft intact under filter", board.scrollLeft, 137);
-  check("board scrollTop intact under filter", board.scrollTop, 42);
-  console.log("STEP filter-intact-across-stale");
-
   byId("stale-open").dispatchEvent(click);
   await flush();
   check("stale row before refresh", byId("stale-list").querySelectorAll(".stale-open").length, 1);
@@ -964,7 +956,7 @@ describe("stale view through the real client entry", () => {
       expect(stdout).toContain("STEP snoozed-toggle-close-restores-board");
       expect(stdout).toContain("STEP snoozed-to-stale");
       expect(stdout).toContain("STEP snoozed-to-stale-close-restores-board");
-      expect(stdout).toContain("STEP filter-intact-across-stale");
+      expect(stdout).toContain("STEP filter-set-atlas planned=0 in-progress=2");
       expect(stdout).toContain("STEP refresh-recomputes-open-list");
       expect(stdout).toContain("DONE");
     } finally {
