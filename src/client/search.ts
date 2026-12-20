@@ -51,6 +51,20 @@ export function initSearch(config: SearchConfig): {
 
   let lastOpenedId: string | null = null;
   let detailOpen = false;
+  /**
+   * One-shot guard for programmatic focus returns: closing the panel puts
+   * focus back in the input, and that focus event must not reopen the panel
+   * the user just closed (Escape). The guard is consumed by the focus event
+   * the call itself fires synchronously, and cleared right after either way,
+   * so a genuine later focus into the box still opens the panel.
+   */
+  let suppressFocusOpen = false;
+
+  function focusInput() {
+    suppressFocusOpen = true;
+    searchInput.focus({ preventScroll: true });
+    suppressFocusOpen = false;
+  }
 
   const isOpen = () => !searchPanel.hidden;
 
@@ -74,7 +88,7 @@ export function initSearch(config: SearchConfig): {
   function closePanel(returnFocus: boolean) {
     if (searchPanel.hidden) return;
     searchPanel.hidden = true;
-    if (returnFocus) searchInput.focus({ preventScroll: true });
+    if (returnFocus) focusInput();
   }
 
   function render() {
@@ -159,6 +173,10 @@ export function initSearch(config: SearchConfig): {
 
   searchInput.addEventListener("input", showPanel);
   searchInput.addEventListener("focus", () => {
+    if (suppressFocusOpen) {
+      suppressFocusOpen = false;
+      return;
+    }
     if (!isOpen()) showPanel();
   });
   document.addEventListener(
@@ -193,7 +211,7 @@ export function initSearch(config: SearchConfig): {
     const id = lastOpenedId;
     const button = id ? rowButton(id) : null;
     if (button) button.focus({ preventScroll: true });
-    else searchInput.focus({ preventScroll: true });
+    else focusInput();
   });
 
   return {

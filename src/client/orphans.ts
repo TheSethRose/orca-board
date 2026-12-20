@@ -96,9 +96,12 @@ export function initOrphans(config: OrphansConfig): {
     if (orphan.title) titleProps.title = orphan.title;
     const metaParts: (Node | string)[] = [
       renderAvatar(orphan.bot),
-      el("span", { className: "owner" }, [orphan.bot]),
+      el("span", { className: "owner", title: orphan.bot }, [orphan.bot]),
     ];
-    if (orphan.agent) metaParts.push(el("span", { className: "orphan-agent" }, [orphan.agent]));
+    if (orphan.agent)
+      metaParts.push(
+        el("span", { className: "orphan-agent", title: orphan.agent }, [orphan.agent]),
+      );
     if (orphan.state) metaParts.push(el("span", { className: "orphan-state" }, [orphan.state]));
     if (orphan.pr) {
       metaParts.push(

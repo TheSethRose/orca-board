@@ -979,6 +979,18 @@ button {
   white-space: nowrap;
 }
 
+/* Long bot, agent, and state labels shrink and ellipsize inside the row
+   instead of sizing it (flex min-width 0), so every meta field stays inside
+   the card; the full label stays available as the element title. */
+.orphan-meta .owner,
+.orphan-agent,
+.orphan-state {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .orphan-state {
   font-weight: 600;
 }

@@ -219,7 +219,11 @@ class FakeElement {
 
   focus(options?: unknown) {
     this.focusOptions = options;
+    // Native focus behavior: focusing a newly focused element fires its focus
+    // listeners synchronously, as a browser does.
+    if (this.doc.activeElement === this) return;
     this.doc.activeElement = this;
+    this.dispatchEvent({ type: "focus" });
   }
 
   blur() {
@@ -750,6 +754,39 @@ try {
   }
   console.log("STEP lone-hash hint");
 
+  // Escape close stays closed under native focus events: closing the details
+  // returns focus to the row with the panel open, Escape then closes the
+  // panel and its programmatic focus return must not reopen it, and a genuine
+  // focus back into the box reopens it.
+  searchInput.value = "Migrate";
+  searchInput.dispatchEvent({ type: "input" });
+  await flush();
+  check("panel open for detail", byId("search-panel").hidden, false);
+  const detailRow = byId("search-list").querySelector(".search-open") as FakeElement | null;
+  if (!detailRow) throw new Error("no search row to open");
+  detailRow.dispatchEvent(click);
+  await flush();
+  check("detail open from row", detailEl.open, true);
+  detailEl.open = false;
+  detailEl.dispatchEvent({ type: "openchangecomplete", detail: { value: false } });
+  await flush();
+  check("panel open after detail close", byId("search-panel").hidden, false);
+  check("focus returned to row", (doc.activeElement as FakeElement | null)?.dataset.id, "itm_106");
+  console.log("STEP detail-close returns focus to row");
+  doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  await flush();
+  check("escape keeps panel closed", byId("search-panel").hidden, true);
+  check("escape focus in input", doc.activeElement === searchInput, true);
+  console.log("STEP escape-close stays closed");
+  byId("board-refresh").focus();
+  searchInput.focus();
+  await flush();
+  check("genuine focus reopens panel", byId("search-panel").hidden, false);
+  console.log("STEP genuine-focus reopens");
+  doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  await flush();
+  check("panel closed again", byId("search-panel").hidden, true);
+
   // Workers without a card, through the same real entry: absent, incomplete,
   // and complete payloads in turn, then peer switching with the board intact.
   const orphansCount = () => byId("orphans-count").textContent;
@@ -911,6 +948,137 @@ try {
   check("final focus card", restoredFocus?.closest(".card")?.dataset.id, "itm_102");
   console.log("STEP peer-restore board-intact");
 
+  // The full ordered peer matrix among workers, decisions, search, and
+  // snoozed: every switch leaves exactly one peer open, then close and
+  // Escape each restore the board for its view.
+  const peerNames = ["workers", "decisions", "search", "snoozed"];
+  function openPeer(name: string) {
+    if (name === "workers") byId("orphans-open").dispatchEvent(click);
+    else if (name === "decisions") byId("decisions-open").dispatchEvent(click);
+    else if (name === "snoozed") byId("snoozed-open").dispatchEvent(click);
+    else {
+      const input = byId("board-search");
+      input.value = "Migrate";
+      input.dispatchEvent({ type: "input" });
+    }
+  }
+  function onlyPeer(): string {
+    const open: string[] = [];
+    if (!byId("orphans-view").hidden) open.push("workers");
+    if (!byId("decisions-view").hidden) open.push("decisions");
+    if (!byId("search-panel").hidden) open.push("search");
+    if (!byId("snoozed-panel").hidden) open.push("snoozed");
+    return open.join(",");
+  }
+  function checkOnlyPeer(name: string) {
+    check("only peer is " + name, onlyPeer(), name);
+    check(
+      "board hidden for " + name,
+      byId("board").hidden,
+      name === "workers" || name === "decisions",
+    );
+  }
+  function resetBoardState() {
+    board.scrollLeft = 137;
+    board.scrollTop = 42;
+    card102Button.focus();
+  }
+  function checkBoardIntact(label: string) {
+    check(label + " planned", countOf("planned"), "1");
+    check(label + " waiting hidden", sectionKeys().includes("waiting"), false);
+    check(label + " done", countOf("done"), "0");
+    check(label + " snoozed label", byId("snoozed-open").textContent, "Snoozed 1");
+    check(label + " decisions count", byId("decisions-count").textContent, "0");
+    check(label + " workers badge", orphansCount(), "1");
+    check(label + " scrollLeft", board.scrollLeft, 137);
+    check(label + " scrollTop", board.scrollTop, 42);
+  }
+  const escapeKey = () => doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+
+  for (const from of peerNames) {
+    for (const to of peerNames) {
+      if (from === to) continue;
+      // The snoozed picker toggles on click, so do not reopen it when the
+      // previous switch already left it open.
+      if (onlyPeer() !== from) {
+        openPeer(from);
+        await flush();
+      }
+      checkOnlyPeer(from);
+      openPeer(to);
+      await flush();
+      checkOnlyPeer(to);
+      console.log("STEP switch " + from + "-to-" + to);
+    }
+  }
+  console.log("STEP peer-matrix all-twelve");
+
+  resetBoardState();
+  openPeer("workers");
+  await flush();
+  checkOnlyPeer("workers");
+  byId("orphans-close").dispatchEvent(click);
+  await flush();
+  check("workers close board", byId("board").hidden, false);
+  checkBoardIntact("workers-close");
+  check("workers close focus", (doc.activeElement as FakeElement | null)?.closest(".card")?.dataset.id, "itm_102");
+  console.log("STEP workers-close restore");
+
+  resetBoardState();
+  openPeer("workers");
+  await flush();
+  checkOnlyPeer("workers");
+  escapeKey();
+  await flush();
+  check("workers escape board", byId("board").hidden, false);
+  checkBoardIntact("workers-escape");
+  check("workers escape focus", (doc.activeElement as FakeElement | null)?.closest(".card")?.dataset.id, "itm_102");
+  console.log("STEP workers-escape restore");
+
+  resetBoardState();
+  openPeer("decisions");
+  await flush();
+  checkOnlyPeer("decisions");
+  byId("decisions-close").dispatchEvent(click);
+  await flush();
+  check("decisions close board", byId("board").hidden, false);
+  checkBoardIntact("decisions-close");
+  check("decisions close focus", (doc.activeElement as FakeElement | null)?.closest(".card")?.dataset.id, "itm_102");
+  console.log("STEP decisions-close restore");
+
+  resetBoardState();
+  openPeer("decisions");
+  await flush();
+  checkOnlyPeer("decisions");
+  escapeKey();
+  await flush();
+  check("decisions escape board", byId("board").hidden, false);
+  checkBoardIntact("decisions-escape");
+  check("decisions escape focus", (doc.activeElement as FakeElement | null)?.closest(".card")?.dataset.id, "itm_102");
+  console.log("STEP decisions-escape restore");
+
+  resetBoardState();
+  openPeer("snoozed");
+  await flush();
+  checkOnlyPeer("snoozed");
+  escapeKey();
+  await flush();
+  check("snoozed escape panel closed", byId("snoozed-panel").hidden, true);
+  check("snoozed escape focus button", doc.activeElement === byId("snoozed-open"), true);
+  checkBoardIntact("snoozed-escape");
+  console.log("STEP snoozed-escape restore");
+
+  resetBoardState();
+  openPeer("search");
+  await flush();
+  checkOnlyPeer("search");
+  escapeKey();
+  await flush();
+  check("search escape panel closed", byId("search-panel").hidden, true);
+  check("search escape focus input", doc.activeElement === byId("board-search"), true);
+  checkBoardIntact("search-escape");
+  console.log("STEP search-escape restore");
+
   console.log("DONE");
 } catch (error) {
   console.error(error instanceof Error ? error.stack : String(error));
@@ -954,6 +1122,24 @@ describe("header search and workers views through the real client entry", () => 
       expect(stdout).toContain("STEP peer workers-to-search");
       expect(stdout).toContain("STEP peer search-to-workers");
       expect(stdout).toContain("STEP peer-restore board-intact");
+      expect(stdout).toContain("STEP detail-close returns focus to row");
+      expect(stdout).toContain("STEP escape-close stays closed");
+      expect(stdout).toContain("STEP genuine-focus reopens");
+      expect(stdout).toContain("STEP switch workers-to-decisions");
+      expect(stdout).toContain("STEP switch decisions-to-workers");
+      expect(stdout).toContain("STEP switch decisions-to-search");
+      expect(stdout).toContain("STEP switch search-to-decisions");
+      expect(stdout).toContain("STEP switch decisions-to-snoozed");
+      expect(stdout).toContain("STEP switch snoozed-to-decisions");
+      expect(stdout).toContain("STEP switch search-to-snoozed");
+      expect(stdout).toContain("STEP switch snoozed-to-search");
+      expect(stdout).toContain("STEP peer-matrix all-twelve");
+      expect(stdout).toContain("STEP workers-close restore");
+      expect(stdout).toContain("STEP workers-escape restore");
+      expect(stdout).toContain("STEP decisions-close restore");
+      expect(stdout).toContain("STEP decisions-escape restore");
+      expect(stdout).toContain("STEP snoozed-escape restore");
+      expect(stdout).toContain("STEP search-escape restore");
       expect(stdout).toContain("DONE");
     } finally {
       await rm(dir, { recursive: true, force: true });
