@@ -179,6 +179,7 @@ function createFixtureItem(input: NewCardInput): number {
     closedAt: null,
     pr: null,
     questions: [],
+    wait: null,
   });
   fixtureCreatedDetails.set(uid, {
     id: uid,
@@ -204,6 +205,7 @@ function createFixtureItem(input: NewCardInput): number {
       changedAt,
     ),
     questions: [],
+    wait: null,
     version: 1,
     prs: [],
     links: [],
@@ -285,6 +287,17 @@ function alignedFixtureDetail(item: ItemDetail): ItemDetail {
   return {
     ...item,
     changedAt: cardAt,
+    wait:
+      item.wait === null
+        ? null
+        : {
+            ...item.wait,
+            startedAt: item.wait.startedAt === null ? null : item.wait.startedAt + shift,
+            automations: item.wait.automations.map((automation) => ({
+              ...automation,
+              wakesAt: automation.wakesAt === null ? null : automation.wakesAt + shift,
+            })),
+          },
     // Synthetic fixture uploads carry real upload times, not fixture times: shifting
     // them by the fixture delta would bury the newest entry at the bottom of history.
     history: item.history.map((entry) => ({

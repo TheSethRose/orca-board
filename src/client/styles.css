@@ -1962,3 +1962,34 @@ button {
   font-size: var(--text-meta);
   font-weight: 600;
 }
+
+/* What will end a wait: small muted meta lines on Waiting cards and in the wait section. */
+
+.card-wait-note,
+.card-wait {
+  margin: 0;
+  font-size: var(--text-meta);
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.card-wait time,
+.wait-line time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wait-line {
+  margin: 0;
+  font-size: var(--text-meta);
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.wait-note {
+  overflow-wrap: anywhere;
+}
+
+.wait-list {
+  margin-top: var(--space-1);
+}

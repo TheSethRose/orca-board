@@ -154,6 +154,7 @@ describe("parsePage", () => {
         closedAt: null,
         pr: { number: 12, url: "https://github.com/acme/web/pull/12" },
         questions: [],
+        wait: null,
       },
     ]);
   });
@@ -180,6 +181,7 @@ describe("parsePage edge cases", () => {
         closedAt: null,
         pr: null,
         questions: [],
+        wait: null,
       },
     ]);
   });
@@ -284,6 +286,7 @@ const item = (over: Partial<Item>): Item => ({
   ...over,
   description: over.description ?? null,
   snoozedUntil: over.snoozedUntil ?? null,
+  wait: over.wait ?? null,
 });
 
 describe("mergePages", () => {

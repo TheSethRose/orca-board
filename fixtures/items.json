@@ -30,8 +30,14 @@
               {
                 "question": "Which headline?",
                 "replies": [
-                  { "label": "Option A", "recommended": false },
-                  { "label": "Option B", "recommended": false }
+                  {
+                    "label": "Option A",
+                    "recommended": false
+                  },
+                  {
+                    "label": "Option B",
+                    "recommended": false
+                  }
                 ]
               }
             ]
@@ -245,7 +251,10 @@
                     "detail": "No server to patch",
                     "recommended": true
                   },
-                  { "label": "Small VPS", "recommended": false }
+                  {
+                    "label": "Small VPS",
+                    "recommended": false
+                  }
                 ]
               }
             ]
@@ -292,7 +301,11 @@
           "updatedAt": 1799989200000,
           "lastActivityAt": 1799989200000,
           "createdAt": 1799902800000,
-          "closedAt": null
+          "closedAt": null,
+          "wait": {
+            "text": "Waiting for the v2 draft review to come back.",
+            "at": 1799989200000
+          }
         },
         {
           "uid": "itm_203",
@@ -360,15 +373,31 @@
               {
                 "question": "Which tone should the launch copy use?",
                 "replies": [
-                  { "label": "Option A", "detail": "Short and direct", "recommended": true },
-                  { "label": "Option B", "detail": "Warm and friendly", "recommended": false }
+                  {
+                    "label": "Option A",
+                    "detail": "Short and direct",
+                    "recommended": true
+                  },
+                  {
+                    "label": "Option B",
+                    "detail": "Warm and friendly",
+                    "recommended": false
+                  }
                 ]
               },
               {
                 "question": "Where should it run first?",
                 "replies": [
-                  { "label": "Option A", "detail": "Homepage hero", "recommended": false },
-                  { "label": "Option B", "detail": "Email header", "recommended": true }
+                  {
+                    "label": "Option A",
+                    "detail": "Homepage hero",
+                    "recommended": false
+                  },
+                  {
+                    "label": "Option B",
+                    "detail": "Email header",
+                    "recommended": true
+                  }
                 ]
               }
             ]
@@ -402,9 +431,19 @@
                 "question": "Which channels should the announcement run on?",
                 "multi": true,
                 "replies": [
-                  { "label": "Email", "detail": "Weekly digest", "recommended": true },
-                  { "label": "Homepage banner", "recommended": false },
-                  { "label": "Social post", "recommended": false }
+                  {
+                    "label": "Email",
+                    "detail": "Weekly digest",
+                    "recommended": true
+                  },
+                  {
+                    "label": "Homepage banner",
+                    "recommended": false
+                  },
+                  {
+                    "label": "Social post",
+                    "recommended": false
+                  }
                 ]
               }
             ]
@@ -437,14 +476,26 @@
               {
                 "question": "When should the rollout start?",
                 "replies": [
-                  { "label": "Option A", "recommended": false },
-                  { "label": "Option B", "recommended": false }
+                  {
+                    "label": "Option A",
+                    "recommended": false
+                  },
+                  {
+                    "label": "Option B",
+                    "recommended": false
+                  }
                 ]
               },
               {
                 "replies": [
-                  { "label": "Option A", "recommended": false },
-                  { "label": "Option B", "recommended": false }
+                  {
+                    "label": "Option A",
+                    "recommended": false
+                  },
+                  {
+                    "label": "Option B",
+                    "recommended": false
+                  }
                 ]
               }
             ]
@@ -509,6 +560,103 @@
           "updatedAt": 1799999500000,
           "lastActivityAt": 1799999500000,
           "createdAt": 1799910400000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_205",
+          "number": 205,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "title": "Publish the spring changelog",
+          "description": null,
+          "doneMeans": "Changelog is live on the site.",
+          "status": "waiting",
+          "wait": {
+            "text": "Waiting for the release notes review to come back.",
+            "at": 1799992000000
+          },
+          "links": [
+            {
+              "kind": "automation",
+              "ref": "fake-wait-check",
+              "name": "Changelog check-back",
+              "active": true,
+              "wakesAt": 1800080000000
+            },
+            {
+              "kind": "automation",
+              "ref": "fake-paused-check",
+              "name": "Paused changelog ping",
+              "active": false,
+              "wakesAt": 1800090000000
+            }
+          ],
+          "updatedAt": 1799992000000,
+          "lastActivityAt": 1799992000000,
+          "createdAt": 1799902000000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_206",
+          "number": 206,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "title": "Watch for the billing webhook",
+          "description": null,
+          "doneMeans": "The billing webhook has fired and the receipts are reconciled.",
+          "status": "waiting",
+          "wait": {
+            "text": "Waiting for the billing webhook to fire.",
+            "at": 1799991000000
+          },
+          "links": [
+            {
+              "kind": "automation",
+              "ref": "fake-event-watch",
+              "name": "Billing webhook watch",
+              "active": true
+            }
+          ],
+          "updatedAt": 1799991000000,
+          "lastActivityAt": 1799991000000,
+          "createdAt": 1799911000000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_207",
+          "number": 207,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "title": "Parked until the legal check finishes",
+          "description": null,
+          "doneMeans": null,
+          "status": "waiting",
+          "wait": null,
+          "links": [],
+          "updatedAt": 1799990000000,
+          "lastActivityAt": 1799990000000,
+          "createdAt": 1799920000000,
           "closedAt": null
         }
       ]
@@ -594,7 +742,11 @@
           "updatedAt": 1799996700000,
           "lastActivityAt": 1799996700000,
           "createdAt": 1799910300000,
-          "closedAt": null
+          "closedAt": null,
+          "wait": {
+            "text": "Waiting for CI on the cache fix to finish.",
+            "at": 1799996700000
+          }
         },
         {
           "uid": "itm_303",
