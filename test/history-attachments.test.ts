@@ -13,7 +13,13 @@ import { FakeDocument, type FakeElement, findByClass } from "./fake-dom";
 // src/client/detail.ts reads its dialog elements at import time. Give it a fake
 // document first, then drive the real row builder it exports.
 const doc = new FakeDocument();
-for (const id of ["detail", "detail-title", "detail-body", "detail-close"]) {
+const dialog = doc.register("detail", doc.createElement("div"));
+(dialog as unknown as { api: { open: () => void } }).api = {
+  open: () => {
+    dialog.open = true;
+  },
+};
+for (const id of ["detail-title", "detail-body", "detail-close"]) {
   doc.register(id, doc.createElement("div"));
 }
 const globals = globalThis as { document?: unknown };
