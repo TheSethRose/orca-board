@@ -181,6 +181,34 @@ describe("parseChiefHomeChatId", () => {
     expect(parseChiefHomeChatId(stdout)).toBe("first-home");
   });
 
+  test("the legacy fallback skips closed and archived home chats", () => {
+    const stdout = JSON.stringify({
+      ok: true,
+      result: {
+        chats: [
+          { id: "closed-home", home: true, closed: true },
+          { id: "archived-home", home: true, archived: true },
+          { id: "busy-chat", home: false },
+          { id: "open-home", home: true, closed: false },
+        ],
+      },
+    });
+    expect(parseChiefHomeChatId(stdout)).toBe("open-home");
+  });
+
+  test("the legacy fallback fails when every home chat is closed or archived", () => {
+    const stdout = JSON.stringify({
+      ok: true,
+      result: {
+        chats: [
+          { id: "closed-home", home: true, closed: true },
+          { id: "archived-home", home: true, archived: true },
+        ],
+      },
+    });
+    expect(() => parseChiefHomeChatId(stdout)).toThrow(CreateFailedError);
+  });
+
   test("an ok:false envelope is a definite failure carrying its message", async () => {
     const stdout = JSON.stringify({ ok: false, error: { message: "no chats here" } });
     try {
@@ -272,6 +300,52 @@ describe("createChiefItem", () => {
     expect(detail).not.toContain("my details");
     expect((error as CreateFailedError).stage).toBe("item add");
     expect((error as CreateFailedError).exitCode).toBe(1);
+  });
+
+  test("an uppercase-scheme URL in stderr is redacted", async () => {
+    const { run } = fakeRunner({
+      stdout: "",
+      code: 1,
+      stderr: "see HTTP://EXAMPLE.TEST/secret now",
+    });
+    const error = await createChiefItem(run, { title: "CardOne", details: "" }).catch(
+      (caught: unknown) => caught,
+    );
+    expect((error as CreateFailedError).detail).toBe("see [url] now");
+  });
+
+  test("a title contained in a URL leaves no part of that URL behind", async () => {
+    const { run } = fakeRunner({
+      stdout: "",
+      code: 1,
+      stderr: "go http://x.test/secret/path end",
+    });
+    const error = await createChiefItem(run, { title: "secret", details: "" }).catch(
+      (caught: unknown) => caught,
+    );
+    const detail = (error as CreateFailedError).detail ?? "";
+    expect(detail).toBe("go [redacted] end");
+    expect(detail).not.toContain("http");
+    expect(detail).not.toContain("x.test");
+    expect(detail).not.toContain("secret");
+    expect(detail).not.toContain("/path");
+  });
+
+  test("a sensitive value spanning a URL token is fully redacted", async () => {
+    const { run } = fakeRunner({
+      stdout: "",
+      code: 1,
+      stderr: "fail alpha http://x.test/y omega done",
+    });
+    const error = await createChiefItem(run, {
+      title: "T",
+      details: "alpha http://x.test/y omega",
+    }).catch((caught: unknown) => caught);
+    const detail = (error as CreateFailedError).detail ?? "";
+    expect(detail).toBe("fail [redacted] done");
+    expect(detail).not.toContain("alpha");
+    expect(detail).not.toContain("omega");
+    expect(detail).not.toContain("x.test");
   });
 
   test("a spawn failure carries only the safe error code and the spawn stage", async () => {

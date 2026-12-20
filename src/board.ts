@@ -230,6 +230,22 @@ export function parseDoneClear(value: string | null, now: number): DoneClearStat
   return checkedDoneClear(data.at, data.ids, now);
 }
 
+/**
+ * Builds the clear state for a Clear click from the Done card ids rendered at that
+ * moment, keeping any ids from an earlier clear. Rendered ids are the ones on screen,
+ * even when a card has just crossed the 24-hour boundary since the last render.
+ */
+export function doneClearAt(
+  at: number,
+  renderedIds: readonly string[],
+  previous?: DoneClearState | null,
+): DoneClearState {
+  return {
+    at,
+    ids: [...new Set([...(previous?.ids ?? []), ...renderedIds.filter((id) => id !== "")])],
+  };
+}
+
 export function columnFor(status: Status): ColumnKey | null {
   return status === "canceled" ? null : status;
 }

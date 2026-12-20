@@ -8,6 +8,7 @@ import {
   type ColumnKey,
   cardNumberLabel,
   type DoneClearState,
+  doneClearAt,
   type Item,
   type ItemsResponse,
   itemLabel,
@@ -188,12 +189,12 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
     ["Clear"],
   );
   clear.addEventListener("click", () => {
-    const now = Date.now();
-    const shown = buildBoard(items, { now, bots, doneClear })
-      .columns.find((c) => c.key === "done")
-      ?.items.map((i) => i.id);
-    const ids = [...new Set([...(doneClear?.ids ?? []), ...(shown ?? [])])];
-    doneClear = { at: now, ids };
+    // Capture the ids actually rendered, not a recomputation at click time: a rendered
+    // card may have just crossed the 24-hour boundary since the last render.
+    const rendered = [...boardEl.querySelectorAll<HTMLElement>('section[data-key="done"] .card')]
+      .map((card) => card.dataset.id ?? "")
+      .filter((id) => id !== "");
+    doneClear = doneClearAt(Date.now(), rendered, doneClear);
     writeLocal(DONE_CLEARED_KEY, JSON.stringify(doneClear));
     if (loadedAt !== null) renderColumns();
   });

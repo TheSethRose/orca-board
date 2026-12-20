@@ -64,16 +64,39 @@ export class CreateFailedError extends Error {
 const DETAIL_LIMIT = 500;
 
 /**
- * Makes CLI error text safe for one log line: exact secret values and URL-like tokens
- * are replaced, all whitespace (newlines included) collapses to single spaces, and
- * the length cap still applies.
+ * Makes CLI error text safe for one log line. Spans are found in the original text
+ * first (URL-like tokens, matched case-insensitively, and exact secret values),
+ * overlapping spans merge, and each merged span is replaced once, so a secret inside
+ * or across a URL cannot leave part of the URL behind. Whitespace (newlines included)
+ * then collapses to single spaces and the length cap applies.
  */
 function sanitizeDetail(text: string, secrets: readonly string[] = []): string | undefined {
-  let out = text;
-  for (const secret of secrets) {
-    if (secret) out = out.split(secret).join("[redacted]");
+  const spans: { start: number; end: number; secret: boolean }[] = [];
+  for (const match of text.matchAll(/https?:\/\/\S+/gi)) {
+    spans.push({ start: match.index, end: match.index + match[0].length, secret: false });
   }
-  out = out.replace(/https?:\/\/\S+/g, "[url]");
+  for (const secret of secrets) {
+    if (!secret) continue;
+    for (let at = text.indexOf(secret); at !== -1; at = text.indexOf(secret, at + 1)) {
+      spans.push({ start: at, end: at + secret.length, secret: true });
+    }
+  }
+  spans.sort((a, b) => a.start - b.start || a.end - b.end);
+  let out = "";
+  let cursor = 0;
+  for (let i = 0; i < spans.length; ) {
+    const merged = { ...(spans[i] as { start: number; end: number; secret: boolean }) };
+    i++;
+    while (i < spans.length && (spans[i] as { start: number }).start <= merged.end) {
+      const next = spans[i] as { start: number; end: number; secret: boolean };
+      merged.end = Math.max(merged.end, next.end);
+      merged.secret = merged.secret || next.secret;
+      i++;
+    }
+    out += text.slice(cursor, merged.start) + (merged.secret ? "[redacted]" : "[url]");
+    cursor = merged.end;
+  }
+  out += text.slice(cursor);
   const collapsed = out.replace(/\s+/g, " ").trim();
   if (!collapsed) return undefined;
   return collapsed.slice(0, DETAIL_LIMIT).trimEnd() || undefined;
@@ -214,16 +237,11 @@ export function parseChiefHomeChatId(stdout: string, secrets: readonly string[] 
       : [];
   const usableId = (chat: unknown): chat is Raw =>
     isObject(chat) && typeof chat.id === "string" && chat.id.trim() !== "";
+  const openChat = (chat: Raw): boolean => chat.closed !== true && chat.archived !== true;
   const hasHomeOf = chats.some((chat) => isObject(chat) && "homeOf" in chat);
   const picked = hasHomeOf
-    ? chats.find(
-        (chat): chat is Raw =>
-          usableId(chat) &&
-          chat.homeOf === "owner" &&
-          chat.closed !== true &&
-          chat.archived !== true,
-      )
-    : chats.find((chat): chat is Raw => usableId(chat) && chat.home === true);
+    ? chats.find((chat): chat is Raw => usableId(chat) && chat.homeOf === "owner" && openChat(chat))
+    : chats.find((chat): chat is Raw => usableId(chat) && chat.home === true && openChat(chat));
   if (!picked || typeof picked.id !== "string") return fail();
   return picked.id;
 }

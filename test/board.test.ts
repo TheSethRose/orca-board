@@ -3,6 +3,7 @@ import {
   buildBoard,
   cardNumberLabel,
   columnFor,
+  doneClearAt,
   type Item,
   itemLabel,
   mergePages,
@@ -508,6 +509,26 @@ describe("parseDoneClear", () => {
       { now, doneClear: parseDoneClear(stored, now) },
     );
     expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual(["c"]);
+  });
+
+  test("doneClearAt stores rendered ids even when a card just crossed the 24-hour boundary", () => {
+    const HOUR = 3_600_000;
+    // At the click moment this card is already over 24 hours old, so recomputing the
+    // board then would miss it. It was rendered, so the stored set must contain it.
+    const crossed = item({
+      id: "crossed",
+      status: "done",
+      closedAt: now - 25 * HOUR,
+      changedAt: now - 25 * HOUR,
+    });
+    const state = doneClearAt(now, ["crossed", "crossed", ""], {
+      at: now - 2 * HOUR,
+      ids: ["earlier", "crossed"],
+    });
+    expect(state).toEqual({ at: now, ids: ["earlier", "crossed"] });
+    expect(state.ids).toContain(crossed.id);
+    const board = buildBoard([crossed], { now, doneClear: state });
+    expect(board.columns.find((c) => c.key === "done")?.items).toEqual([]);
   });
 
   test("accepts a clear time within a minute in the future", () => {
