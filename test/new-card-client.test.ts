@@ -207,6 +207,7 @@ describe("new card form", () => {
     expect(world.doneMeans.value).toBe("Atlas routes it and links the work");
 
     world.doneMeans.value = "  Atlas ships it when checks pass  ";
+    fire(world.doneMeans, "input");
     world.bot.value = "Chief";
     fire(world.bot, "change");
     // Edited done-means is the user's text now: a bot change leaves it alone.
@@ -289,6 +290,106 @@ describe("new card form", () => {
     expect(keyOf(calls[0] as SentBody)).not.toBe("");
     expect(keyOf(calls[1] as SentBody)).toBe(keyOf(calls[0] as SentBody));
     expect(calls[1]).toEqual(calls[0]);
+  });
+
+  test("done-means typed back to the exact default still counts as edited and survives a bot change", async () => {
+    const { calls, fetchFn } = recordingFetch(() => ({
+      status: 201,
+      json: { ok: true, number: 6, title: "Typed back", woken: true, bot: "Atlas" },
+    }));
+    const world = makeWorld(fetchFn);
+    open(world);
+    // Untouched, the field follows the bot's default wording.
+    world.bot.value = "Atlas";
+    fire(world.bot, "input");
+    expect(world.doneMeans.value).toBe("Atlas routes it and links the work");
+
+    // The user types custom text, then deletes it back to that exact default text.
+    world.doneMeans.value = "My own finish line";
+    fire(world.doneMeans, "input");
+    world.doneMeans.value = "Atlas routes it and links the work";
+    fire(world.doneMeans, "input");
+
+    // Even though the text again equals a default, it was typed: a bot change
+    // must not overwrite it with the new bot's default sentence.
+    world.bot.value = "Chief";
+    fire(world.bot, "change");
+    expect(world.doneMeans.value).toBe("Atlas routes it and links the work");
+
+    world.title.value = "Typed back";
+    submit(world);
+    await waitFor(() => world.saved.length === 1, "saved notice");
+    // The text as entered is what is sent.
+    expect(calls[0]?.doneMeans).toBe("Atlas routes it and links the work");
+    expect(calls[0]?.bot).toBe("Chief");
+  });
+
+  test("an edited draft after a lost reply warns first and only then saves under a fresh key", async () => {
+    const { calls, fetchFn } = recordingFetch((_body, call) =>
+      call === 1
+        ? "throw"
+        : {
+            status: 201,
+            json: { ok: true, number: 5, title: "Edited retry", woken: true, bot: "Chief" },
+          },
+    );
+    const world = makeWorld(fetchFn);
+    open(world);
+    world.title.value = "Edited retry";
+    world.doneMeans.value = "First wording";
+    fire(world.doneMeans, "input");
+    submit(world);
+    await waitFor(() => world.error.textContent.includes("not reachable"), "reachability error");
+    const firstKey = keyOf(calls[0] as SentBody);
+    expect(firstKey).not.toBe("");
+
+    // Editing the draft and submitting must not silently reuse the old key:
+    // the form warns that the previous save is unconfirmed and sends nothing.
+    world.doneMeans.value = "Second wording";
+    fire(world.doneMeans, "input");
+    submit(world);
+    await waitFor(
+      () => world.error.textContent.includes("could not be confirmed"),
+      "edited draft warning",
+    );
+    expect(world.error.textContent).toContain("Check the board");
+    await Bun.sleep(30);
+    expect(calls).toHaveLength(1);
+    expect(world.saved).toEqual([]);
+
+    // The explicit second submit saves the edited draft as a new card, fresh key.
+    submit(world);
+    await waitFor(() => world.saved.length === 1, "saved notice");
+    expect(calls).toHaveLength(2);
+    expect(keyOf(calls[1] as SentBody)).not.toBe(firstKey);
+    expect(calls[1]?.doneMeans).toBe("Second wording");
+    expect(world.saved).toEqual(["Saved for Chief. Chief has been woken."]);
+  });
+
+  test("a draft edited back to the sent fields after a lost reply retries under the same key at once", async () => {
+    const { calls, fetchFn } = recordingFetch((_body, call) =>
+      call === 1
+        ? "throw"
+        : {
+            status: 201,
+            json: { ok: true, number: 5, title: "Reverted retry", woken: false, bot: "Chief" },
+          },
+    );
+    const world = makeWorld(fetchFn);
+    open(world);
+    world.title.value = "Reverted retry";
+    submit(world);
+    await waitFor(() => world.error.textContent.includes("not reachable"), "reachability error");
+    const firstKey = keyOf(calls[0] as SentBody);
+
+    world.doneMeans.value = "Something else";
+    fire(world.doneMeans, "input");
+    world.doneMeans.value = NEW_CARD_CHIEF_DONE_MEANS;
+    fire(world.doneMeans, "input");
+    submit(world);
+    await waitFor(() => world.saved.length === 1, "saved notice");
+    expect(calls).toHaveLength(2);
+    expect(keyOf(calls[1] as SentBody)).toBe(firstKey);
   });
 
   test("an unknown bot shows the server refusal, saves nothing, and the corrected save gets a fresh key", async () => {

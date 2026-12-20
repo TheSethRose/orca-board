@@ -220,6 +220,14 @@ async function runCreateCall(
     return await run(args, undefined, env);
   } catch (error) {
     if (error instanceof CliError) {
+      // A write that times out after printing a success reply is uncertain, not
+      // a definite failure: the item may already exist, so a retry under the
+      // same save key must repeat this outcome instead of writing again. A
+      // timeout with no success output (or a refusal reply) made nothing we
+      // know of and stays a definite, retryable failure.
+      if (error.code === "timeout" && stage === "item add" && indicatesSuccess(error.stdout)) {
+        throw new CreateUncertainError(UNCERTAIN_MESSAGE);
+      }
       const spawn =
         error.code !== undefined && error.code !== "timeout" && error.code !== "canceled";
       throw new CreateFailedError(message, {
@@ -238,6 +246,21 @@ async function runCreateCall(
 export class CreateUncertainError extends Error {}
 
 const UNCERTAIN_MESSAGE = "The Orca CLI reply could not be read after the item was created.";
+
+/**
+ * Whether output collected before a CLI timeout shows a success reply: a JSON
+ * envelope with `ok: true`. An `ok: false` refusal, partial text, or no output
+ * at all is not success evidence.
+ */
+function indicatesSuccess(stdout: string | undefined): boolean {
+  if (!stdout) return false;
+  try {
+    const data: unknown = JSON.parse(stdout);
+    return isObject(data) && data.ok === true;
+  } catch {
+    return false;
+  }
+}
 
 /** A usable item number: an explicit positive safe integer, nothing else. */
 function itemNumber(value: unknown): number | null {

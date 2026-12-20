@@ -427,6 +427,53 @@ describe("createChiefItem", () => {
     expect((error as CreateFailedError).detail).toBe("timeout");
   });
 
+  test("a timed-out item add that printed a success reply is uncertain, not a definite failure", async () => {
+    const run: Runner = async (args) => {
+      if (args[1] === "chats") {
+        return { stdout: chiefChats("chief-home-session"), stderr: "", code: 0 };
+      }
+      throw new CliError("The Orca CLI did not answer within 20s.", "timeout", created(55));
+    };
+    await expect(createChiefItem(run, { title: "T", details: "" })).rejects.toThrow(
+      CreateUncertainError,
+    );
+  });
+
+  test("a timed-out item add that printed a success envelope without a number is uncertain", async () => {
+    const run: Runner = async (args) => {
+      if (args[1] === "chats") {
+        return { stdout: chiefChats("chief-home-session"), stderr: "", code: 0 };
+      }
+      throw new CliError(
+        "The Orca CLI did not answer within 20s.",
+        "timeout",
+        JSON.stringify({ ok: true, result: {} }),
+      );
+    };
+    await expect(createChiefItem(run, { title: "T", details: "" })).rejects.toThrow(
+      CreateUncertainError,
+    );
+  });
+
+  test("a timed-out item add that printed a refusal stays a definite failure", async () => {
+    const run: Runner = async (args) => {
+      if (args[1] === "chats") {
+        return { stdout: chiefChats("chief-home-session"), stderr: "", code: 0 };
+      }
+      throw new CliError(
+        "The Orca CLI did not answer within 20s.",
+        "timeout",
+        JSON.stringify({ ok: false, error: { message: "nope" } }),
+      );
+    };
+    const error = await createChiefItem(run, { title: "T", details: "" }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(CreateFailedError);
+    expect((error as CreateFailedError).stage).toBe("item add");
+    expect((error as CreateFailedError).detail).toBe("timeout");
+  });
+
   test("stderr detail is capped in length", async () => {
     const { run } = fakeRunner({ stdout: "", code: 1, stderr: "x".repeat(600) });
     const error = await createChiefItem(run, { title: "T", details: "" }).catch(
@@ -972,6 +1019,61 @@ async function writeMaybeSavedOrca(dir: string): Promise<{ cli: string }> {
   return { cli };
 }
 
+/**
+ * A fake `orca` whose first item add hangs: with `firstPrintsSuccess` it prints the created
+ * reply first, otherwise it prints nothing. Later item adds answer at once. Records every call.
+ */
+async function writeHangingAddOrca(
+  dir: string,
+  opts: { firstPrintsSuccess: boolean },
+): Promise<{ cli: string; argsFile: string; addCount: () => Promise<number> }> {
+  const argsFile = join(dir, "orca-args.txt");
+  const counterFile = join(dir, "add-count.txt");
+  await writeFile(argsFile, "");
+  await writeFile(counterFile, "0");
+  const cli = join(dir, "fake-orca");
+  await writeFile(
+    cli,
+    [
+      "#!/bin/sh",
+      `printf '%s\\n' "$@" >> '${argsFile}'`,
+      `printf '%s\\n' '---' >> '${argsFile}'`,
+      'case " $* " in',
+      '  *" item add "*)',
+      `    [ "$ORCA_AGENT_SESSION_ID" = "chief-home-session" ] || [ "$ORCA_AGENT_SESSION_ID" = "atlas-home-session" ] || { printf '%s\\n' 'missing caller session' >&2; exit 42; }`,
+      `    n=$(cat '${counterFile}' 2>/dev/null || echo 0)`,
+      "    n=$((n + 1))",
+      `    printf '%s' "$n" > '${counterFile}'`,
+      '    if [ "$n" = "1" ]; then',
+      ...(opts.firstPrintsSuccess ? [`    printf '%s\\n' '${created(777)}'`] : []),
+      "      sleep 10",
+      "    fi",
+      `    printf '%s\\n' '${created(777)}'`,
+      "    ;;",
+      '  *"bot chats"*)',
+      "    sid=chief-home-session",
+      '    case " $* " in *"--bot Atlas"*) sid=atlas-home-session ;; esac',
+      `    printf '{"ok":true,"result":{"chats":[{"id":"%s","home":true,"homeOf":"owner","closed":false}]}}\\n' "$sid"`,
+      "    ;;",
+      '  *"bot list"*)',
+      `    printf '%s\\n' '{"ok":true,"result":{"bots":[{"name":"Chief"},{"name":"Atlas"}]}}'`,
+      "    ;;",
+      "  *)",
+      `    printf '%s\\n' '{"ok":true,"result":{"items":[]}}'`,
+      "    ;;",
+      "esac",
+      "",
+    ].join("\n"),
+  );
+  await chmod(cli, 0o755);
+  return {
+    cli,
+    argsFile,
+    addCount: async () =>
+      Number.parseInt(await readFile(counterFile, "utf8").catch(() => "0"), 10) || 0,
+  };
+}
+
 async function waitForFile(path: string, timeoutMs = 8_000): Promise<void> {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
@@ -1217,6 +1319,107 @@ describe("POST /api/items with a stubbed orca executable", () => {
       expect(after.items[0].title).toBe("Maybe saved");
       expect(after.items[0].owner).toBe("Chief");
       expect(after.items[0].number).toBe(880);
+    } finally {
+      stub.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a timed-out write with success output is remembered as uncertain and never writes twice", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-"));
+    const seen: unknown[] = [];
+    const stub = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        seen.push(await req.json().catch(() => null));
+        return new Response(null, { status: 200 });
+      },
+    });
+    try {
+      const { cli, addCount } = await writeHangingAddOrca(dir, { firstPrintsSuccess: true });
+      const wakeFile = join(dir, "wake-url");
+      await writeFile(wakeFile, `http://127.0.0.1:${stub.port}/fake-wake`);
+      const board = await startBoard({
+        ORCA_CLI: cli,
+        ORCA_BOARD_WAKE_URL_FILE: wakeFile,
+        ORCA_CLI_TIMEOUT_MS: "500",
+      });
+      const payload = {
+        title: "Hanging save",
+        details: "",
+        bot: "Atlas",
+        doneMeans: "Atlas ships it",
+        idempotencyKey: "hang-success-key",
+      };
+      const first = await postCard(board, payload);
+      expect(first.status).toBe(502);
+      expect(JSON.parse(first.body)).toEqual({
+        ok: false,
+        error: "This card may already have been saved. Check the board before trying again.",
+        code: "uncertain",
+      });
+      expect(await addCount()).toBe(1);
+
+      const retry = await postCard(board, payload);
+      expect(retry.status).toBe(502);
+      expect(JSON.parse(retry.body)).toEqual(JSON.parse(first.body));
+      // The retry repeated the uncertain outcome: no second item, no wake.
+      expect(await addCount()).toBe(1);
+      expect(seen).toEqual([]);
+    } finally {
+      stub.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a timed-out write with no output is a definite failure the same key may retry", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-"));
+    const seen: unknown[] = [];
+    const stub = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        seen.push(await req.json().catch(() => null));
+        return new Response(null, { status: 200 });
+      },
+    });
+    try {
+      const { cli, addCount } = await writeHangingAddOrca(dir, { firstPrintsSuccess: false });
+      const wakeFile = join(dir, "wake-url");
+      await writeFile(wakeFile, `http://127.0.0.1:${stub.port}/fake-wake`);
+      const board = await startBoard({
+        ORCA_CLI: cli,
+        ORCA_BOARD_WAKE_URL_FILE: wakeFile,
+        ORCA_CLI_TIMEOUT_MS: "500",
+      });
+      const payload = {
+        title: "Silent hang save",
+        details: "",
+        bot: "Atlas",
+        doneMeans: "Atlas ships it",
+        idempotencyKey: "hang-silent-key",
+      };
+      const first = await postCard(board, payload);
+      expect(first.status).toBe(502);
+      expect(JSON.parse(first.body)).toEqual({
+        ok: false,
+        error: "Could not save the card. Try again.",
+      });
+      expect(await addCount()).toBe(1);
+
+      const retry = await postCard(board, payload);
+      expect(retry.status).toBe(201);
+      expect(JSON.parse(retry.body)).toEqual({
+        ok: true,
+        number: 777,
+        title: "Silent hang save",
+        woken: true,
+        bot: "Atlas",
+      });
+      // Nothing was remembered, so the retry wrote for real: one more add, one Atlas wake.
+      expect(await addCount()).toBe(2);
+      expect(seen).toEqual([{ bot: "Atlas", number: 777, title: "Silent hang save" }]);
     } finally {
       stub.stop(true);
       await rm(dir, { recursive: true, force: true });

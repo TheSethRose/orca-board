@@ -42,6 +42,20 @@ export interface NewCardDeps extends NewCardElements {
   makeKey?: () => string;
 }
 
+/** The fields as sent in one save body, minus the key itself. */
+interface SentFields {
+  title: string;
+  details: string;
+  bot: string;
+  doneMeans: string;
+}
+
+function sameFields(a: SentFields, b: SentFields): boolean {
+  return (
+    a.title === b.title && a.details === b.details && a.bot === b.bot && a.doneMeans === b.doneMeans
+  );
+}
+
 function makeSaveKey(): string {
   const cryptoObject = globalThis.crypto;
   if (cryptoObject?.randomUUID) return cryptoObject.randomUUID();
@@ -72,6 +86,13 @@ function makeSaveKey(): string {
  * or 409) or a successful save clears the key: the next submit, and the next
  * time the form opens, starts with a fresh one. Closing the form also clears
  * it, since reopening is a new form session.
+ *
+ * A key stays tied to the exact fields it was first sent with. If the reply
+ * was lost and the draft is edited before retrying, resubmitting does not
+ * silently reuse the key (the server would refuse it as a different card
+ * under the same key). The form first says the previous save is unconfirmed,
+ * and only an explicit second submit saves the edited draft as a new card
+ * under a fresh key. Retrying the unchanged draft reuses the key as before.
  */
 export function createNewCard(deps: NewCardDeps) {
   const lockable: HTMLElement[] = [
@@ -87,7 +108,17 @@ export function createNewCard(deps: NewCardDeps) {
 
   let saving = false;
   let pendingKey: string | null = null;
-  let prefilledDoneMeans = NEW_CARD_CHIEF_DONE_MEANS;
+  /** The exact fields the pending key was first sent with, or null when no key is pending. */
+  let pendingFields: SentFields | null = null;
+  /** True between the edited-draft warning and the explicit confirming submit. */
+  let confirmEditedSave = false;
+  /**
+   * Whether the user has typed in the done-means field since the form last seeded it.
+   * Set only by user input and cleared only when the form reseeds for a fresh card,
+   * never inferred from the text: text typed back to the exact default still counts
+   * as edited and is never overwritten by a bot change.
+   */
+  let doneMeansEdited = false;
 
   /** Locks every control while a save runs, so the dialog cannot be dismissed mid-save. */
   function setLocked(locked: boolean) {
@@ -145,29 +176,39 @@ export function createNewCard(deps: NewCardDeps) {
 
   function resetBotAndDoneMeans() {
     deps.bot.value = NEW_CARD_DEFAULT_BOT;
-    prefilledDoneMeans = NEW_CARD_CHIEF_DONE_MEANS;
-    deps.doneMeans.value = prefilledDoneMeans;
+    doneMeansEdited = false;
+    deps.doneMeans.value = NEW_CARD_CHIEF_DONE_MEANS;
+  }
+
+  /** Drops the pending key, its sent-fields snapshot, and any edited-save confirmation. */
+  function clearPendingSave() {
+    pendingKey = null;
+    pendingFields = null;
+    confirmEditedSave = false;
   }
 
   /**
    * Follows the bot with fresh default done-means wording, but only while the
-   * field still holds the wording this form put there. Edited or cleared text
-   * belongs to the user and is never overwritten.
+   * user has not typed in the field since it was seeded. Edited or cleared text
+   * belongs to the user and is never overwritten, even when the edited text
+   * happens to read exactly like a default.
    */
   function followBotWithDoneMeans(commit: boolean) {
-    if (deps.doneMeans.value !== prefilledDoneMeans) return;
+    if (doneMeansEdited) return;
     if (!commit && canonicalBot(deps.bot.value) === null && deps.bot.value.trim() !== "") return;
-    prefilledDoneMeans = defaultDoneMeans(deps.bot.value);
-    deps.doneMeans.value = prefilledDoneMeans;
+    deps.doneMeans.value = defaultDoneMeans(deps.bot.value);
   }
 
+  deps.doneMeans.addEventListener("input", () => {
+    doneMeansEdited = true;
+  });
   deps.bot.addEventListener("input", () => followBotWithDoneMeans(false));
   deps.bot.addEventListener("change", () => followBotWithDoneMeans(true));
 
   deps.openButton.addEventListener("click", () => {
     showError(null);
     // Opening is a new form session: a fresh key, and the defaults again.
-    pendingKey = null;
+    clearPendingSave();
     refreshBotOptions();
     resetBotAndDoneMeans();
     if (!deps.dialog.open) deps.dialog.api.open();
@@ -175,7 +216,7 @@ export function createNewCard(deps: NewCardDeps) {
 
   deps.cancel.addEventListener("click", () => {
     if (!saving) {
-      pendingKey = null;
+      clearPendingSave();
       deps.dialog.api.close();
     }
   });
@@ -185,7 +226,7 @@ export function createNewCard(deps: NewCardDeps) {
       event.preventDefault();
       event.stopPropagation();
     } else {
-      pendingKey = null;
+      clearPendingSave();
     }
   });
 
@@ -198,7 +239,36 @@ export function createNewCard(deps: NewCardDeps) {
       deps.title.focus();
       return;
     }
-    pendingKey ??= deps.makeKey?.() ?? makeSaveKey();
+    const fields: SentFields = {
+      title,
+      details: deps.details.value,
+      bot: deps.bot.value.trim(),
+      doneMeans: deps.doneMeans.value,
+    };
+    if (pendingKey !== null && pendingFields !== null && !sameFields(fields, pendingFields)) {
+      // The draft changed after a save whose reply was lost. Sending it under
+      // the old key would be refused as a different card under the same key,
+      // so the first submit only warns; an explicit second submit saves this
+      // edited draft as a new card under a fresh key.
+      if (!confirmEditedSave) {
+        confirmEditedSave = true;
+        showError(
+          "The previous save could not be confirmed, so that card may already be on the board. " +
+            "Check the board before saving a changed copy. " +
+            "Save again to save this edited draft as a new card.",
+        );
+        return;
+      }
+      pendingKey = deps.makeKey?.() ?? makeSaveKey();
+      pendingFields = fields;
+      confirmEditedSave = false;
+    } else {
+      confirmEditedSave = false;
+      if (pendingKey === null) {
+        pendingKey = deps.makeKey?.() ?? makeSaveKey();
+        pendingFields = fields;
+      }
+    }
     const idempotencyKey = pendingKey;
     saving = true;
     setLocked(true);
@@ -208,13 +278,7 @@ export function createNewCard(deps: NewCardDeps) {
       const init: RequestInit = {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          title,
-          details: deps.details.value,
-          bot: deps.bot.value.trim(),
-          doneMeans: deps.doneMeans.value,
-          idempotencyKey,
-        }),
+        body: JSON.stringify({ ...fields, idempotencyKey }),
         cache: "no-store",
       };
       const response = deps.fetchFn
@@ -226,7 +290,7 @@ export function createNewCard(deps: NewCardDeps) {
         // or next save gets a fresh key instead of reusing this one. A 409 means
         // this key already saved a different card: show the refusal once, refresh
         // the board behind the form, and never retry it on its own.
-        if (response.status === 400 || response.status === 409) pendingKey = null;
+        if (response.status === 400 || response.status === 409) clearPendingSave();
         showError(
           body && !body.ok
             ? body.error
@@ -239,7 +303,7 @@ export function createNewCard(deps: NewCardDeps) {
         }
         return;
       }
-      pendingKey = null;
+      clearPendingSave();
       const enteredBot = deps.bot.value.trim();
       deps.form.reset();
       deps.title.value = "";
