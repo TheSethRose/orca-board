@@ -325,8 +325,9 @@ export function openImageView(src: string, name: string, trigger: HTMLElement) {
 
 /**
  * One history comment's attachments, as escaped text and safe attributes only: images as
- * thumbnails sourced from the read endpoint (the file name is the alt text), other files
- * as a download row with the file name and its size when known.
+ * thumbnails sourced from the read endpoint with the file name as visible text beside the
+ * thumbnail (and as its alt text), other files as a download row with the file name and
+ * its size when known. Names are text nodes only, never markup.
  */
 export function renderAttachments(
   uid: string,
@@ -341,11 +342,14 @@ export function renderAttachments(
       ]);
       thumb.setAttribute("aria-label", `View ${view.name} full size`);
       thumb.addEventListener("click", () => openImageView(view.href, view.name, thumb));
-      container.append(thumb);
+      const name = el("span", { className: "attachment-image-name", title: view.name }, [
+        view.name,
+      ]);
+      container.append(el("div", { className: "attachment-image" }, [thumb, name]));
     } else {
       const row = el("a", { className: "attachment-file", href: view.href }, [
         icon(FILE_ICON, "attachment-file-icon", "sm"),
-        el("span", { className: "attachment-file-name" }, [view.name]),
+        el("span", { className: "attachment-file-name", title: view.name }, [view.name]),
       ]);
       row.setAttribute("download", view.name);
       if (view.sizeLabel !== null) {
