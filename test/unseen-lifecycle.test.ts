@@ -22,22 +22,37 @@ const previous = {
   getComputedStyle: globals.getComputedStyle,
   HTMLElement: globals.HTMLElement,
 };
-const doc = new FakeDocument();
-
-const dialog = doc.register("detail", doc.createElement("ui-dialog"));
-const content = doc.createElement("div");
-content.setAttribute("data-slot", "dialog-content");
-dialog.append(content);
-const title = doc.register("detail-title", doc.createElement("div"));
-const body = doc.register("detail-body", doc.createElement("div"));
-doc.register("detail-close", doc.createElement("button"));
-(dialog as unknown as { api: { open: () => void } }).api = {
-  open: () => {
-    dialog.open = true;
-  },
-};
-content.append(title, body);
-doc.body.append(dialog);
+// One shared fake document for every file driving the real detail module: it captures
+// its elements at first import, so the file that loads first hands the same registered
+// elements to the others, whichever order the runner chooses.
+const shared = globalThis as { __orcaDetailDoc?: FakeDocument };
+if (!shared.__orcaDetailDoc) shared.__orcaDetailDoc = new FakeDocument();
+const doc = shared.__orcaDetailDoc;
+const fresh = doc.getElementById("detail") === null;
+const dialog = fresh
+  ? doc.register("detail", doc.createElement("ui-dialog"))
+  : (doc.getElementById("detail") as FakeElement);
+const content = fresh
+  ? doc.createElement("div")
+  : ((dialog.children[0] ?? doc.createElement("div")) as FakeElement);
+if (fresh) content.setAttribute("data-slot", "dialog-content");
+if (fresh) dialog.append(content);
+const title = fresh
+  ? doc.register("detail-title", doc.createElement("div"))
+  : (doc.getElementById("detail-title") as FakeElement);
+const body = fresh
+  ? doc.register("detail-body", doc.createElement("div"))
+  : (doc.getElementById("detail-body") as FakeElement);
+if (fresh) doc.register("detail-close", doc.createElement("button"));
+if (fresh) {
+  (dialog as unknown as { api: { open: () => void } }).api = {
+    open: () => {
+      dialog.open = true;
+    },
+  };
+  content.append(title, body);
+  doc.body.append(dialog);
+}
 
 globals.document = doc;
 globals.window = { addEventListener: () => {} };
