@@ -1,4 +1,4 @@
-import { type Item, itemLabel } from "../board";
+import { type Item, itemLabel, type ResolvedDependency } from "../board";
 import type {
   AutomationDetail,
   AutomationResponse,
@@ -211,7 +211,7 @@ function renderDetail(
   item: ItemDetail,
   onAnswered?: () => void,
   onUncertain?: () => void,
-  onOpenItem?: (id: string) => void,
+  onOpenItem?: (prerequisite: ResolvedDependency) => void,
 ): Node[] {
   const parts: Node[] = [
     summary(item.statusLabel, item.status, item.owner, item.number, item.assignee, item.changedAt),
@@ -234,10 +234,16 @@ function renderDetail(
     parts.push(section("Description", [markdown("detail-text", item.description)]));
   }
   const dependencies = item.dependencies;
-  if (dependencies && (dependencies.prerequisites.length || dependencies.loop)) {
+  if (
+    dependencies &&
+    (dependencies.prerequisites.length || dependencies.loop || dependencies.invalid)
+  ) {
     const chain: Node[] = [];
     if (dependencies.loop) {
       chain.push(el("p", { className: "dependency-loop" }, ["Dependency loop."]));
+    }
+    if (dependencies.invalid) {
+      chain.push(el("p", { className: "dependency-invalid" }, ["Malformed Depends on line."]));
     }
     if (dependencies.prerequisites.length) {
       const rows = dependencies.prerequisites.map((prerequisite) => {
@@ -246,8 +252,7 @@ function renderDetail(
           const button = el("button", { type: "button", className: "dependency-link" }, [
             prerequisite.label,
           ]);
-          const itemId = prerequisite.itemId;
-          button.addEventListener("click", () => onOpenItem(itemId));
+          button.addEventListener("click", () => onOpenItem(prerequisite));
           row.append(button);
         } else {
           row.append(el("span", {}, [prerequisite.label]));
@@ -328,7 +333,7 @@ async function load(
   id: string,
   onAnswered?: () => void,
   onUncertain?: () => void,
-  onOpenItem?: (id: string) => void,
+  onOpenItem?: (prerequisite: ResolvedDependency) => void,
 ) {
   let message: string;
   try {
@@ -364,7 +369,7 @@ export function openDetail(
   item: Item,
   columnTitle: string,
   onAnswered?: () => void,
-  onOpenItem?: (id: string) => void,
+  onOpenItem?: (prerequisite: ResolvedDependency) => void,
 ) {
   setDetailLocked(false);
   current = item.id;

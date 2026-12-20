@@ -10,7 +10,7 @@ import {
   recordAnswer,
   wakeItemOwner,
 } from "./answer";
-import { type Item, type ItemsResponse, resolveDependencyChain } from "./board";
+import { type Item, type ItemsResponse, parseDependsOnLine, resolveDependencyChain } from "./board";
 import index from "./client/index.html";
 import {
   type AutomationDetail,
@@ -266,38 +266,45 @@ async function itemDetail(uid: string): Promise<DetailReply> {
     if (now - entry.at >= DETAIL_CACHE_MS) detailCache.delete(key);
   }
   const hit = detailCache.get(uid);
-  if (hit) return hit.reply;
-  let pending = detailInFlight.get(uid);
-  if (!pending) {
-    pending = loadDetail(uid)
-      .then(async (item): Promise<DetailReply> => {
-        // The chain resolves against the full list read (cached like the board read).
-        // A list failure keeps the detail as read rather than failing the open.
-        const list = await items();
-        const resolved = list.ok ? withDependencyChain(item, list.items) : item;
-        return { status: 200, body: { ok: true, item: resolved } };
-      })
-      .catch((error: unknown): DetailReply => {
-        const message = error instanceof Error ? error.message : String(error);
-        if (error instanceof ItemNotFoundError) {
-          return { status: 404, body: { ok: false, error: message } };
-        }
-        console.error(`[orca-board] ${message}`);
-        return { status: 502, body: { ok: false, error: message } };
-      })
-      .then((reply) => {
-        // Only the current in-flight read may fill the cache: an answer invalidates
-        // mid-read by dropping the entry, and this older completion must not then
-        // serve its pre-answer reply as fresh.
-        if (detailInFlight.get(uid) === pending) {
-          detailCache.set(uid, { at: Date.now(), reply });
-          detailInFlight.delete(uid);
-        }
-        return reply;
-      });
-    detailInFlight.set(uid, pending);
+  let reply = hit?.reply;
+  if (!reply) {
+    let pending = detailInFlight.get(uid);
+    if (!pending) {
+      pending = loadDetail(uid)
+        .then((item): DetailReply => ({ status: 200, body: { ok: true, item } }))
+        .catch((error: unknown): DetailReply => {
+          const message = error instanceof Error ? error.message : String(error);
+          if (error instanceof ItemNotFoundError) {
+            return { status: 404, body: { ok: false, error: message } };
+          }
+          console.error(`[orca-board] ${message}`);
+          return { status: 502, body: { ok: false, error: message } };
+        })
+        .then((cached) => {
+          // Only the current in-flight read may fill the cache: an answer invalidates
+          // mid-read by dropping the entry, and this older completion must not then
+          // serve its pre-answer reply as fresh. The cached reply keeps the detail as
+          // read; its chain is resolved fresh below on every reply.
+          if (detailInFlight.get(uid) === pending) {
+            detailCache.set(uid, { at: Date.now(), reply: cached });
+            detailInFlight.delete(uid);
+          }
+          return cached;
+        });
+      detailInFlight.set(uid, pending);
+    }
+    reply = await pending;
   }
-  return pending;
+  if (!reply.body.ok) return reply;
+  // The chain is lazy and current: the detail's own description decides whether a list
+  // read is needed at all, and a valid line resolves against the same shared list
+  // snapshot the board serves, outside the detail cache above. A list failure keeps
+  // the detail as read rather than failing the open.
+  const item = reply.body.item;
+  if (!parseDependsOnLine(item.description).refs.length) return reply;
+  const list = await items();
+  if (!list.ok) return reply;
+  return { status: 200, body: { ok: true, item: withDependencyChain(item, list.items) } };
 }
 
 /** A browser save must come from this board's own origin. No Origin header (curl) is fine. */

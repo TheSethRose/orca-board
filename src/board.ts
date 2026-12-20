@@ -201,53 +201,65 @@ export interface DependencyState {
   unsatisfied: ResolvedDependency[];
   /** The earliest unsatisfied prerequisite in recommended order, or null when none is unsatisfied. */
   blockedBy: ResolvedDependency | null;
-  /** "Blocked by Eng-Lead #37" for a blocked item, or null when it is not blocked. */
+  /** "Blocked by Eng-Lead #37", "Dependency loop", or "Malformed Depends on line", or null when not blocked that way. */
   blockedLabel: string | null;
   loop: boolean;
+  /** A Depends on line is present but does not match the one valid grammar in full. */
+  invalid: boolean;
   snoozed: boolean;
-  /** No unsatisfied prerequisite, no loop, and not snoozed. */
+  /** No unsatisfied prerequisite, no loop, no malformed line, and not snoozed. */
   readyNext: boolean;
 }
 
+/** The result of reading one description's Depends on line. An invalid line yields no references. */
+export interface ParsedDependsOn {
+  /** True when a line starting with "Depends on:" is present, valid or not. */
+  present: boolean;
+  invalid: boolean;
+  refs: DependencyRef[];
+}
+
+const DEPENDS_ENTRY = /^\[([A-Za-z0-9][A-Za-z0-9_.-]*) #(\d+)\]\(item:(\d+)\)$/;
+
 /**
- * Reads the one Depends on line from an item description: a line starting with
- * "Depends on:" followed by item links like `[Eng-Lead #37](item:37)`. Only that line is read.
- * A plain `Eng-Lead #37` list on the line is accepted when the line holds no item links.
+ * Reads the one Depends on line from an item description and validates the whole line: after
+ * "Depends on:" comes one or more `[<Bot> #<number>](item:<number>)` entries separated by
+ * comma-space, the text number equals the target number, the scheme is exactly `item:`, and
+ * nothing else trails. Any deviation makes the line invalid and yields no references at all,
+ * so a partly good line never partly satisfies.
  */
-export function parseDependsOn(description: string | null | undefined): DependencyRef[] {
-  if (!description) return [];
+export function parseDependsOnLine(description: string | null | undefined): ParsedDependsOn {
+  if (!description) return { present: false, invalid: false, refs: [] };
   for (const line of description.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed.startsWith("Depends on:")) continue;
+    const rest = trimmed.slice("Depends on:".length);
+    const invalid: ParsedDependsOn = { present: true, invalid: true, refs: [] };
+    if (!rest.startsWith(" ") || rest.startsWith("  ")) return invalid;
+    const entries = rest.slice(1).split(", ");
     const refs: DependencyRef[] = [];
     const seen = new Set<string>();
-    const add = (owner: string, number: number) => {
+    for (const entry of entries) {
+      const match = DEPENDS_ENTRY.exec(entry);
+      if (!match) return invalid;
+      const [, owner = "", textNumber = "", targetNumber = ""] = match;
+      if (textNumber !== targetNumber) return invalid;
+      const number = Number(textNumber);
+      if (!Number.isSafeInteger(number) || number <= 0) return invalid;
       const key = `${owner}#${number}`;
-      if (seen.has(key)) return;
+      if (seen.has(key)) continue;
       seen.add(key);
       refs.push({ owner, number, label: `${owner} #${number}` });
-    };
-    const linkPattern = /\[([^\]]+)\]\(item:(\d+)\)/g;
-    for (const match of trimmed.matchAll(linkPattern)) {
-      const label = (match[1] ?? "").trim();
-      const urlNumber = Number(match[2]);
-      const parsed = /^(.+?)\s*#(\d+)$/.exec(label);
-      const owner = parsed?.[1]?.trim() || label;
-      const number = parsed ? Number(parsed[2]) : urlNumber;
-      if (owner && Number.isInteger(number) && number > 0) add(owner, number);
     }
-    if (!refs.length) {
-      const rest = trimmed.slice("Depends on:".length);
-      const plainPattern = /([A-Za-z0-9][A-Za-z0-9_.-]*)\s+#(\d+)/g;
-      for (const match of rest.matchAll(plainPattern)) {
-        const owner = match[1] ?? "";
-        const number = Number(match[2]);
-        if (owner && Number.isInteger(number) && number > 0) add(owner, number);
-      }
-    }
-    return refs;
+    if (!refs.length) return invalid;
+    return { present: true, invalid: false, refs };
   }
-  return [];
+  return { present: false, invalid: false, refs: [] };
+}
+
+/** The valid references on a Depends on line, or none when the line is absent or malformed. */
+export function parseDependsOn(description: string | null | undefined): DependencyRef[] {
+  return parseDependsOnLine(description).refs;
 }
 
 /** The leading rank number in a title like "7. Do the thing", or null when the title has none. */
@@ -339,7 +351,21 @@ function stateForNode(
   loops: Set<string>,
   now: number,
 ): DependencyState {
-  const prerequisites: ResolvedDependency[] = parseDependsOn(node.description).map((ref) => {
+  const parsed = parseDependsOnLine(node.description);
+  const snoozed = (node.snoozedUntil ?? null) !== null && (node.snoozedUntil as number) > now;
+  if (parsed.invalid) {
+    return {
+      prerequisites: [],
+      unsatisfied: [],
+      blockedBy: null,
+      blockedLabel: "Malformed Depends on line",
+      loop: false,
+      invalid: true,
+      snoozed,
+      readyNext: false,
+    };
+  }
+  const prerequisites: ResolvedDependency[] = parsed.refs.map((ref) => {
     const target = index.get(refKey(ref.owner, ref.number));
     const satisfied = target?.status === "done";
     return {
@@ -356,16 +382,16 @@ function stateForNode(
   const unsatisfied = prerequisites.filter((prerequisite) => !prerequisite.satisfied);
   const byRecommended = (list: ResolvedDependency[]) => [...list].sort(compareResolved);
   const loop = loops.has(nodeKey(node));
-  const blockedBy =
-    byRecommended(unsatisfied)[0] ?? (loop ? (byRecommended(prerequisites)[0] ?? null) : null);
-  const blocked = loop || unsatisfied.length > 0;
-  const snoozed = (node.snoozedUntil ?? null) !== null && (node.snoozedUntil as number) > now;
+  // A loop member is blocked by the loop itself, never blamed on a prerequisite,
+  // not even a Done one that happens to sit on the cycle.
+  const blockedBy = loop ? null : (byRecommended(unsatisfied)[0] ?? null);
   return {
     prerequisites,
     unsatisfied,
     blockedBy,
-    blockedLabel: blocked && blockedBy ? `Blocked by ${blockedBy.label}` : null,
+    blockedLabel: loop ? "Dependency loop" : blockedBy ? `Blocked by ${blockedBy.label}` : null,
     loop,
+    invalid: false,
     snoozed,
     readyNext: !snoozed && !loop && unsatisfied.length === 0,
   };
@@ -398,8 +424,9 @@ export function resolveDependencies(
 
 /**
  * Resolves one subject's Depends on chain against the full list. The subject's own description
- * wins; when it names no prerequisites, the matching list item's description is read instead.
- * Used for the item detail, where the subject is the detail read and the list is the board read.
+ * is the only source for this item's line: a line dropped there stays dropped, even when a
+ * list snapshot still carries the old text. Used for the item detail, where the subject is
+ * the detail read and the list is the board read.
  */
 export function resolveDependencyChain(
   subject: DependencySubject,
@@ -407,12 +434,9 @@ export function resolveDependencyChain(
   now: number = Date.now(),
 ): DependencyState {
   const matched = allItems.find((item) => item.id === subject.id);
-  const description = parseDependsOn(subject.description).length
-    ? subject.description
-    : (matched?.description ?? subject.description ?? null);
   const node: DependencySubject = {
     ...subject,
-    description: description ?? null,
+    description: subject.description ?? null,
     snoozedUntil: subject.snoozedUntil ?? matched?.snoozedUntil ?? null,
   };
   const nodes: DependencySubject[] = matched
@@ -421,6 +445,32 @@ export function resolveDependencyChain(
   const index = dependencyIndex(nodes);
   const loops = loopNodeKeys(nodes, index);
   return stateForNode(node, index, loops, now);
+}
+
+/**
+ * The item to open for a chain entry: the loaded card when the client list has it, else a
+ * stub built from the resolved prerequisite so the detail still opens by that item's id.
+ */
+export function chainOpenTarget(items: readonly Item[], prerequisite: ResolvedDependency): Item {
+  const found = prerequisite.itemId
+    ? items.find((item) => item.id === prerequisite.itemId)
+    : undefined;
+  if (found) return found;
+  return {
+    id: prerequisite.itemId ?? "",
+    number: prerequisite.number,
+    title: prerequisite.title ?? prerequisite.label,
+    status: prerequisite.status ?? "planned",
+    owner: prerequisite.owner,
+    assignee: null,
+    doneMeans: null,
+    description: null,
+    snoozedUntil: null,
+    changedAt: 0,
+    closedAt: null,
+    pr: null,
+    question: null,
+  };
 }
 
 export class ParseError extends Error {}

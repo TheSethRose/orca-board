@@ -9,6 +9,7 @@ import {
   type ColumnSettings,
   captureDoneClear,
   cardNumberLabel,
+  chainOpenTarget,
   type DependencyState,
   type DoneClearState,
   type Item,
@@ -20,6 +21,7 @@ import {
   moveColumnKey,
   parseColumnOrder,
   parseDoneClear,
+  type ResolvedDependency,
   setBotHidden,
   setColumnHidden,
   statusDisplayLabel,
@@ -123,7 +125,16 @@ const signature = (item: Item, dependencies?: DependencyState) =>
     item.assignee,
     item.pr,
     item.question,
-    item.status === "planned" ? (dependencies?.blockedLabel ?? null) : null,
+    // Dependency state decides the blocked label and the Ready-next slot, so any change
+    // to it must count as a card change and force a re-render with a fresh label.
+    item.status === "planned"
+      ? [
+          dependencies?.blockedLabel ?? null,
+          dependencies?.loop ?? false,
+          dependencies?.invalid ?? false,
+          dependencies?.readyNext ?? false,
+        ]
+      : null,
     // Answer feedback survives redraws, so it is part of what the card shows.
     answerFeedback(item.id),
   ]);
@@ -152,7 +163,7 @@ function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
 
   const card = el(
     "article",
-    { className: "card", dataset: { id: item.id, sig: signature(item) } },
+    { className: "card", dataset: { id: item.id, sig: signature(item, dependencies) } },
     [
       el("h3", { className: "card-title" }, [
         el("button", { type: "button", className: "card-open", ariaHasPopup: "dialog" }, [
@@ -533,10 +544,14 @@ function setBots(next: string[]) {
   tick();
 }
 
-/** Opens the details for a loaded item, including one filtered out of the board view. */
-function openItemById(id: string) {
-  const target = items.find((item) => item.id === id);
-  if (target) openDetail(target, statusDisplayLabel(target.status), () => refresh(), openItemById);
+/**
+ * Opens a chain prerequisite by its item id. The loaded card is used when the client list
+ * has it; when it does not, a stub from the resolved prerequisite still opens that id, so
+ * the click never waits for the client list to catch up with the server read.
+ */
+function openPrerequisite(prerequisite: ResolvedDependency) {
+  const target = chainOpenTarget(items, prerequisite);
+  openDetail(target, statusDisplayLabel(target.status), () => refresh(), openPrerequisite);
 }
 
 // A click anywhere on a card opens its details, except on the PR link, the item ID (which
@@ -559,7 +574,7 @@ boardEl.addEventListener("click", (event) => {
       item,
       COLUMNS.find((c) => c.key === item.status)?.title ?? item.status,
       () => refresh(),
-      openItemById,
+      openPrerequisite,
     );
 });
 

@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   buildBoard,
+  chainOpenTarget,
   type Item,
   normalizeItem,
   parseDependsOn,
+  parseDependsOnLine,
   rankPrefix,
   resolveDependencies,
   resolveDependencyChain,
@@ -231,7 +236,7 @@ describe("dependency resolution", () => {
     const states = resolveDependencies([a, b], now);
     expect(states.get("a37")?.loop).toBe(true);
     expect(states.get("a37")?.readyNext).toBe(false);
-    expect(states.get("a37")?.blockedLabel).toBe("Blocked by Eng-Lead #38");
+    expect(states.get("a37")?.blockedLabel).toBe("Dependency loop");
     expect(states.get("b38")?.loop).toBe(true);
     expect(states.get("b38")?.readyNext).toBe(false);
   });
@@ -246,7 +251,73 @@ describe("dependency resolution", () => {
     const state = resolveDependencies([card], now).get("card");
     expect(state?.loop).toBe(true);
     expect(state?.readyNext).toBe(false);
-    expect(state?.blockedLabel).toBe("Blocked by Eng-Lead #38");
+    expect(state?.blockedLabel).toBe("Dependency loop");
+  });
+
+  test("a cycle whose direct prerequisite is Done still labels the loop, not the Done card", () => {
+    const a = item({
+      id: "a37",
+      number: 37,
+      title: "1. A",
+      description: dependsOn("Eng-Lead #38"),
+    });
+    const b = item({
+      id: "b38",
+      number: 38,
+      title: "2. B",
+      status: "done",
+      closedAt: now - HOUR,
+      description: dependsOn("Eng-Lead #37"),
+    });
+    const state = resolveDependencies([a, b], now).get("a37");
+    expect(state?.prerequisites[0]).toMatchObject({ label: "Eng-Lead #38", satisfied: true });
+    expect(state?.loop).toBe(true);
+    expect(state?.readyNext).toBe(false);
+    expect(state?.blockedLabel).toBe("Dependency loop");
+    expect(state?.blockedBy).toBeNull();
+  });
+});
+
+describe("malformed Depends on lines", () => {
+  const done37 = () =>
+    item({
+      id: "done37",
+      number: 37,
+      status: "done",
+      title: "1. Build",
+      closedAt: now - HOUR,
+    });
+
+  const cases: [string, string][] = [
+    ["mismatched number", "Depends on: [Eng-Lead #37](item:38)"],
+    ["wrong scheme", "Depends on: [Eng-Lead #37](task:37)"],
+    ["malformed second link", "Depends on: [Eng-Lead #37](item:37), [Eng-Lead #38](item:38"],
+    ["trailing junk", "Depends on: [Eng-Lead #37](item:37) soon"],
+    ["empty list", "Depends on:"],
+    ["plain text entries", "Depends on: Eng-Lead #37"],
+  ];
+
+  for (const [name, line] of cases) {
+    test(`a ${name} is invalid, not ready, and satisfies nothing`, () => {
+      const card = item({ id: "card", number: 40, description: line });
+      const state = resolveDependencies([done37(), card], now).get("card");
+      expect(parseDependsOnLine(line)).toEqual({ present: true, invalid: true, refs: [] });
+      expect(state?.invalid).toBe(true);
+      expect(state?.readyNext).toBe(false);
+      expect(state?.prerequisites).toEqual([]);
+      expect(state?.blockedLabel).toBe("Malformed Depends on line");
+    });
+  }
+
+  test("a fully valid line still resolves", () => {
+    expect(parseDependsOnLine("Depends on: [Eng-Lead #37](item:37), [atlas #9](item:9)")).toEqual({
+      present: true,
+      invalid: false,
+      refs: [
+        { owner: "Eng-Lead", number: 37, label: "Eng-Lead #37" },
+        { owner: "atlas", number: 9, label: "atlas #9" },
+      ],
+    });
   });
 });
 
@@ -387,5 +458,228 @@ describe("detail chain", () => {
       }),
     );
     expect(withDependencyChain(loopDetail, [], now).dependencies.loop).toBe(true);
+  });
+
+  test("a detail whose description dropped the line returns no chain from a stale list", () => {
+    const staleListItem = item({
+      id: "itm_eng_38",
+      number: 38,
+      title: "2. Publish the report page",
+      description: dependsOn("Eng-Lead #37"),
+    });
+    const blocker = item({ id: "b37", number: 37, title: "1. Build the report data" });
+    const state = resolveDependencyChain(
+      {
+        id: "itm_eng_38",
+        owner: "Eng-Lead",
+        number: 38,
+        title: "2. Publish the report page",
+        status: "planned",
+        description: "The line was removed here.",
+      },
+      [staleListItem, blocker],
+      now,
+    );
+    expect(state.prerequisites).toEqual([]);
+    expect(state.invalid).toBe(false);
+    expect(state.readyNext).toBe(true);
+  });
+
+  test("a malformed detail line flags invalid and resolves nothing", () => {
+    const state = resolveDependencyChain(
+      {
+        id: "itm_bad",
+        owner: "Eng-Lead",
+        number: 40,
+        title: "Bad line",
+        status: "planned",
+        description: "Depends on: [Eng-Lead #37](item:38)",
+      },
+      [item({ id: "b37", number: 37, status: "done", closedAt: now - HOUR })],
+      now,
+    );
+    expect(state.invalid).toBe(true);
+    expect(state.prerequisites).toEqual([]);
+    expect(state.readyNext).toBe(false);
+    expect(state.blockedLabel).toBe("Malformed Depends on line");
+  });
+});
+
+describe("detail resolution against the shared list read", () => {
+  test("no-deps opens read no list, chains follow the newest list snapshot, and a dropped line stays dropped", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-deps-"));
+    const argsFile = join(dir, "args.txt");
+    const doneState = join(dir, "prereq-done.txt");
+    const at = 1_700_000_000_000;
+    const rawItem = (
+      uid: string,
+      number: number,
+      title: string,
+      status: string,
+      description: string | null,
+    ) =>
+      JSON.stringify({
+        uid,
+        number,
+        owner: { botId: "bot_eng-lead", name: "Eng-Lead" },
+        title,
+        status,
+        description,
+        doneMeans: "Done when done.",
+        links: [],
+        lastActivityAt: at,
+        createdAt: at,
+        updatedAt: at,
+        closedAt: status === "done" ? at : null,
+      });
+    const depends37 = dependsOn("Eng-Lead #37");
+    const listPlanned = rawItem("itm_eng_37", 37, "1. Build", "planned", null);
+    const listDone = rawItem("itm_eng_37", 37, "1. Build", "done", null);
+    const listRest = [
+      rawItem("itm_eng_38", 38, "2. Publish", "planned", depends37),
+      rawItem("itm_dropped", 42, "Dropped line", "planned", depends37),
+      rawItem("itm_plain", 41, "Plain card", "planned", null),
+    ].join(",");
+    const details: Record<string, string> = {
+      itm_eng_37: rawItem("itm_eng_37", 37, "1. Build", "planned", null),
+      itm_eng_38: rawItem("itm_eng_38", 38, "2. Publish", "planned", depends37),
+      itm_plain: rawItem("itm_plain", 41, "Plain card", "planned", "No dependencies here."),
+      itm_dropped: rawItem(
+        "itm_dropped",
+        42,
+        "Dropped line",
+        "planned",
+        "The line was removed here.",
+      ),
+    };
+    const cli = join(dir, "fake-orca");
+    await writeFile(argsFile, "");
+    await writeFile(
+      cli,
+      [
+        "#!/bin/sh",
+        `printf '%s\\n' "$*" >> '${argsFile}'`,
+        'case " $* " in',
+        '  *" bot item show --id itm_eng_37 "*)',
+        `    printf '%s\\n' '{"ok":true,"result":{"item":${details.itm_eng_37},"events":[]}}' ;;`,
+        '  *" bot item show --id itm_eng_38 "*)',
+        `    printf '%s\\n' '{"ok":true,"result":{"item":${details.itm_eng_38},"events":[]}}' ;;`,
+        '  *" bot item show --id itm_plain "*)',
+        `    printf '%s\\n' '{"ok":true,"result":{"item":${details.itm_plain},"events":[]}}' ;;`,
+        '  *" bot item show --id itm_dropped "*)',
+        `    printf '%s\\n' '{"ok":true,"result":{"item":${details.itm_dropped},"events":[]}}' ;;`,
+        '  *" bot item list "*)',
+        `    if [ -f '${doneState}' ]; then printf '%s' '{"ok":true,"result":{"items":[${listDone},${listRest}],"nextCursor":null}}'; else printf '%s' '{"ok":true,"result":{"items":[${listPlanned},${listRest}],"nextCursor":null}}'; fi ;;`,
+        '  *" bot list "*)',
+        `    printf '%s\\n' '{"ok":true,"result":{"bots":[{"name":"Eng-Lead"}]}}' ;;`,
+        "esac",
+        "",
+      ].join("\n"),
+    );
+    await chmod(cli, 0o755);
+
+    const port = 46_000 + Math.floor(Math.random() * 1_000);
+    const base = `http://127.0.0.1:${port}`;
+    const server = Bun.spawn(["bun", "src/server.ts"], {
+      env: {
+        ...process.env,
+        PORT: String(port),
+        ORCA_BOARD_FIXTURE: "",
+        ORCA_CLI: cli,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const calls = async () =>
+      (await readFile(argsFile, "utf8")).split("\n").filter((line) => line.trim() !== "");
+    const listReads = async () => (await calls()).filter((line) => /\blist\b/.test(line)).length;
+    try {
+      const reader = (server.stdout as ReadableStream<Uint8Array>).getReader();
+      let out = "";
+      while (!out.includes("orca-board on")) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error(`server exited: ${out}`);
+        out += new TextDecoder().decode(value);
+      }
+      reader.releaseLock();
+
+      // Cold cache: a detail with no Depends on line performs zero list reads.
+      const plain = await (await fetch(`${base}/api/items/itm_plain`)).json();
+      expect(plain.ok).toBe(true);
+      expect(plain.item.dependencies.prerequisites).toEqual([]);
+      expect(await listReads()).toBe(0);
+
+      // Board snapshot one shows the prerequisite Planned; the chain agrees.
+      const list1 = await (await fetch(`${base}/api/items`)).json();
+      expect(list1.items.find((i: { id: string }) => i.id === "itm_eng_37").status).toBe("planned");
+      const detail1 = await (await fetch(`${base}/api/items/itm_eng_38`)).json();
+      expect(detail1.item.dependencies.prerequisites[0]).toMatchObject({
+        label: "Eng-Lead #37",
+        status: "planned",
+        satisfied: false,
+      });
+
+      // After the board read refreshes past the cache window, a detail opened
+      // afterwards shows the new Done status from that same snapshot.
+      await writeFile(doneState, "done");
+      await Bun.sleep(5_500);
+      const list2 = await (await fetch(`${base}/api/items`)).json();
+      expect(list2.items.find((i: { id: string }) => i.id === "itm_eng_37").status).toBe("done");
+      const detail2 = await (await fetch(`${base}/api/items/itm_eng_38`)).json();
+      expect(detail2.item.dependencies.prerequisites[0]).toMatchObject({
+        label: "Eng-Lead #37",
+        status: "done",
+        satisfied: true,
+      });
+
+      // The detail description dropped its line, so no chain is revived from the
+      // list snapshot, which still carries the old line for that item.
+      const dropped = await (await fetch(`${base}/api/items/itm_dropped`)).json();
+      expect(dropped.item.dependencies.prerequisites).toEqual([]);
+      expect(dropped.item.dependencies.invalid).toBe(false);
+    } finally {
+      server.kill();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+describe("chainOpenTarget", () => {
+  test("returns the loaded card when the client list has the prerequisite", () => {
+    const loaded = item({ id: "b37", number: 37, title: "1. Build" });
+    const prerequisite = {
+      owner: "Eng-Lead",
+      number: 37,
+      label: "Eng-Lead #37",
+      itemId: "b37",
+      title: "1. Build",
+      status: "planned" as const,
+      statusLabel: "Planned",
+      satisfied: false,
+      missing: false,
+      canceled: false,
+    };
+    expect(chainOpenTarget([loaded], prerequisite)).toBe(loaded);
+  });
+
+  test("builds an openable stub by item id when the client list lacks the prerequisite", () => {
+    const prerequisite = {
+      owner: "Eng-Lead",
+      number: 37,
+      label: "Eng-Lead #37",
+      itemId: "itm_eng_37",
+      title: "1. Build the report data",
+      status: "done" as const,
+      statusLabel: "Done",
+      satisfied: true,
+      missing: false,
+      canceled: false,
+    };
+    const target = chainOpenTarget([], prerequisite);
+    expect(target.id).toBe("itm_eng_37");
+    expect(target.owner).toBe("Eng-Lead");
+    expect(target.number).toBe(37);
+    expect(target.status).toBe("done");
+    expect(target.title).toBe("1. Build the report data");
   });
 });
