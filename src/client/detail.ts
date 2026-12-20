@@ -1085,20 +1085,34 @@ async function loadOlderHistory(itemId: string) {
     const response = await fetch(olderHistoryUrl(itemId, cursor), { cache: "no-store" });
     const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
     if (current !== itemId || historyPaging !== paging) return;
+    // A post-upload refresh may have rebuilt the section while this page was
+    // in flight: merge into the section that is actually showing now, never
+    // the detached one captured at click time.
+    const liveSection = bodyEl().querySelector<HTMLElement>(".history-section");
+    const liveAffordance = liveSection ? findLoadOlderAffordance(liveSection) : null;
+    // If a refresh rebuilt the section in flight, it already restored the
+    // reading position at rebuild time: land on that position, not the one
+    // captured at click time.
+    const landingAnchor =
+      liveSection && liveSection !== section
+        ? (captureScrollAnchor(liveSection) ?? anchor)
+        : anchor;
     if (response.status === 400) {
       paging.loading = false;
       paging.failed = false;
       paging.hasMore = false;
       paging.nextCursor = null;
-      affordance.root.remove();
-      restoreScrollAnchor(section, anchor);
+      liveAffordance?.root.remove();
+      restoreScrollAnchor(liveSection ?? bodyEl(), landingAnchor);
       return;
     }
     if (!body?.ok) throw new Error("older page failed");
     const { merged, added } = mergeOlderEntries(loadedHistory, body.item.history);
     loadedHistory = merged;
     if (added.length)
-      section.querySelector<HTMLElement>(".history")?.append(...historyEventRows(itemId, added));
+      liveSection
+        ?.querySelector<HTMLElement>(".history")
+        ?.append(...historyEventRows(itemId, added));
     const info = pagingInfoOf(body.hasMore, body.nextCursor);
     paging.loading = false;
     paging.failed = false;
@@ -1108,22 +1122,28 @@ async function loadOlderHistory(itemId: string) {
     if (!paging.hasMore || !paging.nextCursor || (!added.length && paging.nextCursor === cursor)) {
       paging.hasMore = false;
       paging.nextCursor = null;
-      affordance.root.remove();
-    } else {
-      paintLoadOlderAffordance(affordance, "ready");
-      if (hadFocus) affordance.button.focus({ preventScroll: true });
+      liveAffordance?.root.remove();
+    } else if (liveAffordance) {
+      paintLoadOlderAffordance(liveAffordance, "ready");
+      if (hadFocus) liveAffordance.button.focus({ preventScroll: true });
     }
     // Restore only after the affordance settles: removing it above the rows
     // shifts every row up, so restoring first would leave the anchor one
     // control-height away from where the reader was.
-    restoreScrollAnchor(section, anchor);
+    restoreScrollAnchor(liveSection ?? bodyEl(), landingAnchor);
   } catch {
     if (current !== itemId || historyPaging !== paging) return;
     paging.loading = false;
     paging.failed = true;
-    paintLoadOlderAffordance(affordance, "failed");
-    restoreScrollAnchor(section, anchor);
-    if (hadFocus) affordance.button.focus({ preventScroll: true });
+    const liveSection = bodyEl().querySelector<HTMLElement>(".history-section");
+    const liveAffordance = liveSection ? findLoadOlderAffordance(liveSection) : null;
+    const landingAnchor =
+      liveSection && liveSection !== section
+        ? (captureScrollAnchor(liveSection) ?? anchor)
+        : anchor;
+    if (liveAffordance) paintLoadOlderAffordance(liveAffordance, "failed");
+    restoreScrollAnchor(liveSection ?? bodyEl(), landingAnchor);
+    if (hadFocus) liveAffordance?.button.focus({ preventScroll: true });
   }
 }
 
@@ -1150,22 +1170,24 @@ function historySection(item: ItemDetail, paging?: HistoryPagingInfo | null): HT
  * position kept. The board behind refreshes through the same callback an answer uses.
  */
 async function refreshHistory(id: string, onAnswered?: () => void) {
-  const pagingBefore =
-    historyPaging && historyPaging.itemId === id
-      ? { hasMore: historyPaging.hasMore, nextCursor: historyPaging.nextCursor }
-      : null;
   const sectionBefore = bodyEl().querySelector<HTMLElement>(".history-section");
   const anchor = sectionBefore ? captureScrollAnchor(sectionBefore) : null;
   try {
     const response = await fetch(initialHistoryUrl(id), { cache: "no-store" });
     const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
     if (current !== id || !body?.ok) return;
-    // The refresh only adds newer events, so the cursor into older pages is
-    // still the right one: older rows already loaded stay behind it.
-    const info = pagingBefore ?? pagingInfoOf(body.hasMore, body.nextCursor);
+    // Page loads that landed while this refresh was in flight own the cursor:
+    // preserve the same-item paging state as it stands now, never a snapshot
+    // from before the fetch (which would reopen a finished cursor). The state
+    // object itself stays in place, so a page still in flight keeps its
+    // identity and merges into the rebuilt section when it lands.
+    const info =
+      historyPaging && historyPaging.itemId === id
+        ? { hasMore: historyPaging.hasMore, nextCursor: historyPaging.nextCursor }
+        : pagingInfoOf(body.hasMore, body.nextCursor);
     const merged = mergeRefreshedEntries(loadedHistory, body.item.history);
     loadedHistory = merged;
-    setHistoryPaging(body.item.id, info);
+    if (!historyPaging || historyPaging.itemId !== id) setHistoryPaging(body.item.id, info);
     const rebuilt = historySection({ ...body.item, history: merged }, info);
     const existing = bodyEl().querySelector(".history-section");
     if (existing && rebuilt) existing.replaceWith(rebuilt);

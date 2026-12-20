@@ -426,6 +426,144 @@ describe("load older in the open details", () => {
     expect(loadOlderButton()).toBeNull();
   });
 
+  /** An upload entry and the server-shaped pages for parentId+upload history. */
+  function uploadFixture() {
+    const uploadEntry: HistoryEntry = {
+      id: "hist-upload",
+      kind: "comment",
+      author: "atlas",
+      authorKind: "bot",
+      at: (fullItem.history.at(-1)?.at ?? 0) + 60_000,
+      text: "Uploaded note.txt",
+      attachments: [
+        { id: "hist-upload__0", kind: "file", name: "note.txt", type: "text/plain", bytes: 5 },
+      ],
+    };
+    const augmented = { ...fullItem, history: [...fullItem.history, uploadEntry] };
+    const augBody = (before: string | null) => {
+      const page = pageHistory(augmented.history, { before, limit: 20 });
+      return {
+        ok: true,
+        item: { ...augmented, history: page.entries },
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor,
+      };
+    };
+    const uploadReply = () =>
+      reply(
+        {
+          ok: true,
+          eventId: "hist-upload",
+          attachmentId: "hist-upload__0",
+          filename: "note.txt",
+          type: "text/plain",
+          size: 5,
+        },
+        201,
+      );
+    return { uploadEntry, augBody, uploadReply };
+  }
+
+  const rectTopOf = (element: FakeElement) =>
+    (
+      element as FakeElement & { getBoundingClientRect: () => { top: number } }
+    ).getBoundingClientRect().top;
+  const rowByIdIn = (id: string) =>
+    body.querySelectorAll(".event").find((row) => row.dataset.eventId === id) as FakeElement;
+  function dispatchUpload() {
+    const input = findByClass(body, "attach-input") as FakeElement & { files?: unknown };
+    expect(input).not.toBeNull();
+    input.files = [new File(["hello"], "note.txt", { type: "text/plain" })];
+    input.dispatchEvent({ type: "change", preventDefault() {}, stopPropagation() {} });
+  }
+
+  test("an upload refresh landing after the final page keeps the affordance gone", async () => {
+    const { augBody, uploadReply } = uploadFixture();
+    let uploaded = false;
+    let resolveRefresh: (() => void) | null = null;
+    handler = (url) => {
+      if (url.includes("/api/messages")) return reply({ ok: true, messages: [], fetchedAt: 0 });
+      if (url.includes("/attachments")) {
+        uploaded = true;
+        return uploadReply();
+      }
+      const before = new URL(url, "http://board.test").searchParams.get("before");
+      if (uploaded && before === null && resolveRefresh === null) {
+        return new Promise((resolve) => {
+          resolveRefresh = () => resolve(reply(augBody(null)));
+        });
+      }
+      return reply(uploaded ? augBody(before) : pagedBody(before));
+    };
+    openHist51();
+    await until(() => rowIds().length === 20);
+    click(loadOlderButton() as FakeElement);
+    await until(() => rowIds().length === 40);
+
+    bodyEl.scrollTop = 210;
+    const anchorTopBefore = rectTopOf(rowByIdIn("hist-47"));
+    dispatchUpload();
+    await until(() => resolveRefresh !== null);
+
+    // The final page lands while the refresh is still in flight.
+    click(loadOlderButton() as FakeElement);
+    await until(() => rowIds().length === 51);
+    await until(() => loadOlderButton() === null);
+
+    (resolveRefresh as (() => void) | null)?.();
+    await until(() => rowIds().includes("hist-upload"));
+
+    expect(rowIds()).toEqual(["hist-upload", ...newestFirst(51, 1)]);
+    expect(new Set(rowIds()).size).toBe(52);
+    expect(loadOlderButton()).toBeNull();
+    expect(findByClass(body, "history-load-older")).toBeNull();
+    expect(rectTopOf(rowByIdIn("hist-47"))).toBe(anchorTopBefore);
+  });
+
+  test("an upload refresh landing while a page is in flight still merges that page once", async () => {
+    const { augBody, uploadReply } = uploadFixture();
+    let uploaded = false;
+    let resolveOlder: (() => void) | null = null;
+    handler = (url) => {
+      if (url.includes("/api/messages")) return reply({ ok: true, messages: [], fetchedAt: 0 });
+      if (url.includes("/attachments")) {
+        uploaded = true;
+        return uploadReply();
+      }
+      const before = new URL(url, "http://board.test").searchParams.get("before");
+      if (before === "hist-32" && resolveOlder === null) {
+        return new Promise((resolve) => {
+          resolveOlder = () => resolve(reply(augBody("hist-32")));
+        });
+      }
+      return reply(uploaded ? augBody(before) : pagedBody(before));
+    };
+    openHist51();
+    await until(() => rowIds().length === 20);
+
+    click(loadOlderButton() as FakeElement);
+    await until(() => resolveOlder !== null);
+
+    bodyEl.scrollTop = 210;
+    const anchorTopBefore = rectTopOf(rowByIdIn("hist-47"));
+    dispatchUpload();
+    await until(() => rowIds().includes("hist-upload"));
+    expect(rowIds()).toEqual(["hist-upload", ...newestFirst(51, 32)]);
+
+    // The in-flight page lands into the rebuilt section, deduped by event id.
+    (resolveOlder as (() => void) | null)?.();
+    await until(() => rowIds().length === 41);
+    expect(rowIds()).toEqual(["hist-upload", ...newestFirst(51, 12)]);
+    expect(new Set(rowIds()).size).toBe(41);
+    expect(loadOlderButton()?.textContent).toBe("Load older");
+    expect(rectTopOf(rowByIdIn("hist-47"))).toBe(anchorTopBefore);
+
+    click(loadOlderButton() as FakeElement);
+    await until(() => rowIds().length === 52);
+    expect(rowIds()).toEqual(["hist-upload", ...newestFirst(51, 1)]);
+    expect(loadOlderButton()).toBeNull();
+  });
+
   test("a failed page fetch keeps history and scroll, and the same affordance retries", async () => {
     let failedOnce = false;
     handler = pagedRouter((before) => {
