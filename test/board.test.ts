@@ -153,7 +153,7 @@ describe("parsePage", () => {
         changedAt: 2_000,
         closedAt: null,
         pr: { number: 12, url: "https://github.com/acme/web/pull/12" },
-        question: null,
+        questions: [],
         wait: null,
       },
     ]);
@@ -180,7 +180,7 @@ describe("parsePage edge cases", () => {
         changedAt: 0,
         closedAt: null,
         pr: null,
-        question: null,
+        questions: [],
         wait: null,
       },
     ]);
@@ -282,7 +282,7 @@ const item = (over: Partial<Item>): Item => ({
   changedAt: 0,
   closedAt: null,
   pr: null,
-  question: null,
+  questions: [],
   ...over,
   description: over.description ?? null,
   snoozedUntil: over.snoozedUntil ?? null,

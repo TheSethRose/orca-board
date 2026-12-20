@@ -162,7 +162,7 @@ const signature = (item: Item, dependencies?: DependencyState, messageCount = 0)
     item.number,
     item.assignee,
     item.pr,
-    item.question,
+    item.questions,
     // The message badge count is part of what the card shows, like the answer feedback.
     messageCount,
     item.wait,
@@ -266,11 +266,11 @@ function renderCard(item: Item, dependencies?: DependencyState, messageCount = 0
   if (item.status === "waiting") {
     card.append(...renderWaitLines(item));
   }
-  if (answerFeedback(item.id) || (item.status === "needs_you" && item.question)) {
+  if (answerFeedback(item.id) || (item.status === "needs_you" && item.questions.length > 0)) {
     card.append(
       renderAnswerControls({
         itemId: item.id,
-        question: item.status === "needs_you" ? item.question : null,
+        questions: item.status === "needs_you" ? item.questions : [],
         onSent: () => refresh(),
         onUncertain: () => refresh(),
       }),

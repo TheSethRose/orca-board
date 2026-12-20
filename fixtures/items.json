@@ -30,8 +30,14 @@
               {
                 "question": "Which headline?",
                 "replies": [
-                  { "label": "Option A", "recommended": false },
-                  { "label": "Option B", "recommended": false }
+                  {
+                    "label": "Option A",
+                    "recommended": false
+                  },
+                  {
+                    "label": "Option B",
+                    "recommended": false
+                  }
                 ]
               }
             ]
@@ -116,6 +122,28 @@
           "updatedAt": 1799827200000,
           "lastActivityAt": 1799827200000,
           "createdAt": 1799740800000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_att",
+          "number": 900,
+          "owner": {
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "title": "Fixture item with attachments",
+          "description": null,
+          "doneMeans": "The screenshot and log are on the item.",
+          "status": "in_progress",
+          "links": [],
+          "lastActivityAt": 1799990000000,
+          "createdAt": 1799900000000,
+          "updatedAt": 1799990000000,
           "closedAt": null
         }
       ]
@@ -240,8 +268,15 @@
               {
                 "question": "Which host should the docs site use?",
                 "replies": [
-                  { "label": "Static hosting", "recommended": true },
-                  { "label": "Small VPS", "recommended": false }
+                  {
+                    "label": "Static hosting",
+                    "detail": "No server to patch",
+                    "recommended": true
+                  },
+                  {
+                    "label": "Small VPS",
+                    "recommended": false
+                  }
                 ]
               }
             ]
@@ -268,10 +303,6 @@
           "description": null,
           "doneMeans": "Changelog is merged and linked from the release.",
           "status": "waiting",
-          "wait": {
-            "text": "Waiting for the v2 draft review to come back.",
-            "at": 1799989200000
-          },
           "links": [
             {
               "kind": "pr",
@@ -292,7 +323,11 @@
           "updatedAt": 1799989200000,
           "lastActivityAt": 1799989200000,
           "createdAt": 1799902800000,
-          "closedAt": null
+          "closedAt": null,
+          "wait": {
+            "text": "Waiting for the v2 draft review to come back.",
+            "at": 1799989200000
+          }
         },
         {
           "uid": "itm_203",
@@ -336,6 +371,243 @@
           "updatedAt": 1799568000000,
           "lastActivityAt": 1799568000000,
           "createdAt": 1799481600000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_501",
+          "number": 501,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "owner"
+          },
+          "title": "Pick the launch copy settings",
+          "description": null,
+          "doneMeans": "You pick a tone and a first placement for the launch copy.",
+          "status": "needs_you",
+          "question": {
+            "eventId": "e701",
+            "text": "Launch copy choices\n\n1. Which tone should the launch copy use?\n   - Option A (recommended): Short and direct\n   - Option B: Warm and friendly\n\n2. Where should it run first?\n   - Option A: Homepage hero\n   - Option B (recommended): Email header",
+            "gist": "Launch copy choices",
+            "decisions": [
+              {
+                "question": "Which tone should the launch copy use?",
+                "replies": [
+                  {
+                    "label": "Option A",
+                    "detail": "Short and direct",
+                    "recommended": true
+                  },
+                  {
+                    "label": "Option B",
+                    "detail": "Warm and friendly",
+                    "recommended": false
+                  }
+                ]
+              },
+              {
+                "question": "Where should it run first?",
+                "replies": [
+                  {
+                    "label": "Option A",
+                    "detail": "Homepage hero",
+                    "recommended": false
+                  },
+                  {
+                    "label": "Option B",
+                    "detail": "Email header",
+                    "recommended": true
+                  }
+                ]
+              }
+            ]
+          },
+          "links": [],
+          "updatedAt": 1799999900000,
+          "lastActivityAt": 1799999900000,
+          "createdAt": 1799910000000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_502",
+          "number": 502,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "owner"
+          },
+          "title": "Choose announcement channels",
+          "description": null,
+          "doneMeans": "You pick every channel the announcement should run on.",
+          "status": "needs_you",
+          "question": {
+            "eventId": "e702",
+            "text": "Announcement channels\n\nWhich channels should the announcement run on?\n   - Email (recommended): Weekly digest\n   - Homepage banner\n   - Social post",
+            "gist": "Announcement channels",
+            "decisions": [
+              {
+                "question": "Which channels should the announcement run on?",
+                "multi": true,
+                "replies": [
+                  {
+                    "label": "Email",
+                    "detail": "Weekly digest",
+                    "recommended": true
+                  },
+                  {
+                    "label": "Homepage banner",
+                    "recommended": false
+                  },
+                  {
+                    "label": "Social post",
+                    "recommended": false
+                  }
+                ]
+              }
+            ]
+          },
+          "links": [],
+          "updatedAt": 1799999800000,
+          "lastActivityAt": 1799999800000,
+          "createdAt": 1799910100000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_503",
+          "number": 503,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "owner"
+          },
+          "title": "Pick the rollout window and region",
+          "description": null,
+          "doneMeans": "You pick a rollout window and a region.",
+          "status": "needs_you",
+          "question": {
+            "eventId": "e703",
+            "text": "Rollout choices\n\n1. When should the rollout start?\n   - Option A\n   - Option B",
+            "gist": "Rollout choices",
+            "decisions": [
+              {
+                "question": "When should the rollout start?",
+                "replies": [
+                  {
+                    "label": "Option A",
+                    "recommended": false
+                  },
+                  {
+                    "label": "Option B",
+                    "recommended": false
+                  }
+                ]
+              },
+              {
+                "replies": [
+                  {
+                    "label": "Option A",
+                    "recommended": false
+                  },
+                  {
+                    "label": "Option B",
+                    "recommended": false
+                  }
+                ]
+              }
+            ]
+          },
+          "links": [],
+          "updatedAt": 1799999700000,
+          "lastActivityAt": 1799999700000,
+          "createdAt": 1799910200000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_504",
+          "number": 504,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "owner"
+          },
+          "title": "Confirm the maintenance window",
+          "description": null,
+          "doneMeans": "You confirm the maintenance window.",
+          "status": "needs_you",
+          "question": {
+            "eventId": "e704",
+            "text": "Maintenance window\n\nWhich maintenance window should we book?",
+            "gist": "Maintenance window",
+            "decisions": [
+              {
+                "question": "Which maintenance window should we book?",
+                "replies": "Saturday morning or Sunday morning"
+              }
+            ]
+          },
+          "links": [],
+          "updatedAt": 1799999600000,
+          "lastActivityAt": 1799999600000,
+          "createdAt": 1799910300000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_505",
+          "number": 505,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "owner"
+          },
+          "title": "Tell nova the release date",
+          "description": null,
+          "doneMeans": "You name the release date in your own words.",
+          "status": "needs_you",
+          "question": {
+            "eventId": "e705",
+            "text": "Which date should the release ship?",
+            "gist": "Release date"
+          },
+          "links": [],
+          "updatedAt": 1799999500000,
+          "lastActivityAt": 1799999500000,
+          "createdAt": 1799910400000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_506",
+          "number": 506,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "owner"
+          },
+          "title": "Name the support rota owner",
+          "description": null,
+          "doneMeans": "You name the support rota owner.",
+          "status": "needs_you",
+          "question": {
+            "eventId": "e706",
+            "text": "Who should own the support rota this week?",
+            "gist": "Support rota owner",
+            "decisions": "owner is named in the text"
+          },
+          "links": [],
+          "updatedAt": 1799999400000,
+          "lastActivityAt": 1799999400000,
+          "createdAt": 1799910500000,
           "closedAt": null
         },
         {
@@ -498,10 +770,6 @@
           "description": null,
           "doneMeans": "CI is green on the cache fix.",
           "status": "waiting",
-          "wait": {
-            "text": "Waiting for CI on the cache fix to finish.",
-            "at": 1799996700000
-          },
           "links": [
             {
               "kind": "pr",
@@ -522,7 +790,11 @@
           "updatedAt": 1799996700000,
           "lastActivityAt": 1799996700000,
           "createdAt": 1799910300000,
-          "closedAt": null
+          "closedAt": null,
+          "wait": {
+            "text": "Waiting for CI on the cache fix to finish.",
+            "at": 1799996700000
+          }
         },
         {
           "uid": "itm_303",

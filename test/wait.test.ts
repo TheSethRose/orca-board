@@ -220,7 +220,7 @@ describe("wait display never moves cards", () => {
     changedAt: 1_000_000,
     closedAt: null,
     pr: null,
-    question: null,
+    questions: [],
     wait: null,
     ...over,
   });

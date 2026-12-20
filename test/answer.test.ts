@@ -11,7 +11,7 @@ import {
   parseAnswerInput,
   recordAnswer,
 } from "../src/answer";
-import { MAX_ANSWER_LENGTH, normalizeItem, parsePendingQuestion } from "../src/board";
+import { MAX_ANSWER_LENGTH, normalizeItem, parsePendingQuestions } from "../src/board";
 import {
   answerViewFor,
   sendAnswer,
@@ -36,30 +36,48 @@ const realQuestion = {
   ],
 };
 
-describe("parsePendingQuestion", () => {
+describe("parsePendingQuestions", () => {
   test("reads the id, prompt and option labels from the real list/detail shape", () => {
-    expect(parsePendingQuestion(realQuestion)).toEqual({
-      id: "e275",
-      prompt: "Which test option should the board submit?",
-      options: ["First test option", "Second test option"],
-    });
+    expect(parsePendingQuestions(realQuestion)).toEqual([
+      {
+        id: "e275",
+        prompt: "Which test option should the board submit?",
+        context: "Throwaway item for testing answers on board cards.",
+        options: [
+          { label: "First test option", detail: null, recommended: false },
+          { label: "Second test option", detail: null, recommended: false },
+        ],
+        multiple: false,
+      },
+    ]);
   });
 
-  test("reads non-question values as no question", () => {
+  test("reads non-question values as no questions", () => {
     for (const raw of [null, undefined, "nope", 42, [], {}]) {
-      expect(parsePendingQuestion(raw)).toBeNull();
+      expect(parsePendingQuestions(raw)).toEqual([]);
     }
   });
 
-  test("a decision without a prompt reads as no question", () => {
-    expect(parsePendingQuestion({ decisions: [{ replies: [{ label: "A" }] }] })).toBeNull();
-    expect(parsePendingQuestion({ decisions: [] })).toBeNull();
-    expect(parsePendingQuestion({ decisions: "nope" })).toBeNull();
+  test("a decision without a prompt is retained as a malformed entry", () => {
+    expect(parsePendingQuestions({ decisions: [{ replies: [{ label: "A" }] }] })).toEqual([
+      {
+        id: null,
+        prompt: "",
+        context: null,
+        options: [{ label: "A", detail: null, recommended: false }],
+        multiple: false,
+        malformed: true,
+      },
+    ]);
+    expect(parsePendingQuestions({ decisions: [] })).toEqual([]);
+    expect(parsePendingQuestions({ decisions: "nope" })).toEqual([
+      { id: null, prompt: "", context: null, options: [], multiple: false, malformed: true },
+    ]);
   });
 
   test("every reply in one decision stays, in order, duplicates included", () => {
     expect(
-      parsePendingQuestion({
+      parsePendingQuestions({
         decisions: [
           {
             question: "Pick one?",
@@ -67,32 +85,65 @@ describe("parsePendingQuestion", () => {
           },
         ],
       }),
-    ).toEqual({ id: null, prompt: "Pick one?", options: ["Alpha", "Beta", "Alpha"] });
+    ).toEqual([
+      {
+        id: null,
+        prompt: "Pick one?",
+        context: null,
+        options: [
+          { label: "Alpha", detail: null, recommended: false },
+          { label: "Beta", detail: null, recommended: false },
+          { label: "Alpha", detail: null, recommended: false },
+        ],
+        multiple: false,
+      },
+    ]);
   });
 
-  test("a label repeated by a later decision is dropped (merged sources)", () => {
+  test("a label repeated by a later decision stays in its own question", () => {
     expect(
-      parsePendingQuestion({
+      parsePendingQuestions({
         decisions: [
           { question: "First?", replies: [{ label: "Yes" }, { label: "No" }] },
           { question: "Second?", replies: [{ label: "Yes" }, { label: "Maybe" }] },
         ],
       }),
-    ).toEqual({ id: null, prompt: "First?\nSecond?", options: ["Yes", "No", "Maybe"] });
+    ).toEqual([
+      {
+        id: null,
+        prompt: "First?",
+        context: null,
+        options: [
+          { label: "Yes", detail: null, recommended: false },
+          { label: "No", detail: null, recommended: false },
+        ],
+        multiple: false,
+      },
+      {
+        id: null,
+        prompt: "Second?",
+        context: null,
+        options: [
+          { label: "Yes", detail: null, recommended: false },
+          { label: "Maybe", detail: null, recommended: false },
+        ],
+        multiple: false,
+      },
+    ]);
   });
 
   test("eleven options all parse through, with no cap", () => {
     const replies = Array.from({ length: 11 }, (_, i) => ({ label: `Opt ${i}` }));
-    const parsed = parsePendingQuestion({ decisions: [{ question: "Pick?", replies }] });
-    expect(parsed?.options).toEqual(Array.from({ length: 11 }, (_, i) => `Opt ${i}`));
+    const parsed = parsePendingQuestions({ decisions: [{ question: "Pick?", replies }] });
+    expect(parsed[0]?.options.map((option) => option.label)).toEqual(
+      Array.from({ length: 11 }, (_, i) => `Opt ${i}`),
+    );
   });
 
   test("a question with no replies keeps its prompt and no options", () => {
-    expect(parsePendingQuestion({ decisions: [{ question: "Why?" }] })).toEqual({
-      id: null,
-      prompt: "Why?",
-      options: [],
-    });
+    expect(parsePendingQuestions({ decisions: [{ question: "Why?" }] })).toEqual([
+      { id: null, prompt: "Why?", context: null, options: [], multiple: false },
+    ]);
   });
 });
 
@@ -107,22 +158,36 @@ describe("question fields on items and details", () => {
       links: [],
       question: realQuestion,
     });
-    expect(item?.question).toEqual({
-      id: "e275",
-      prompt: "Which test option should the board submit?",
-      options: ["First test option", "Second test option"],
-    });
+    expect(item?.questions).toEqual([
+      {
+        id: "e275",
+        prompt: "Which test option should the board submit?",
+        context: "Throwaway item for testing answers on board cards.",
+        options: [
+          { label: "First test option", detail: null, recommended: false },
+          { label: "Second test option", detail: null, recommended: false },
+        ],
+        multiple: false,
+      },
+    ]);
     const bare = normalizeItem({ uid: "itm_b", status: "planned", question: null });
-    expect(bare?.question).toBeNull();
+    expect(bare?.questions).toEqual([]);
   });
 
   test("parseItemDetail carries the pending question and its id from detail replies", () => {
     const item = parseItemDetail(JSON.stringify(detailFixture.itm_101));
-    expect(item.question).toEqual({
-      id: "e5",
-      prompt: "Which headline?",
-      options: ["Option A", "Option B"],
-    });
+    expect(item.questions).toEqual([
+      {
+        id: "e5",
+        prompt: "Which headline?",
+        context: "Headline choice",
+        options: [
+          { label: "Option A", detail: null, recommended: false },
+          { label: "Option B", detail: null, recommended: false },
+        ],
+        multiple: false,
+      },
+    ]);
   });
 });
 
@@ -641,7 +706,12 @@ describe("answerViewFor feedback decisions", () => {
   const question = (id: string) => ({
     id,
     prompt: "Which colour?",
-    options: ["Red", "Blue"],
+    context: null,
+    options: [
+      { label: "Red", detail: null, recommended: false },
+      { label: "Blue", detail: null, recommended: false },
+    ],
+    multiple: false,
   });
 
   test("uncertain feedback renders with no pending question (timeout committed)", () => {
@@ -651,7 +721,7 @@ describe("answerViewFor feedback decisions", () => {
       questionId: "e1",
       error: "This answer may already have been recorded. Check the board before trying again.",
     });
-    const view = answerViewFor("itm_view_a", null);
+    const view = answerViewFor("itm_view_a", []);
     expect(view.kind).toBe("uncertain");
     if (view.kind === "uncertain") {
       expect(view.feedback.answer).toBe("Blue");
@@ -661,12 +731,12 @@ describe("answerViewFor feedback decisions", () => {
 
   test("sent feedback wins over a stale read of the same question", () => {
     setAnswerFeedback("itm_view_b", { kind: "sent", questionId: "e1" });
-    expect(answerViewFor("itm_view_b", question("e1")).kind).toBe("sent");
+    expect(answerViewFor("itm_view_b", [question("e1")]).kind).toBe("sent");
   });
 
   test("a new question id supersedes old sent feedback with controls", () => {
     setAnswerFeedback("itm_view_c", { kind: "sent", questionId: "e1" });
-    const view = answerViewFor("itm_view_c", question("e2"));
+    const view = answerViewFor("itm_view_c", [question("e2")]);
     expect(view).toEqual({ kind: "controls", draft: null, error: null });
   });
 
@@ -677,25 +747,25 @@ describe("answerViewFor feedback decisions", () => {
       questionId: "e1",
       error: "may have been recorded",
     });
-    expect(answerViewFor("itm_view_d", question("e1"))).toEqual({
+    expect(answerViewFor("itm_view_d", [question("e1")])).toEqual({
       kind: "controls",
       draft: "Blue",
       error: "may have been recorded",
     });
-    expect(answerViewFor("itm_view_d", question("e2"))).toEqual({
+    expect(answerViewFor("itm_view_d", [question("e2")])).toEqual({
       kind: "controls",
       draft: null,
       error: null,
     });
-    expect(answerViewFor("itm_view_d", null).kind).toBe("uncertain");
+    expect(answerViewFor("itm_view_d", []).kind).toBe("uncertain");
   });
 
   test("wake-retry success stores sent under the original question, not a later one", () => {
     // The wake-retry success path stores sentFeedbackFor(feedback.questionId).
     setAnswerFeedback("itm_view_e", sentFeedbackFor("e1"));
-    expect(answerViewFor("itm_view_e", null).kind).toBe("sent");
-    expect(answerViewFor("itm_view_e", question("e1")).kind).toBe("sent");
-    expect(answerViewFor("itm_view_e", question("e2"))).toEqual({
+    expect(answerViewFor("itm_view_e", []).kind).toBe("sent");
+    expect(answerViewFor("itm_view_e", [question("e1")]).kind).toBe("sent");
+    expect(answerViewFor("itm_view_e", [question("e2")])).toEqual({
       kind: "controls",
       draft: null,
       error: null,
@@ -703,8 +773,8 @@ describe("answerViewFor feedback decisions", () => {
   });
 
   test("no feedback with no question renders nothing; with a question, controls", () => {
-    expect(answerViewFor("itm_view_none", null).kind).toBe("none");
-    expect(answerViewFor("itm_view_none", question("e1")).kind).toBe("controls");
+    expect(answerViewFor("itm_view_none", []).kind).toBe("none");
+    expect(answerViewFor("itm_view_none", [question("e1")]).kind).toBe("controls");
   });
 });
 
@@ -857,6 +927,86 @@ const noIdQuestion = {
   ],
 };
 
+/** Two questions sharing an option label: complex, never board-answerable. */
+const twoQuestions = {
+  eventId: "e1",
+  text: "Two picks?",
+  gist: "Two picks",
+  decisions: [
+    {
+      question: "Which colour?",
+      replies: [
+        { label: "Red", recommended: true },
+        { label: "Blue", recommended: false },
+      ],
+    },
+    {
+      question: "Which finish?",
+      replies: [
+        { label: "Red", recommended: false },
+        { label: "Matte", recommended: false },
+      ],
+    },
+  ],
+};
+
+/** Two decisions, the second with no prompt: malformed, poisons the whole ask. */
+const malformedTwoQuestions = {
+  eventId: "e1",
+  text: "Two picks?",
+  gist: "Two picks",
+  decisions: [
+    {
+      question: "Which colour?",
+      replies: [
+        { label: "Red", recommended: false },
+        { label: "Blue", recommended: false },
+      ],
+    },
+    {
+      replies: [{ label: "Red", recommended: false }],
+    },
+  ],
+};
+
+/** One decision whose replies field is not a list: malformed on its own. */
+const malformedSingleQuestion = {
+  eventId: "e1",
+  text: "Which colour?",
+  gist: "Colour pick",
+  decisions: [
+    {
+      question: "Which colour?",
+      replies: "Red or blue",
+    },
+  ],
+};
+
+/** Valid text but a present non-array decisions field: malformed whole ask. */
+const badDecisionsQuestion = {
+  eventId: "e1",
+  text: "Who should own the support rota this week?",
+  gist: "Support rota owner",
+  decisions: "owner is named in the text",
+};
+
+/** One pick-several question: complex, never board-answerable. */
+const multiQuestion = {
+  eventId: "e1",
+  text: "Which colours?",
+  gist: "Colour picks",
+  decisions: [
+    {
+      question: "Which colours?",
+      multi: true,
+      replies: [
+        { label: "Red", recommended: false },
+        { label: "Blue", recommended: false },
+      ],
+    },
+  ],
+};
+
 const fakeDetail = (item: Record<string, unknown>, events: unknown[] = []) =>
   JSON.stringify({ ok: true, result: { item, events } });
 
@@ -883,6 +1033,31 @@ async function writeFakeOrca(
         }),
         fakeItem({ uid: "itm_noq", number: 14, title: "No question", question: null }),
         fakeItem({ uid: "itm_noid", number: 15, title: "No question id", question: noIdQuestion }),
+        fakeItem({ uid: "itm_twoq", number: 16, title: "Two questions", question: twoQuestions }),
+        fakeItem({
+          uid: "itm_multisel",
+          number: 17,
+          title: "Pick several",
+          question: multiQuestion,
+        }),
+        fakeItem({
+          uid: "itm_bad2",
+          number: 18,
+          title: "Malformed second question",
+          question: malformedTwoQuestions,
+        }),
+        fakeItem({
+          uid: "itm_bad1",
+          number: 19,
+          title: "Malformed replies",
+          question: malformedSingleQuestion,
+        }),
+        fakeItem({
+          uid: "itm_baddec",
+          number: 20,
+          title: "Non-array decisions",
+          question: badDecisionsQuestion,
+        }),
       ],
     },
   });
@@ -893,6 +1068,28 @@ async function writeFakeOrca(
     ),
     itm_noq: fakeDetail(fakeItem({ uid: "itm_noq", number: 14, question: null })),
     itm_noid: fakeDetail(fakeItem({ uid: "itm_noid", number: 15, question: noIdQuestion })),
+    itm_twoq: fakeDetail(fakeItem({ uid: "itm_twoq", number: 16, question: twoQuestions })),
+    itm_multisel: fakeDetail(
+      fakeItem({ uid: "itm_multisel", number: 17, question: multiQuestion }),
+    ),
+    itm_bad2: fakeDetail(
+      fakeItem({ uid: "itm_bad2", number: 18, question: malformedTwoQuestions }),
+    ),
+    itm_bad1: fakeDetail(
+      fakeItem({ uid: "itm_bad1", number: 19, question: malformedSingleQuestion }),
+    ),
+    itm_baddec: fakeDetail(
+      fakeItem({ uid: "itm_baddec", number: 20, question: badDecisionsQuestion }),
+      [
+        {
+          id: "e1",
+          kind: "commented",
+          actor: { kind: "bot", botId: "bot_atlas" },
+          data: { text: "Who should own the support rota this week?" },
+          at: 1_700_000_000_000,
+        },
+      ],
+    ),
   };
   const cli = join(dir, "fake-orca");
   await writeFile(
@@ -1362,6 +1559,54 @@ describe("POST /api/items/:uid/answers with a stubbed orca executable", () => {
       ).toBe(400);
       expect((await postAnswer(board, "--help", { answer: "Red" })).status).toBe(400);
       expect(setBlocks(await readFile(argsFile, "utf8"))).toHaveLength(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("complex items refuse every board answer with no write call", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeFakeOrca(dir);
+      const board = await startBoard({ ORCA_CLI: cli });
+      // Two questions (even sharing the ask id) and a pick-several question are
+      // complex: the answer route conflicts and the stub CLI sees no write.
+      expect(
+        (await postAnswer(board, "itm_twoq", { answer: "Red", questionId: "e1" })).status,
+      ).toBe(409);
+      expect(
+        (await postAnswer(board, "itm_multisel", { answer: "Red", questionId: "e1" })).status,
+      ).toBe(409);
+      expect(
+        (await postAnswer(board, "itm_twoq", { answer: "Red", questionId: "e9" })).status,
+      ).toBe(409);
+      expect(setBlocks(await readFile(argsFile, "utf8"))).toHaveLength(0);
+      expect(wakeBlocks(await readFile(argsFile, "utf8"))).toHaveLength(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("malformed asks refuse every board answer with no write call", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeFakeOrca(dir);
+      const board = await startBoard({ ORCA_CLI: cli });
+      // A malformed decision poisons the whole ask: the lone good decision in
+      // itm_bad2 must not become answerable, and itm_bad1 is malformed alone.
+      expect(
+        (await postAnswer(board, "itm_bad2", { answer: "Red", questionId: "e1" })).status,
+      ).toBe(409);
+      expect(
+        (await postAnswer(board, "itm_bad1", { answer: "Red", questionId: "e1" })).status,
+      ).toBe(409);
+      // Present non-array decisions with valid text, ask event in history:
+      // malformed, never text-only, and never uncertain from the history fallback.
+      expect(
+        (await postAnswer(board, "itm_baddec", { answer: "nova", questionId: "e1" })).status,
+      ).toBe(409);
+      expect(setBlocks(await readFile(argsFile, "utf8"))).toHaveLength(0);
+      expect(wakeBlocks(await readFile(argsFile, "utf8"))).toHaveLength(0);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -1919,7 +2164,7 @@ describe("POST answers retries with a stateful stubbed orca", () => {
       );
       expect(second.ok).toBe(true);
       expect(second.item.status).toBe("in_progress");
-      expect(second.item.question).toBeNull();
+      expect(second.item.questions).toEqual([]);
       const shows = argBlocks(await readFile(argsFile, "utf8")).filter((b) =>
         b.join(" ").includes("item show"),
       );
@@ -1951,13 +2196,13 @@ describe("POST /api/items/:uid/answers in fixture mode", () => {
     );
     const card = list.items.find((i: { id: string }) => i.id === "itm_101");
     expect(card.status).toBe("in_progress");
-    expect(card.question).toBeNull();
+    expect(card.questions).toEqual([]);
 
     const detail = JSON.parse(
       (await httpRequest(board.port, "GET", "/api/items/itm_101", undefined, host)).body,
     );
     expect(detail.item.status).toBe("in_progress");
-    expect(detail.item.question).toBeNull();
+    expect(detail.item.questions).toEqual([]);
 
     // The same worker test submission again: the answers route is never a wake
     // retry, so the repeat is a plain conflict with no second write.
