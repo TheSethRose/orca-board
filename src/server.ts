@@ -15,9 +15,11 @@ import {
   AttachmentFailedError,
   type AttachmentResponse,
   AttachmentValidationError,
+  contentDisposition,
+  inlineImageType,
   MAX_ATTACHMENT_BYTES,
   parseAttachmentUpload,
-  sanitizeFilename,
+  resolveStoredAttachment,
   storeAttachment,
 } from "./attachment";
 import { type Item, type ItemsResponse, parseDependsOnLine, resolveDependencyChain } from "./board";
@@ -32,7 +34,6 @@ import {
   type ItemDetail,
   type ItemDetailResponse,
   ItemNotFoundError,
-  isStoredAttachmentPath,
   isValidUid,
   publicItemDetail,
   readAutomationFixture,
@@ -1015,8 +1016,45 @@ function logAttachmentFailure(stage: string, code: string, exitCode?: number) {
   console.error(`[orca-board] attachment_failed stage=${stage} code=${code}${exit}`);
 }
 
-/** Multipart bodies carry the file plus a little framing; anything past this cannot fit the cap. */
+/**
+ * Multipart bodies carry the file plus a little framing; anything past this cannot fit the
+ * cap. This allowance bounds buffered bytes: a streamed body is cut off as soon as the
+ * running total passes the cap plus this overhead, before any parsing happens.
+ */
 const UPLOAD_BODY_SLACK_BYTES = 1024 * 1024;
+
+/**
+ * Reads a request body under a hard streamed cap. Returns the buffered bytes, "too-large"
+ * the moment the running total passes `cap` (the stream is canceled, nothing more is
+ * buffered), or null when the request carries no body stream. A chunked body with no
+ * declared length hits the same cap during streaming, never after whole buffering.
+ */
+async function readBoundedBody(
+  req: Request,
+  cap: number,
+): Promise<Uint8Array | "too-large" | null> {
+  const reader = req.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > cap) {
+      await reader.cancel().catch(() => {});
+      return "too-large";
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out;
+}
 
 /**
  * Handles POST /api/items/:uid/attachments with the same guards as an answer, except the body
@@ -1045,9 +1083,26 @@ async function attachCard(req: Request, uid: string): Promise<Response> {
       error: "That file is too large. Attachments take up to 10 MB.",
     });
   }
+  const bodyBytes = await readBoundedBody(req, MAX_ATTACHMENT_BYTES + UPLOAD_BODY_SLACK_BYTES);
+  if (bodyBytes === "too-large") {
+    return json(413, {
+      ok: false,
+      error: "That file is too large. Attachments take up to 10 MB.",
+    });
+  }
   let upload: Awaited<ReturnType<typeof parseAttachmentUpload>>;
   try {
-    upload = await parseAttachmentUpload(await req.formData());
+    if (bodyBytes === null) throw new Error("no body");
+    const buffered = bodyBytes.buffer.slice(
+      bodyBytes.byteOffset,
+      bodyBytes.byteOffset + bodyBytes.byteLength,
+    ) as ArrayBuffer;
+    const form = await new Request("http://127.0.0.1/", {
+      method: "POST",
+      headers: { "content-type": req.headers.get("content-type") ?? "" },
+      body: buffered,
+    }).formData();
+    upload = await parseAttachmentUpload(form);
   } catch (error) {
     if (error instanceof AttachmentValidationError) {
       return json(error.status, { ok: false, error: error.message });
@@ -1127,8 +1182,10 @@ const ATTACHMENT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 /**
  * Handles GET /api/items/:uid/attachments/:attachmentId: serves the bytes of one attachment
- * named in a fresh read of the item, never a client-supplied path. In fixture mode the bytes
- * are the in-memory upload or made-up fixture bytes, with no CLI call and no disk read.
+ * resolved from a fresh read of this item (structured image metadata first, then text file
+ * references), verified against the real host store root, never a client-supplied path.
+ * Only sniffed raster images display inline; everything else downloads. In fixture mode
+ * the bytes are the in-memory upload or made-up fixture bytes, with no CLI call or disk read.
  */
 async function readAttachment(uid: string, attachmentId: string): Promise<Response> {
   const headers = { "cache-control": "no-store" };
@@ -1148,7 +1205,6 @@ async function readAttachment(uid: string, attachmentId: string): Promise<Respon
     return fail(502, "Could not load the attachment. Try again.");
   }
   let bytes: Uint8Array;
-  let type: string;
   let filename: string;
   if (FIXTURE) {
     // An upload made in this fixture session lives only in memory; the static fixture
@@ -1156,37 +1212,36 @@ async function readAttachment(uid: string, attachmentId: string): Promise<Respon
     const kept = fixtureAttachments.get(`${uid} ${attachmentId}`);
     if (kept) {
       bytes = kept.bytes;
-      type = kept.type;
       filename = kept.filename;
     } else {
       const found = findAttachment(detail, attachmentId);
       if (!found) return fail(404, "That attachment is no longer on the item.");
-      if (found.kind === "image") {
-        bytes = FIXTURE_PNG_BYTES;
-        type = found.type ?? "image/png";
-      } else {
-        bytes = FIXTURE_FILE_BYTES;
-        type = found.type ?? "text/plain";
-      }
+      bytes = found.kind === "image" ? FIXTURE_PNG_BYTES : FIXTURE_FILE_BYTES;
       filename = found.name;
     }
   } else {
     const found = findAttachment(detail, attachmentId);
     if (!found) return fail(404, "That attachment is no longer on the item.");
-    const path = found.path;
-    if (!path || !isStoredAttachmentPath(path)) {
+    // The detail names a candidate path; only a committed file verified inside the real
+    // host store root (realpath containment, not the candidate string) may serve bytes.
+    // Anything else reads as no attachment at all, with nothing served.
+    const resolved = found.path ? await resolveStoredAttachment(found.path) : null;
+    if (resolved === null) {
       logAttachmentFailure("read", "unavailable");
-      return fail(502, "Could not load the attachment. Try again.");
+      return fail(404, "That attachment is no longer on the item.");
     }
     try {
-      bytes = new Uint8Array(await readFile(path));
+      bytes = new Uint8Array(await readFile(resolved));
     } catch {
       logAttachmentFailure("read", "unavailable");
       return fail(502, "Could not load the attachment. Try again.");
     }
-    type = found.type ?? "application/octet-stream";
     filename = found.name;
   }
+  // Only allowlisted raster images sniffed from the bytes themselves may display inline
+  // from this origin. Everything else (HTML and SVG included) downloads as octet-stream,
+  // so an uploaded file can never run script in the board's origin.
+  const inlineType = inlineImageType(bytes);
   const body = bytes.buffer.slice(
     bytes.byteOffset,
     bytes.byteOffset + bytes.byteLength,
@@ -1195,8 +1250,8 @@ async function readAttachment(uid: string, attachmentId: string): Promise<Respon
     status: 200,
     headers: {
       "cache-control": "no-store",
-      "content-type": type,
-      "content-disposition": `inline; filename="${sanitizeFilename(filename)}"`,
+      "content-type": inlineType ?? "application/octet-stream",
+      "content-disposition": contentDisposition(filename, inlineType !== null),
       "x-content-type-options": "nosniff",
     },
   });

@@ -154,8 +154,47 @@ export async function attachFilesInOrder(
   return { saved, failures };
 }
 
+/**
+ * The uid paste or drop may attach to right now: the controls' item only while it is
+ * still the open one. A switch clears the binding, so input landing mid-switch attaches
+ * nowhere instead of writing to the previous card.
+ */
+export function dispatchTargetUid(
+  currentUid: string | null,
+  controlsUid: string | null,
+): string | null {
+  return currentUid !== null && controlsUid !== null && currentUid === controlsUid
+    ? controlsUid
+    : null;
+}
+
+export interface AttachBatchOptions {
+  fetchFn: typeof fetch;
+  itemId: string;
+  files: Iterable<File>;
+  /** False once the open detail has switched away from this batch's item. */
+  isCurrent: () => boolean;
+  onSaved: () => void;
+  onFailures: (failures: AttachBatchResult["failures"]) => void;
+}
+
+/**
+ * Runs one attach batch, then reports to its callbacks only if the batch's item is still
+ * the open one. A completion arriving after a switch is stale: it renders nothing and
+ * refreshes nothing, so the new card never shows the old card's result.
+ */
+export async function runAttachBatch(options: AttachBatchOptions): Promise<"done" | "stale"> {
+  const result = await attachFilesInOrder(options.fetchFn, options.itemId, options.files);
+  if (!options.isCurrent()) return "stale";
+  if (result.failures.length) options.onFailures(result.failures);
+  if (result.saved > 0) options.onSaved();
+  return "done";
+}
+
 export interface AttachControls {
   root: HTMLElement;
+  /** The item these controls attach to, captured when they were rendered. */
+  itemId: string;
   /** Attaches one batch in order. While a batch runs, later calls do nothing. */
   attach: (files: Iterable<File>) => Promise<void>;
   isBusy: () => boolean;
@@ -170,6 +209,8 @@ export interface AttachControls {
 export function renderAttachControls(options: {
   itemId: string;
   onAttached: () => void;
+  /** False once the open detail has switched away from this item; defaults to always current. */
+  isCurrent?: () => boolean;
 }): AttachControls {
   const { itemId, onAttached } = options;
   const errors = el("div", { className: "attach-errors" });
@@ -206,19 +247,26 @@ export function renderAttachControls(options: {
     if (!batch.length) return;
     setBusy(true);
     errors.replaceChildren();
-    const result = await attachFilesInOrder(fetch, itemId, batch);
-    for (const failure of result.failures) {
-      errors.append(
-        el("p", { className: "attach-error", role: "alert" }, [
-          `Couldn’t attach ${failure.filename}: ${failure.error}`,
-        ]),
-      );
-    }
+    await runAttachBatch({
+      fetchFn: fetch,
+      itemId,
+      files: batch,
+      isCurrent: () => options.isCurrent?.() ?? true,
+      onSaved: () => onAttached(),
+      onFailures: (failures) => {
+        for (const failure of failures) {
+          errors.append(
+            el("p", { className: "attach-error", role: "alert" }, [
+              `Couldn’t attach ${failure.filename}: ${failure.error}`,
+            ]),
+          );
+        }
+      },
+    });
     setBusy(false);
-    if (result.saved > 0) onAttached();
   }
 
-  return { root, attach, isBusy: () => busy };
+  return { root, itemId, attach, isBusy: () => busy };
 }
 
 /** Full-size image view: an overlay dialog; Escape or the close button returns focus. */

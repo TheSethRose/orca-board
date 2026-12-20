@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { contentDisposition } from "../src/attachment";
 import {
   attachFilesInOrder,
   attachmentUrl,
   attachmentView,
+  dispatchTargetUid,
   filesOf,
   formatBytes,
   pasteAttaches,
+  runAttachBatch,
   uploadOne,
 } from "../src/client/attachment";
 import type { DetailAttachment } from "../src/detail";
@@ -20,6 +23,106 @@ describe("pasteAttaches", () => {
     expect(pasteAttaches({ ...open, inField: true })).toBe(false);
     expect(pasteAttaches({ ...open, fileCount: 0 })).toBe(false);
     expect(pasteAttaches({ ...open, fileCount: 3 })).toBe(true);
+  });
+});
+
+describe("dispatchTargetUid", () => {
+  test("binds only while the controls' item is still the open one", () => {
+    expect(dispatchTargetUid("itm_a", "itm_a")).toBe("itm_a");
+    expect(dispatchTargetUid("itm_b", "itm_a")).toBeNull();
+    expect(dispatchTargetUid(null, "itm_a")).toBeNull();
+    expect(dispatchTargetUid("itm_a", null)).toBeNull();
+    expect(dispatchTargetUid(null, null)).toBeNull();
+  });
+});
+
+describe("runAttachBatch", () => {
+  const file = (name: string) =>
+    new File([name], name, { type: "text/plain" }) as unknown as globalThis.File;
+  const okFetch = (async () =>
+    ({
+      ok: true,
+      status: 201,
+      json: async () => ({
+        ok: true,
+        eventId: "e9",
+        attachmentId: "e9__0",
+        filename: "a.txt",
+        type: "text/plain",
+        size: 5,
+      }),
+    }) as Response) as unknown as typeof fetch;
+
+  test("reports a saved batch while its item is still current", async () => {
+    let saved = 0;
+    const outcome = await runAttachBatch({
+      fetchFn: okFetch,
+      itemId: "itm_a",
+      files: [file("a.txt")],
+      isCurrent: () => true,
+      onSaved: () => saved++,
+      onFailures: () => {},
+    });
+    expect(outcome).toBe("done");
+    expect(saved).toBe(1);
+  });
+
+  test("a completion after a switch is stale: nothing renders, nothing refreshes", async () => {
+    let current = true;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const seenUrls: string[] = [];
+    const slowFetch = (async (url: string) => {
+      seenUrls.push(String(url));
+      await gate;
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          ok: true,
+          eventId: "e9",
+          attachmentId: "e9__0",
+          filename: "a.txt",
+          type: "text/plain",
+          size: 5,
+        }),
+      } as Response;
+    }) as typeof fetch;
+    let saved = 0;
+    let failures = 0;
+    const batch = runAttachBatch({
+      fetchFn: slowFetch,
+      itemId: "itm_old",
+      files: [file("a.txt")],
+      isCurrent: () => current,
+      onSaved: () => saved++,
+      onFailures: () => failures++,
+    });
+    // The detail switches to another card while the upload is in flight.
+    current = false;
+    release();
+    await expect(batch).resolves.toBe("stale");
+    expect(saved).toBe(0);
+    expect(failures).toBe(0);
+    // The only request ever made was the old item's own upload.
+    expect(seenUrls).toEqual(["/api/items/itm_old/attachments"]);
+  });
+});
+
+describe("contentDisposition", () => {
+  test("unicode names carry an ASCII fallback plus the UTF-8 form", () => {
+    const value = contentDisposition("café-日本.png", false);
+    expect(value).toContain('filename="caf_-__.png"');
+    expect(value).toContain("filename*=UTF-8''caf%C3%A9-%E6%97%A5%E6%9C%AC.png");
+    expect(value.startsWith("attachment;")).toBe(true);
+  });
+
+  test("plain names and the inline verb read plainly", () => {
+    expect(contentDisposition("shot.png", true)).toBe(
+      "inline; filename=\"shot.png\"; filename*=UTF-8''shot.png",
+    );
   });
 });
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -501,6 +501,62 @@ const postAttachment = (
 const getRaw = (board: Board, path: string, host?: string) =>
   rawRequest(board.port, "GET", path, undefined, host ?? `127.0.0.1:${board.port}`);
 
+/**
+ * Posts an oversize multipart body with no declared length, in slices, so the server must
+ * cut it off mid-stream. Resolves with the server's early response even if the socket
+ * closes while the client is still writing.
+ */
+function postChunkedOversize(board: Board, uid: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolve) => {
+    const head = Buffer.from(
+      `--${BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="big.bin"\r\n` +
+        "Content-Type: application/octet-stream\r\n\r\n",
+    );
+    const payload = Buffer.alloc(MAX_ATTACHMENT_BYTES + 1024 * 1024 + 512 * 1024, 0x61);
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const finish = (status: number) => {
+      if (settled) return;
+      settled = true;
+      resolve({ status, body: Buffer.concat(chunks).toString() });
+    };
+    const req = request(
+      {
+        host: "127.0.0.1",
+        port: board.port,
+        path: `/api/items/${uid}/attachments`,
+        method: "POST",
+        headers: {
+          host: `127.0.0.1:${board.port}`,
+          "content-type": `multipart/form-data; boundary=${BOUNDARY}`,
+          "transfer-encoding": "chunked",
+        },
+      },
+      (res) => {
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => finish(res.statusCode ?? 0));
+      },
+    );
+    req.on("error", () => finish(0));
+    req.write(head);
+    const slice = 256 * 1024;
+    for (let at = 0; at < payload.length; at += slice) {
+      try {
+        req.write(payload.subarray(at, at + slice));
+      } catch {
+        break;
+      }
+      if (settled) break;
+    }
+    try {
+      req.end(Buffer.from(`\r\n--${BOUNDARY}--\r\n`));
+    } catch {
+      // The server already answered and closed; the response above settles the test.
+    }
+    setTimeout(() => finish(0), 20_000).unref?.();
+  });
+}
+
 function argBlocks(text: string): string[][] {
   return text
     .split("---\n")
@@ -731,7 +787,10 @@ describe("GET /api/items/:uid/attachments/:attachmentId with a stubbed orca exec
     const dir = await mkdtemp(join(tmpdir(), "orca-board-attach-"));
     try {
       const fake = await writeFakeOrca(dir);
-      const board = await startBoard({ ORCA_CLI: fake.cli });
+      const board = await startBoard({
+        ORCA_CLI: fake.cli,
+        ORCA_BOARD_ATTACHMENT_STORE: join(dir, "agent-session-attachments"),
+      });
       const detail = await getRaw(board, "/api/items/itm_att2");
       expect(detail.status).toBe(200);
       const detailBody = detail.body.toString();
@@ -761,6 +820,289 @@ describe("GET /api/items/:uid/attachments/:attachmentId with a stubbed orca exec
         (await getRaw(board, "/api/items/itm_att2/attachments/e5__0", `evil.example:${board.port}`))
           .status,
       ).toBe(403);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+/** A fake `orca` (a Bun script) whose comment copies the file into the stub store. */
+async function writeRoundTripOrca(dir: string): Promise<{
+  cli: string;
+  argsFile: string;
+  storeRoot: string;
+}> {
+  const argsFile = join(dir, "orca-args.txt");
+  await writeFile(argsFile, "");
+  const storeRoot = join(dir, "store", "agent-session-attachments");
+  const uuidDir = join(storeRoot, "44444444-5555-4666-8777-888888888888");
+  const marker = join(dir, "stored-name.txt");
+  const pathFile = join(dir, "stored-path.txt");
+  const item = {
+    uid: "itm_rt",
+    number: 56,
+    owner: { name: "atlas" },
+    title: "Round trip",
+    status: "in_progress",
+    links: [],
+    version: 4,
+  };
+  const cli = join(dir, "fake-orca");
+  await writeFile(
+    cli,
+    [
+      "#!/usr/bin/env bun",
+      'import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";',
+      'import { basename, join } from "node:path";',
+      `const argsFile = ${JSON.stringify(argsFile)};`,
+      `const uuidDir = ${JSON.stringify(uuidDir)};`,
+      `const marker = ${JSON.stringify(marker)};`,
+      `const pathFile = ${JSON.stringify(pathFile)};`,
+      `const item = ${JSON.stringify(item)};`,
+      "const args = process.argv.slice(2);",
+      'appendFileSync(argsFile, args.join("\\n") + "\\n---\\n");',
+      'if (args[0] === "bot" && args[1] === "chats") {',
+      '  console.log(JSON.stringify({ ok: true, result: { chats: [{ id: "atlas-home-session", home: true, homeOf: "owner", closed: false }] } }));',
+      '} else if (args[2] === "comment") {',
+      '  if (process.env.ORCA_AGENT_SESSION_ID !== "atlas-home-session") { console.error("missing caller session"); process.exit(42); }',
+      "  const file = args[args.indexOf('--file') + 1];",
+      "  const name = basename(file);",
+      "  mkdirSync(uuidDir, { recursive: true });",
+      "  const dest = join(uuidDir, name);",
+      "  copyFileSync(file, dest);",
+      "  writeFileSync(marker, name);",
+      "  writeFileSync(pathFile, dest);",
+      '  console.log(JSON.stringify({ ok: true, result: { eventId: "e5" } }));',
+      '} else if (args[2] === "show") {',
+      "  const base = { id: 'e1', kind: 'made', actor: { kind: 'bot', botId: 'bot_atlas' }, data: { title: 'Round trip', status: 'in_progress' }, at: 1700000000000 };",
+      "  const events = [base];",
+      "  if (existsSync(marker)) {",
+      "    const name = readFileSync(marker, 'utf8');",
+      "    const stored = readFileSync(pathFile, 'utf8');",
+      "    const bytes = statSync(stored).size;",
+      "    const data = /\\.(png|jpe?g|gif|webp)$/i.test(name)",
+      "      ? { text: 'file', images: [{ path: stored, name, bytes }] }",
+      "      : { text: 'file\\n\\n@' + stored };",
+      "    events.push({ id: 'e5', kind: 'commented', actor: { kind: 'bot', botId: 'bot_atlas' }, data, at: 1700000001000 });",
+      "  }",
+      "  console.log(JSON.stringify({ ok: true, result: { item, events } }));",
+      "} else {",
+      '  console.log(JSON.stringify({ ok: true, result: { bots: [{ name: "atlas" }] } }));',
+      "}",
+      "",
+    ].join("\n"),
+  );
+  await chmod(cli, 0o755);
+  return { cli, argsFile, storeRoot };
+}
+
+/** A fake `orca` serving fixed per-item show replies: `shows[uid]` is the full stdout. */
+async function writeStaticOrca(
+  dir: string,
+  shows: Record<string, string>,
+): Promise<{ cli: string; argsFile: string }> {
+  const argsFile = join(dir, "orca-args.txt");
+  await writeFile(argsFile, "");
+  const cli = join(dir, "fake-orca");
+  await writeFile(
+    cli,
+    [
+      "#!/usr/bin/env bun",
+      'import { appendFileSync } from "node:fs";',
+      `const argsFile = ${JSON.stringify(argsFile)};`,
+      `const shows = ${JSON.stringify(shows)};`,
+      "const args = process.argv.slice(2);",
+      'appendFileSync(argsFile, args.join("\\n") + "\\n---\\n");',
+      'if (args[1] === "chats") {',
+      '  console.log(JSON.stringify({ ok: true, result: { chats: [{ id: "atlas-home-session", home: true, homeOf: "owner", closed: false }] } }));',
+      '} else if (args[2] === "show") {',
+      "  const id = args[args.indexOf('--id') + 1];",
+      "  console.log(shows[id] ?? JSON.stringify({ ok: false, error: { code: 'not_found', message: 'No such item.' } }));",
+      "} else {",
+      '  console.log(JSON.stringify({ ok: true, result: { bots: [{ name: "atlas" }] } }));',
+      "}",
+      "",
+    ].join("\n"),
+  );
+  await chmod(cli, 0o755);
+  return { cli, argsFile };
+}
+
+const showReply = (uid: string, events: unknown[]) =>
+  JSON.stringify({
+    ok: true,
+    result: {
+      item: {
+        uid,
+        number: 57,
+        owner: { name: "atlas" },
+        title: "Stub",
+        status: "in_progress",
+        links: [],
+        version: 4,
+      },
+      events,
+    },
+  });
+
+const commentedEvent = (data: Record<string, unknown>) => ({
+  id: "e5",
+  kind: "commented",
+  actor: { kind: "bot", botId: "bot_atlas" },
+  data,
+  at: 1_700_000_000_000,
+});
+
+describe("attachment round trip through the stubbed CLI store", () => {
+  test("a PNG written by the comment call reads back inline, byte for byte", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-attach-"));
+    try {
+      const fake = await writeRoundTripOrca(dir);
+      const board = await startBoard({
+        ORCA_CLI: fake.cli,
+        ORCA_BOARD_ATTACHMENT_STORE: fake.storeRoot,
+      });
+      const payload = new Uint8Array([...PNG_BYTES, 0x72, 0x74]);
+      const posted = await postAttachment(board, "itm_rt", { bytes: payload });
+      expect(posted.status).toBe(201);
+      expect(JSON.parse(posted.body.toString()).attachmentId).toBe("e5__0");
+      const read = await getRaw(board, "/api/items/itm_rt/attachments/e5__0");
+      expect(read.status).toBe(200);
+      expect([...read.body]).toEqual([...payload]);
+      expect(read.headers["content-type"]).toBe("image/png");
+      expect(String(read.headers["content-disposition"])).toContain("inline;");
+      expect(read.headers["x-content-type-options"]).toBe("nosniff");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an HTML file written by the comment call reads back as a download, never inline", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-attach-"));
+    try {
+      const fake = await writeRoundTripOrca(dir);
+      const board = await startBoard({
+        ORCA_CLI: fake.cli,
+        ORCA_BOARD_ATTACHMENT_STORE: fake.storeRoot,
+      });
+      const payload = new TextEncoder().encode("<html><script>evil()</script></html>");
+      const posted = await postAttachment(board, "itm_rt", {
+        filename: "page.html",
+        bytes: payload,
+        type: "text/html",
+      });
+      expect(posted.status).toBe(201);
+      const read = await getRaw(board, "/api/items/itm_rt/attachments/e5__0");
+      expect(read.status).toBe(200);
+      expect([...read.body]).toEqual([...payload]);
+      expect(read.headers["content-type"]).toBe("application/octet-stream");
+      expect(String(read.headers["content-disposition"]).startsWith("attachment;")).toBe(true);
+      expect(read.headers["x-content-type-options"]).toBe("nosniff");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("forged attachment references read no bytes", () => {
+  test("outside text refs, segment-anywhere paths, and symlink escapes all refuse", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-attach-"));
+    try {
+      const root = join(dir, "agent-session-attachments");
+      const uuidIn = "11111111-2222-4333-8444-555555555555";
+      const uuidElse = "22222222-3333-4444-8555-666666666666";
+      const secret = new TextEncoder().encode("SECRET-OUTSIDE");
+      const outsidePath = join(dir, "secret.txt");
+      await writeFile(outsidePath, secret);
+      const segPath = join(dir, "elsewhere", "agent-session-attachments", uuidElse, "evil.png");
+      await mkdir(dirname(segPath), { recursive: true });
+      await writeFile(segPath, new Uint8Array([...PNG_BYTES, 0x53]));
+      const linkPath = join(root, uuidIn, "link.png");
+      await mkdir(dirname(linkPath), { recursive: true });
+      await symlink(outsidePath, linkPath);
+      const forged = showReply("itm_forged", [
+        commentedEvent({
+          text: `see @${outsidePath} please`,
+          images: [
+            { path: segPath, name: "evil.png", bytes: 9 },
+            { path: linkPath, name: "link.png", bytes: secret.length },
+          ],
+        }),
+      ]);
+      const other = showReply("itm_other", [
+        {
+          id: "e1",
+          kind: "made",
+          actor: { kind: "bot", botId: "bot_atlas" },
+          data: { title: "Other", status: "in_progress" },
+          at: 1_700_000_000_000,
+        },
+      ]);
+      const fake = await writeStaticOrca(dir, { itm_forged: forged, itm_other: other });
+      const board = await startBoard({
+        ORCA_CLI: fake.cli,
+        ORCA_BOARD_ATTACHMENT_STORE: root,
+      });
+      const detail = await getRaw(board, "/api/items/itm_forged");
+      const parsed = JSON.parse(detail.body.toString());
+      // Only the two committed-shape image entries list; the outside text ref never does.
+      expect(parsed.item.history[0].attachments.map((a: { name: string }) => a.name)).toEqual([
+        "evil.png",
+        "link.png",
+      ]);
+      for (const id of ["e5__0", "e5__1"]) {
+        const read = await getRaw(board, `/api/items/itm_forged/attachments/${id}`);
+        expect(read.status).toBe(404);
+        expect(read.body.toString()).not.toContain("SECRET-OUTSIDE");
+      }
+      // An attachment id minted under one item reads nothing under another item.
+      const cross = await getRaw(board, "/api/items/itm_other/attachments/e5__0");
+      expect(cross.status).toBe(404);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("unicode attachment names", () => {
+  test("a unicode filename downloads with both header forms and never throws", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-attach-"));
+    try {
+      const root = join(dir, "agent-session-attachments");
+      const name = "café-日本.png";
+      const stored = join(root, "33333333-4444-4555-8666-777777777777", name);
+      await mkdir(dirname(stored), { recursive: true });
+      await writeFile(stored, PNG_BYTES);
+      const show = showReply("itm_uni", [
+        commentedEvent({ text: "shot", images: [{ path: stored, name, bytes: PNG_BYTES.length }] }),
+      ]);
+      const fake = await writeStaticOrca(dir, { itm_uni: show });
+      const board = await startBoard({
+        ORCA_CLI: fake.cli,
+        ORCA_BOARD_ATTACHMENT_STORE: root,
+      });
+      const read = await getRaw(board, "/api/items/itm_uni/attachments/e5__0");
+      expect(read.status).toBe(200);
+      const disposition = String(read.headers["content-disposition"]);
+      expect(disposition).toContain('filename="caf_-__.png"');
+      expect(disposition).toContain("filename*=UTF-8''caf%C3%A9-%E6%97%A5%E6%9C%AC.png");
+      expect([...read.body]).toEqual([...PNG_BYTES]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("chunked upload streaming cap", () => {
+  test("a chunked oversize body is refused mid-stream and never reaches the CLI", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-attach-"));
+    try {
+      const fake = await writeFakeOrca(dir);
+      const board = await startBoard({ ORCA_CLI: fake.cli });
+      const reply = await postChunkedOversize(board, "itm_att2");
+      expect(reply.status).toBe(413);
+      expect(JSON.parse(reply.body).error).toContain("too large");
+      expect(await commentBlocks(fake.argsFile)).toHaveLength(0);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

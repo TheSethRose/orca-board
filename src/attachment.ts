@@ -1,7 +1,7 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { attachmentTypeForName } from "./detail";
+import { mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join, sep } from "node:path";
+import { attachmentTypeForName, isStoredAttachmentPath } from "./detail";
 import { CreateFailedError, parseBotHomeChatId } from "./new-card";
 import { CliError, type Runner, type RunResult } from "./orca";
 
@@ -131,8 +131,8 @@ export function sanitizeFilename(rawName: string, fallbackType?: string | null):
   return extension ? `attachment.${extension}` : "attachment";
 }
 
-/** True when the bytes start with a file signature this board recognizes. */
-function sniffType(bytes: Uint8Array): string | null {
+/** The type a recognized signature in the bytes names, or null when none matches. */
+export function sniffAttachmentType(bytes: Uint8Array): string | null {
   const starts = (prefix: number[]) => prefix.every((byte, index) => bytes[index] === byte);
   if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
   if (starts([0xff, 0xd8, 0xff])) return "image/jpeg";
@@ -159,7 +159,7 @@ export function detectAttachmentType(
   declaredType: string | null,
   filename: string,
 ): string {
-  const sniffed = sniffType(bytes);
+  const sniffed = sniffAttachmentType(bytes);
   if (sniffed) return sniffed;
   const declared = (declaredType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
   if (
@@ -347,4 +347,85 @@ export async function storeAttachment(
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+/** Raster image types that may display inline, by sniffed signature only. SVG never does. */
+const INLINE_RASTER_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+/** The inline-displayable raster type the bytes sniff as, or null for everything else. */
+export function inlineImageType(bytes: Uint8Array): string | null {
+  const sniffed = sniffAttachmentType(bytes);
+  return sniffed !== null && INLINE_RASTER_TYPES.has(sniffed) ? sniffed : null;
+}
+
+/**
+ * A Content-Disposition value that cannot throw and downloads unicode names correctly:
+ * an ASCII fallback filename (anything outside printable ASCII becomes `_`) plus the
+ * UTF-8 `filename*` form, percent-encoded to attribute characters.
+ */
+export function contentDisposition(filename: string, inline: boolean): string {
+  const name = sanitizeFilename(filename);
+  const ascii = [...name]
+    .map((char) => {
+      const code = char.codePointAt(0) ?? 0;
+      return code < 32 || code > 126 || char === '"' || char === "\\" ? "_" : char;
+    })
+    .join("");
+  const star = encodeURIComponent(name).replace(
+    /['()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`,
+  );
+  return `${inline ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${star}`;
+}
+
+/**
+ * The host attachment store root. The host keeps committed uploads under
+ * `<userData>/agent-session-attachments` (AGENT_SESSION_ATTACHMENTS_DIR_NAME in the
+ * installed shared/agent-session/agent-session-attachments.js; live paths observed under
+ * `~/Library/Application Support/orca/agent-session-attachments/<upload id>/<name>`).
+ * ORCA_BOARD_ATTACHMENT_STORE overrides the derived root (tests point it at a stub store).
+ */
+export function attachmentStoreRoot(): string {
+  const configured = process.env.ORCA_BOARD_ATTACHMENT_STORE;
+  if (configured) return configured;
+  const dir = "agent-session-attachments";
+  return process.platform === "darwin"
+    ? join(homedir(), "Library", "Application Support", "orca", dir)
+    : join(homedir(), ".config", "orca", dir);
+}
+
+let storeRootReal: Promise<string | null> | null = null;
+
+/** The `<upload id>` segment shape of a committed store path. */
+const UPLOAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Resolves a candidate attachment path to the real file to serve, or null when the
+ * candidate is not a committed file inside the real store. The candidate must already
+ * have the committed `<store>/<upload id>/<name>` shape; its realpath must then live
+ * directly inside the store root (so symlinks or `..` segments escaping the root, and
+ * store-named directories anywhere else, never serve bytes) and name a regular file.
+ */
+export async function resolveStoredAttachment(candidate: string): Promise<string | null> {
+  if (!isStoredAttachmentPath(candidate)) return null;
+  storeRootReal ??= realpath(attachmentStoreRoot()).catch(() => null);
+  const root = await storeRootReal;
+  if (root === null) return null;
+  let real: string;
+  try {
+    real = await realpath(candidate);
+  } catch {
+    return null;
+  }
+  if (!real.startsWith(root + sep)) return null;
+  const relative = real.slice(root.length + 1).split(sep);
+  if (relative.length !== 2) return null;
+  const [uploadId, name] = relative as [string, string];
+  if (!UPLOAD_ID.test(uploadId) || name === "" || name === ".upload.part") return null;
+  try {
+    if (!(await stat(real)).isFile()) return null;
+  } catch {
+    return null;
+  }
+  return real;
 }

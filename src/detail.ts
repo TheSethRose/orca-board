@@ -302,10 +302,17 @@ function attachmentName(name: string, path: string): string {
 }
 
 /**
- * A commented event's attachments. Images ride in `data.images` as `{path, name, bytes}`;
- * other files ride in the comment text as `@<stored path>` references. Entries shaped
- * otherwise are dropped, and a path named twice is kept once. Ids are `<event id>__<index>`
- * in reply order: images first, then file references.
+ * A commented event's attachments, from the host-verified metadata on the event first.
+ * Images ride in `data.images` as `{path, name, bytes}`: the structured field the host
+ * writes for image files it copied into its attachment store (botItemCommentImages in
+ * the installed shared/bots/bot-items.js; the same shape rides on question.images).
+ * Other files have no structured field: when the host prepares a comment it copies
+ * non-image files into the same store and appends `@<stored path>` references to the
+ * comment text, claimed for the item chat, so file references are read from the text
+ * but only ever in committed store shape. Listing is not serving: the read endpoint
+ * re-verifies every resolved path against the real store root before sending bytes.
+ * Entries shaped otherwise are dropped, and a path named twice is kept once. Ids are
+ * `<event id>__<index>` in reply order: structured images first, then file references.
  */
 function attachmentsOf(eventId: string, data: Raw): DetailAttachment[] {
   const out: DetailAttachment[] = [];
@@ -333,6 +340,7 @@ function attachmentsOf(eventId: string, data: Raw): DetailAttachment[] {
       if (!isObject(image)) continue;
       const { path, name, bytes } = image;
       if (typeof path !== "string" || path === "") continue;
+      if (!isStoredAttachmentPath(path)) continue;
       if (typeof name !== "string" || name === "") continue;
       if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) continue;
       add("image", path, name, bytes);

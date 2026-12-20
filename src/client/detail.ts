@@ -11,6 +11,7 @@ import { renderMarkdown } from "../markdown";
 import { answerFeedback, renderAnswerControls } from "./answer";
 import {
   type AttachControls,
+  dispatchTargetUid,
   filesOf,
   isFieldTarget,
   pasteAttaches,
@@ -62,6 +63,17 @@ function hideDropOverlay() {
   if (dropOverlay) dropOverlay.hidden = true;
 }
 
+/**
+ * The controls paste and drop may dispatch to right now: only the ones rendered for the
+ * item that is still open. Dispatch reads the binding at event time, never a uid captured
+ * at render, so input landing during a switch to another card attaches nowhere.
+ */
+function liveAttachControls(): AttachControls | null {
+  return dispatchTargetUid(current, attachControls?.itemId ?? null) === null
+    ? null
+    : attachControls;
+}
+
 let attachWired = false;
 
 /**
@@ -88,35 +100,49 @@ function wireAttachInput() {
     ) {
       return;
     }
-    if (!attachControls || attachControls.isBusy()) return;
+    const controls = liveAttachControls();
+    if (!controls || controls.isBusy()) return;
     event.preventDefault();
-    void attachControls.attach(files);
+    void controls.attach(files);
   });
-  dialogEl.addEventListener("dragenter", (event) => {
+  // Drag and drop attach only on the dialog content. The backdrop keeps its normal
+  // behavior (a click there closes): its handlers only stop the browser navigating
+  // to a dropped file and clear the overlay, and never attach.
+  const content = (dialogEl.querySelector("ui-dialog-content") ?? dialogEl) as HTMLElement;
+  content.addEventListener("dragenter", (event) => {
     if (!dialogEl.open || !hasFiles(event)) return;
     event.preventDefault();
     dragDepth++;
     if (dropOverlay) dropOverlay.hidden = false;
   });
-  dialogEl.addEventListener("dragover", (event) => {
+  content.addEventListener("dragover", (event) => {
     if (!dialogEl.open || !hasFiles(event)) return;
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
     if (dropOverlay) dropOverlay.hidden = false;
   });
-  dialogEl.addEventListener("dragleave", () => {
+  content.addEventListener("dragleave", () => {
     if (!dialogEl.open) return;
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0 && dropOverlay) dropOverlay.hidden = true;
+  });
+  content.addEventListener("drop", (event) => {
+    if (!dialogEl.open) return;
+    event.preventDefault();
+    hideDropOverlay();
+    const files = filesOf(event.dataTransfer);
+    const controls = liveAttachControls();
+    if (files.length && controls && !controls.isBusy()) {
+      void controls.attach(files);
+    }
+  });
+  dialogEl.addEventListener("dragover", (event) => {
+    if (dialogEl.open && hasFiles(event)) event.preventDefault();
   });
   dialogEl.addEventListener("drop", (event) => {
     if (!dialogEl.open) return;
     event.preventDefault();
     hideDropOverlay();
-    const files = filesOf(event.dataTransfer);
-    if (files.length && attachControls && !attachControls.isBusy()) {
-      void attachControls.attach(files);
-    }
   });
 }
 
@@ -441,6 +467,9 @@ function renderDetail(
   const controls = renderAttachControls({
     itemId: item.id,
     onAttached: () => refreshHistory(item.id, onAnswered),
+    // A batch started for this item reports only while this item is still the open one
+    // and these are still its live controls; a switch makes its completion stale.
+    isCurrent: () => current === item.id && attachControls?.itemId === item.id,
   });
   attachControls = controls;
   parts.push(controls.root);
@@ -625,6 +654,9 @@ export function openDetail(
   setDetailLocked(false);
   wireAttachInput();
   current = item.id;
+  // Detach the previous card's attach controls synchronously, before the new detail
+  // loads: paste or drop landing during the switch must not reach the old item.
+  attachControls = null;
   titleEl.textContent = item.title;
   bodyEl.setAttribute("aria-busy", "true");
   bodyEl.replaceChildren(
