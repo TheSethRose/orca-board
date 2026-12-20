@@ -273,6 +273,8 @@ button {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+  /* Room inside the scroll area so a focused row's outline is not clipped at the ends. */
+  padding-block: var(--space-1);
   min-height: 0;
   overflow-y: auto;
 }
