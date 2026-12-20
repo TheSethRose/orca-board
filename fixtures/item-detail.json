@@ -468,6 +468,13 @@
             "name": "Changelog check-back",
             "active": true,
             "wakesAt": 1800080000000
+          },
+          {
+            "kind": "automation",
+            "ref": "fake-paused-check",
+            "name": "Paused changelog ping",
+            "active": false,
+            "wakesAt": 1800090000000
           }
         ],
         "version": 3,

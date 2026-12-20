@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import detailFixture from "../fixtures/item-detail.json";
 import {
+  automationWakeAt,
   buildBoard,
   type Item,
   NO_ACTIVE_WAIT_LABEL,
@@ -97,6 +98,47 @@ describe("parseWait", () => {
       startedAt: null,
       automations: [{ id: "atm_2", name: null, active: null, wakesAt: null }],
     });
+  });
+
+  test("a link with no usable id is dropped entirely, ghost row and all", () => {
+    expect(parseWait(null, [{ kind: "automation" }])).toBeNull();
+    expect(
+      parseWait(null, [
+        { kind: "automation", ref: "", name: "Ghost", active: true, wakesAt: 9_000_000 },
+      ]),
+    ).toBeNull();
+    expect(
+      parseWait(null, [
+        { kind: "automation", ref: "not usable", name: "Ghost", active: true, wakesAt: 9_000_000 },
+      ]),
+    ).toBeNull();
+    expect(
+      parseWait({ text: "Waiting.", at: 1 }, [
+        { kind: "automation", name: "Ghost", active: true, wakesAt: 9_000_000 },
+      ]),
+    ).toEqual({ text: "Waiting.", startedAt: 1, automations: [] });
+    // An explicit id field counts the same way the detail panel reads it.
+    expect(
+      parseWait({ text: "Waiting.", at: 1 }, [
+        { kind: "automation", id: "atm_8", name: "By id", active: true, wakesAt: 9_000_000 },
+      ])?.automations,
+    ).toEqual([{ id: "atm_8", name: "By id", active: true, wakesAt: 9_000_000 }]);
+  });
+
+  test("a non-boolean active value never counts as a wake", () => {
+    const withText = parseWait({ text: "Waiting.", at: 1 }, [
+      { kind: "automation", ref: "atm_7", name: "N", active: "yes", wakesAt: 9_000_000 },
+    ]);
+    expect(withText?.automations[0]?.active).toBeNull();
+    expect(waitState(withText)).toBe("no_deadline");
+    expect(nextWakeAt(withText)).toBeNull();
+    const noText = parseWait(null, [
+      { kind: "automation", ref: "atm_7", active: 1, wakesAt: 9_000_000 },
+    ]);
+    expect(waitState(noText)).toBe("no_active_wait");
+    expect(
+      automationWakeAt({ id: "atm_7", name: null, active: null, wakesAt: 9_000_000 }),
+    ).toBeNull();
   });
 
   test("a wait note with no start still parses, and automations survive a missing wait", () => {
@@ -288,11 +330,20 @@ describe("fixtures cover each wait state", () => {
     expect(nextWakeAt(known?.wait ?? null)).not.toBeNull();
   });
 
+  test("a paused automation claims no next wake while an active one still does", () => {
+    expect(automationWakeAt(automation({ active: false }))).toBeNull();
+    expect(automationWakeAt(automation({ active: true }))).toBe(5_000_000);
+    expect(automationWakeAt(automation({ active: true, wakesAt: null }))).toBeNull();
+  });
+
   test("the fake detail's wait times move with its other times, and its history ends a wait", () => {
     const text = JSON.stringify(detailFixture);
     const item = readDetailFixture(text, "itm_205", 1_799_992_000_000 + 60_000);
     expect(item.wait?.startedAt).toBe(1_799_992_000_000 + 60_000);
     expect(item.wait?.automations[0]?.wakesAt).toBe(1_800_080_000_000 + 60_000);
+    const paused = item.wait?.automations[1];
+    expect(paused?.active).toBe(false);
+    expect(paused && automationWakeAt(paused)).toBeNull();
     expect(item.history.some((entry) => entry.kind === "wait_ended")).toBe(true);
     expect(item.history.find((entry) => entry.kind === "wait_ended")?.text).toBe(
       "Wait ended: Changelog check-back ran",

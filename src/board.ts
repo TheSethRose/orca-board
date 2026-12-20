@@ -101,14 +101,22 @@ export const NO_ACTIVE_WAIT_LABEL = "No active wait linked";
 /** Shown when a wait is active but no wake time is known for it. */
 export const NO_DEADLINE_LABEL = "No deadline set";
 
+/** Automation link ids follow the same shape the detail reader accepts for its panel. */
+const AUTOMATION_LINK_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
 function linkedAutomations(links: unknown): LinkedAutomation[] {
   if (!Array.isArray(links)) return [];
   const out: LinkedAutomation[] = [];
   for (const link of links) {
     if (!isObject(link) || link.kind !== "automation") continue;
     const ref = str(link.ref);
+    const fromRef =
+      ref === null ? null : ref.startsWith("automation:") ? ref.slice("automation:".length) : ref;
+    const id = str(link.automationId) ?? str(link.id) ?? fromRef;
+    // No usable id: the link names nothing that can wake the item, so it gets no row and no wake.
+    if (id === null || !AUTOMATION_LINK_ID.test(id)) continue;
     out.push({
-      id: ref === null ? null : ref.replace(/^automation:/, "").trim() || null,
+      id,
       name: str(link.name),
       active: typeof link.active === "boolean" ? link.active : null,
       wakesAt: validTime(link.wakesAt),
@@ -120,8 +128,8 @@ function linkedAutomations(links: unknown): LinkedAutomation[] {
 /**
  * Reads the `wait` field the CLI puts on a Waiting item (`{ text, at }`, or null) plus
  * the automation links beside it. Malformed pieces read as missing, never as errors: a
- * wait with no readable note or start still lists its linked automations, and a reply
- * with neither reads as no wait at all.
+ * wait with no readable note or start still lists its usable linked automations, a link
+ * with no usable id is dropped outright, and a reply with neither reads as no wait at all.
  */
 export function parseWait(rawWait: unknown, rawLinks: unknown): WaitSummary | null {
   const automations = linkedAutomations(rawLinks);
@@ -134,13 +142,23 @@ export function parseWait(rawWait: unknown, rawLinks: unknown): WaitSummary | nu
   return { text, startedAt, automations };
 }
 
-/** The earliest known next wake across the linked automations, or null when none is known. A paused automation's wake never counts. */
+/**
+ * The next wake one linked automation may claim, or null. Only an automation that is
+ * exactly on counts: a paused automation, or one whose state the reply does not give
+ * as a plain true, never claims a wake, whatever time it carries.
+ */
+export function automationWakeAt(automation: LinkedAutomation): number | null {
+  return automation.active === true ? automation.wakesAt : null;
+}
+
+/** The earliest known next wake across the linked automations, or null when none is known. */
 export function nextWakeAt(wait: WaitSummary | null): number | null {
   if (!wait) return null;
   let best: number | null = null;
   for (const automation of wait.automations) {
-    if (automation.wakesAt === null || automation.active === false) continue;
-    if (best === null || automation.wakesAt < best) best = automation.wakesAt;
+    const at = automationWakeAt(automation);
+    if (at === null) continue;
+    if (best === null || at < best) best = at;
   }
   return best;
 }

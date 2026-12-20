@@ -1,4 +1,5 @@
 import {
+  automationWakeAt,
   type Item,
   itemLabel,
   NO_ACTIVE_WAIT_LABEL,
@@ -386,10 +387,9 @@ function waitSection(item: ItemDetail): HTMLElement | null {
       if (automation.active !== null) {
         row.append(el("span", { className: "tag" }, [automation.active ? "Active" : "Paused"]));
       }
-      if (automation.wakesAt !== null) {
-        row.append(
-          el("span", { className: "wait-line" }, ["Next wake ", wakeTime(automation.wakesAt)]),
-        );
+      const wakeAt = automationWakeAt(automation);
+      if (wakeAt !== null) {
+        row.append(el("span", { className: "wait-line" }, ["Next wake ", wakeTime(wakeAt)]));
       }
       return row;
     });
