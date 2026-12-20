@@ -66,7 +66,28 @@ beforeAll(async () => {
     updatedAt: 1_797_758_600_000,
     closedAt: null,
   };
-  await write("items-atlas.json", { ok: true, result: { items: [stubItem] } });
+  const failShowItem = {
+    uid: "itm_stub4",
+    number: 4,
+    owner: { botId: "bot_atlas", name: "atlas" },
+    assignee: { kind: "bot", botId: "bot_atlas", name: "atlas" },
+    title: "Stub failing item",
+    status: "in_progress",
+    links: [
+      {
+        ...dispatch,
+        ref: "ctx_stub_failshow",
+        latest: "ctx_stub_failshow",
+        title: "Stub failing work",
+        agent: "opencode",
+      },
+    ],
+    lastActivityAt: 1_797_758_600_000,
+    createdAt: 1_797_750_000_000,
+    updatedAt: 1_797_758_600_000,
+    closedAt: null,
+  };
+  await write("items-atlas.json", { ok: true, result: { items: [stubItem, failShowItem] } });
   await write("items-nova.json", {
     ok: true,
     result: {
@@ -128,6 +149,23 @@ beforeAll(async () => {
       },
     },
   });
+  // Worker-show says this dispatch failed between the list read and the show read.
+  await write("progress-failed.json", {
+    ok: true,
+    result: {
+      dispatch: {
+        id: "ctx_stub_failshow",
+        status: "failed",
+        progressNote: null,
+        progressUpdatedAt: null,
+        retryOfDispatchId: null,
+        followUpOf: null,
+        failureCount: 1,
+        lastFailure: "Show-level failure reason",
+        terminationReason: null,
+      },
+    },
+  });
   await write("detail.json", {
     ok: true,
     result: {
@@ -147,7 +185,10 @@ beforeAll(async () => {
 dir=$(dirname "$0")
 printf '%s\\n' "$*" >> "$dir/calls.log"
 if [ "$1 $2" = "bot list" ]; then cat "$dir/bots.json"; exit 0; fi
-if [ "$1" = "orchestration" ]; then cat "$dir/progress.json"; exit 0; fi
+if [ "$1" = "orchestration" ]; then
+  case "$*" in *ctx_stub_failshow*) cat "$dir/progress-failed.json" ;; *) cat "$dir/progress.json" ;; esac
+  exit 0
+fi
 if [ "$1 $2" = "bot work" ]; then
   case "$*" in *"--bot atlas"*) cat "$dir/work-atlas.json" ;; *"--bot nova"*) cat "$dir/work-nova.json" ;; *) echo '{"ok":true,"result":{"items":[],"workspaces":[]}}' ;; esac
   exit 0
@@ -186,44 +227,81 @@ afterAll(async () => {
   await rm(stubDir, { recursive: true, force: true });
 });
 
+/** Polls a board read until enrichment lands on the cached body (paint-first). */
+async function pollBoard(when: (body: ReturnType<typeof JSON.parse>) => boolean): Promise<unknown> {
+  const deadline = Date.now() + 8_000;
+  let body: unknown = null;
+  while (Date.now() < deadline) {
+    body = JSON.parse((await get("/api/items")).body);
+    if (when(body)) return body;
+    await Bun.sleep(120);
+  }
+  return body;
+}
+
+const workerOf = (
+  body: ReturnType<typeof JSON.parse>,
+  id: string,
+): { state?: string; note?: string | null } | undefined =>
+  body.items.find((entry: { id: string }) => entry.id === id)?.workers?.[0];
+
 describe("worker data through the load cycle", () => {
-  test("one work read per bot and one progress read serve the board, cached", async () => {
+  test("one work read per bot and capped progress reads serve the board, cached", async () => {
+    // Paint-first: the first read serves the link-derived summaries without waiting.
     const first = JSON.parse((await get("/api/items")).body);
     expect(first.ok).toBe(true);
     const item = first.items.find((entry: { id: string }) => entry.id === "itm_stub1");
     expect(item.workers).toHaveLength(1);
-    expect(item.workers[0]).toMatchObject({
-      dispatchId: "ctx_stub_run",
-      state: "running",
-      agent: "opencode",
-      note: "Stub progress note",
-    });
-    expect(typeof item.workers[0].noteAt).toBe("number");
+    expect(item.workers[0].dispatchId).toBe("ctx_stub_run");
+    expect(item.workers[0].state).toBe("running");
     const planned = first.items.find((entry: { id: string }) => entry.id === "itm_stub3");
     expect(planned.workers).toBeNull();
 
-    // A second read inside the cache window makes no new CLI calls at all.
-    const second = JSON.parse((await get("/api/items")).body);
-    expect(
-      second.items.find((entry: { id: string }) => entry.id === "itm_stub1").workers[0].note,
-    ).toBe("Stub progress note");
+    // Enrichment then lands in place on the cached body: note for the running worker,
+    // and Failed with the show-level reason for the dispatch that settled since the list.
+    const settled = (await pollBoard(
+      (body) =>
+        workerOf(body, "itm_stub1")?.note === "Stub progress note" &&
+        workerOf(body, "itm_stub4")?.state === "failed",
+    )) as ReturnType<typeof JSON.parse>;
+    expect(workerOf(settled, "itm_stub1")).toMatchObject({
+      dispatchId: "ctx_stub_run",
+      state: "running",
+      stateLabel: "Running",
+      agent: "opencode",
+      note: "Stub progress note",
+    });
+    expect(workerOf(settled, "itm_stub4")).toMatchObject({
+      dispatchId: "ctx_stub_failshow",
+      state: "failed",
+      stateLabel: "Failed",
+      reason: "Show-level failure reason",
+    });
+
+    // Reads inside the cache window make no new CLI calls beyond that one cycle.
     const lines = await callLines();
     expect(countCalls(lines, "bot work list --bot atlas")).toBe(1);
     expect(countCalls(lines, "bot work list --bot nova")).toBe(1);
-    expect(countCalls(lines, "orchestration worker-show")).toBe(1);
+    expect(countCalls(lines, "orchestration worker-show")).toBe(2);
     expect(lines.some((line) => line.includes("ctx_stub_run"))).toBe(true);
   });
 
   test("details enrich the same worker without a fan-out", async () => {
-    const { item } = JSON.parse((await get("/api/items/itm_stub1")).body);
+    const deadline = Date.now() + 8_000;
+    let item: ReturnType<typeof JSON.parse>["item"] = null;
+    while (Date.now() < deadline) {
+      item = JSON.parse((await get("/api/items/itm_stub1")).body).item;
+      if (item?.workers?.[0]?.note === "Stub progress note") break;
+      await Bun.sleep(120);
+    }
     expect(item.workers[0]).toMatchObject({
       dispatchId: "ctx_stub_run",
       state: "running",
       note: "Stub progress note",
     });
     const lines = await callLines();
-    // Board cycle plus this detail: still one progress read per load, never per row.
-    expect(countCalls(lines, "orchestration worker-show")).toBe(2);
+    // Board cycle (2 progress reads) plus this detail (1): one per running load, capped.
+    expect(countCalls(lines, "orchestration worker-show")).toBe(3);
     expect(countCalls(lines, "bot work list --bot atlas")).toBe(2);
   });
 });

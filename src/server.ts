@@ -25,10 +25,12 @@ import {
 import {
   type BotWorkRow,
   boardAnswerableQuestion,
+  classifyWorkerState,
   type Item,
   type ItemsResponse,
   parseDependsOnLine,
   resolveDependencyChain,
+  WORKER_STATE_LABELS,
   type WorkerSummary,
 } from "./board";
 import index from "./client/index.html";
@@ -168,8 +170,12 @@ function logWorkerFailure(stage: "list" | "progress", error: unknown) {
  * Fills worker summaries from read-only CLI reads, inside the existing load cycle and
  * caches: one work-list read per bot already being loaded, then a progress read only for
  * running workers (deduped by latest dispatch, capped). Work-list rows only fill empty
- * fields; link state, reports and reasons already on the summaries always win. Any
- * failure leaves the summaries as parsed. Fixture mode never reaches here: its worker
+ * fields; link reports and reasons already on the summaries win, while a progress read
+ * that shows the dispatch settled since the list read wins the state (and failure
+ * reason). Any failure leaves the summaries as parsed. Callers run this without awaiting
+ * it (paint-first): the base render uses what the item links already carry, and this
+ * fills the same summary objects in place when it lands, so a slow or failed enrichment
+ * never delays or breaks the base render. Fixture mode never reaches here: its worker
  * data rides the fixture links, with zero CLI calls.
  */
 async function enrichWorkerSummaries(groups: WorkerSummary[][], bots: string[]): Promise<void> {
@@ -216,8 +222,21 @@ async function enrichWorkerSummaries(groups: WorkerSummary[][], bots: string[]):
     progresses.forEach((progress, index) => {
       const summary = running[index] as WorkerSummary;
       if (progress.status === "fulfilled") {
-        if (progress.value.note !== null) summary.note = progress.value.note;
-        if (progress.value.noteAt !== null) summary.noteAt = progress.value.noteAt;
+        const shown = progress.value;
+        if (shown.note !== null) summary.note = shown.note;
+        if (shown.noteAt !== null) summary.noteAt = shown.noteAt;
+        // A dispatch that settled since the list read shows its settled outcome, not
+        // the stale running state the links carried.
+        const settled = classifyWorkerState(shown.status);
+        if (
+          (settled === "failed" || settled === "finished") &&
+          (shown.dispatchId === null || shown.dispatchId === summary.dispatchId)
+        ) {
+          summary.state = settled;
+          summary.stateLabel = WORKER_STATE_LABELS[settled];
+          const reason = shown.lastFailure ?? shown.terminationReason;
+          if (reason !== null) summary.reason = reason;
+        }
       } else {
         logWorkerFailure("progress", progress.reason);
       }
@@ -238,7 +257,9 @@ async function load(): Promise<ReadResult> {
     return { ...base, items: [...items, ...fixtureCreated] };
   }
   const read = await fetchAllItems(run, { deadlineMs: READ_TIMEOUT_MS });
-  await enrichWorkerSummaries(
+  // Paint-first: serve the list read now; enrichment fills the same summary objects in
+  // place when it lands, so the next poll shows it and this read never waits on it.
+  void enrichWorkerSummaries(
     read.items.map((item) => item.workers ?? []),
     [...new Set(read.items.map((item) => item.owner))],
   );
@@ -416,7 +437,9 @@ async function loadDetail(uid: string): Promise<ItemDetail> {
     return withFixtureUploads(uid, answered);
   }
   const detail = await fetchItemDetail(run, uid, { deadlineMs: TIMEOUT_MS });
-  await enrichWorkerSummaries([detail.workers ?? []], [detail.owner]);
+  // Paint-first, like the board list: serve the detail as read; enrichment fills the
+  // same summary objects in place when it lands.
+  void enrichWorkerSummaries([detail.workers ?? []], [detail.owner]);
   return detail;
 }
 

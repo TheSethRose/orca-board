@@ -297,7 +297,7 @@ export type WorkerState = "running" | "self" | "failed" | "unknown" | "finished"
 
 /** The plain word for each worker state. Unknown is its own word, never a failure word. */
 export const WORKER_STATE_LABELS: Record<WorkerState, string> = {
-  running: "Working",
+  running: "Running",
   self: "Self work",
   failed: "Failed",
   unknown: "State unknown",
@@ -431,19 +431,22 @@ function selfWorkerSummary(): WorkerSummary {
 /**
  * The workers linked to one item, each shown once by its latest dispatch. Link rows prove
  * sameness only through their own ids: an original dispatch (`ref`) and its latest or home
- * dispatch (`latest`) are the same worker, and rows naming a shared id are one worker whose
- * evidence merges, most recent row winning each field. Rows with no dispatch id prove no
- * worker and are dropped, never merged by name. With no provable workers, an In progress
- * item held by its owning bot itself reads as self work; anything else stays unclassified
- * (null), so no worker is invented for it.
+ * dispatch (`latest`) are the same worker, and rows naming a shared id are one worker.
+ * State, report, and reason read from the latest dispatch's own row only, so an older
+ * dispatch settling later never overrides the latest outcome; other evidence merges with
+ * the most recent row winning each field. Rows with no dispatch id prove no worker and are
+ * dropped, never merged by name. With no dispatch links at all, an In progress item held
+ * by its owning bot itself reads as self work; any dispatch link, even ID-less, or any
+ * other item stays unclassified (null), so no worker is invented for it.
  */
 export function summarizeWorkers(
   links: unknown,
   context: { owner: string; assigneeIsSelf: boolean; status: Status },
 ): WorkerSummary[] | null {
-  const rows = (
-    Array.isArray(links) ? links.flatMap((link, index) => workerLinkRow(link, index) ?? []) : []
-  ).filter((row) => row.ref !== null || row.latest !== null);
+  const allRows = Array.isArray(links)
+    ? links.flatMap((link, index) => workerLinkRow(link, index) ?? [])
+    : [];
+  const rows = allRows.filter((row) => row.ref !== null || row.latest !== null);
   const parent = new Map<string, string>();
   const find = (id: string): string => {
     let root = id;
@@ -480,27 +483,38 @@ export function summarizeWorkers(
       }
       return null;
     };
-    const state = classifyWorkerState(newest.state);
+    // State, report, and reason read from the latest dispatch's own row only: an older
+    // dispatch settling later must never override the latest outcome. The dispatch's own
+    // row names it as ref; rows only pointing at it as latest are older evidence.
+    const dispatchId = latestRow?.latest ?? newest.latest ?? newest.ref;
+    const ownRows = ordered.filter((row) => row.ref === dispatchId);
+    const ownCandidates = ownRows.length
+      ? ownRows
+      : ordered.filter((row) => row.latest !== null && row.latest === dispatchId);
+    const own = ownCandidates[ownCandidates.length - 1] ?? newest;
+    const state = classifyWorkerState(own.state);
     const started = ordered.flatMap((row) => (row.startedAt === null ? [] : [row.startedAt]));
     const settled = ordered.flatMap((row) => (row.settledAt === null ? [] : [row.settledAt]));
     return {
-      dispatchId: latestRow?.latest ?? newest.latest ?? newest.ref,
+      dispatchId,
       agent: pick("agent") as string | null,
       title: pick("title") as string | null,
       state,
       stateLabel: WORKER_STATE_LABELS[state],
       note: pick("note") as string | null,
       noteAt: pick("noteAt") as number | null,
-      reportSubject: pick("reportSubject") as string | null,
-      reportBody: pick("reportBody") as string | null,
-      reason: pick("reason") as string | null,
+      reportSubject: own.reportSubject,
+      reportBody: own.reportBody,
+      reason: own.reason,
       startedAt: started.length ? Math.min(...started) : null,
       settledAt: settled.length ? Math.max(...settled) : null,
       pr: pick("pr") as WorkerSummary["pr"],
     };
   });
   if (!summaries.length) {
-    return context.status === "in_progress" && context.assigneeIsSelf
+    // Self work needs truly no dispatch links: even an ID-less dispatch link is a raw
+    // dispatch row, so inventing self work over it would hide that link. Never guess it.
+    return context.status === "in_progress" && context.assigneeIsSelf && allRows.length === 0
       ? [selfWorkerSummary()]
       : null;
   }

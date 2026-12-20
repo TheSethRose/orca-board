@@ -122,9 +122,41 @@ describe("classification", () => {
     ]);
     expect(workers?.[0]).toMatchObject({
       state: "running",
-      stateLabel: "Working",
+      stateLabel: "Running",
       note: "Building the thing",
       noteAt: 9_000,
+    });
+  });
+
+  test("the latest dispatch outcome wins over an older dispatch settling later", () => {
+    const workers = workersOf([
+      // Older dispatch: completed with a report, settled AFTER the latest retry failed.
+      dispatchLink({
+        ref: "ctx_orig",
+        latest: "ctx_latest",
+        state: "completed",
+        settledAt: 9_000,
+        startedAt: 1_000,
+        report: { subject: "Old finish", body: "Old report body" },
+      }),
+      // Latest dispatch's own row: failed earlier than the older settle time above.
+      dispatchLink({
+        ref: "ctx_latest",
+        latest: "ctx_latest",
+        state: "failed",
+        settledAt: 5_000,
+        startedAt: 2_000,
+        reason: "Latest retry failed.",
+      }),
+    ]);
+    expect(workers).toHaveLength(1);
+    expect(workers?.[0]).toMatchObject({
+      dispatchId: "ctx_latest",
+      state: "failed",
+      stateLabel: "Failed",
+      reason: "Latest retry failed.",
+      reportSubject: null,
+      reportBody: null,
     });
   });
 
@@ -194,6 +226,12 @@ describe("self work and no workers", () => {
     });
   });
 
+  test("an ID-less dispatch link blocks Self work", () => {
+    // Self-assigned In progress (the workersOf default) with one raw dispatch link that
+    // carries no dispatch id: not Self work, and no invented worker stands in for it.
+    expect(workersOf([dispatchLink({ ref: null, latest: null })])).toBeNull();
+  });
+
   test("an item with no linked workers and no self work stays unclassified", () => {
     expect(workersOf([], { status: "planned" })).toBeNull();
     expect(workersOf([], { status: "needs_you" })).toBeNull();
@@ -239,7 +277,7 @@ describe("card pick and identity", () => {
       stateLabel: "Failed",
       settledAt: 1_000,
     });
-    const running = summary({ dispatchId: "ctx_r", state: "running", stateLabel: "Working" });
+    const running = summary({ dispatchId: "ctx_r", state: "running", stateLabel: "Running" });
     expect(primaryWorker([finished, failed, running])?.dispatchId).toBe("ctx_r");
     expect(primaryWorker([finished, failed])?.dispatchId).toBe("ctx_e");
     expect(primaryWorker([finished])?.dispatchId).toBe("ctx_f");
@@ -373,7 +411,7 @@ describe("fixture workers", () => {
     expect(item?.workers?.[0]).toMatchObject({
       dispatchId: "ctx_fixture_run_102",
       state: "running",
-      stateLabel: "Working",
+      stateLabel: "Running",
       note: "Fixing the redirect in auth.ts; the first new tests pass",
     });
     expect(typeof item?.workers?.[0]?.noteAt).toBe("number");
