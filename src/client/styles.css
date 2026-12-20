@@ -1657,12 +1657,22 @@ button {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  min-width: 0;
   margin-top: var(--space-2);
+}
+
+.attachment-image {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .attachment-thumb {
   all: unset;
   cursor: zoom-in;
+  flex: none;
   align-self: flex-start;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
@@ -1687,6 +1697,7 @@ button {
   align-items: center;
   gap: var(--space-2);
   align-self: flex-start;
+  min-width: 0;
   max-width: 100%;
   min-height: var(--control-height);
   padding: 0 var(--space-2);
@@ -1755,8 +1766,19 @@ button {
   height: var(--icon-sm);
 }
 
-.attachment-file-name {
-  overflow-wrap: anywhere;
+/* One long line, cut off with an ellipsis inside the card; the full name stays
+   available as the element's title. */
+.attachment-file-name,
+.attachment-image-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-image-name {
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
 }
 
 .attachment-file-size {

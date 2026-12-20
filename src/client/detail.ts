@@ -19,6 +19,7 @@ import type {
   AutomationDetail,
   AutomationResponse,
   DetailLink,
+  HistoryEntry,
   ItemDetail,
   ItemDetailResponse,
 } from "../detail";
@@ -743,18 +744,29 @@ function renderDetail(
 }
 
 /**
+ * The rows for a set of history events, newest first: each event as built by historyRow,
+ * with a comment's attachments appended under it (after its toggle, so the toggle stays
+ * directly after the comment text it measures). This is the one row path for every event:
+ * the History section builds its first load through it, and events that arrive later in
+ * older pages render through it too, so an attachment renders the same way however its
+ * event got here. Events without attachments get no attachment block.
+ */
+export function historyEventRows(itemId: string, entries: readonly HistoryEntry[]): HTMLElement[] {
+  return historyRows(entries).map((row) => {
+    const entry = historyRow(itemId, row);
+    if (row.attachments.length) entry.append(renderAttachments(itemId, row.attachments));
+    return entry;
+  });
+}
+
+/**
  * The History section: every event newest first, collapsible comments as built by
  * historyRow, with a comment's attachments appended under it (after its toggle, so the
  * toggle stays directly after the comment text it measures).
  */
 function historySection(item: ItemDetail): HTMLElement | null {
-  const history = historyRows(item.history);
-  if (!history.length) return null;
-  const rows = history.map((row) => {
-    const entry = historyRow(item.id, row);
-    if (row.attachments.length) entry.append(renderAttachments(item.id, row.attachments));
-    return entry;
-  });
+  const rows = historyEventRows(item.id, item.history);
+  if (!rows.length) return null;
   const built = section("History", [el("ol", { className: "history" }, rows)]);
   built.classList.add("history-section");
   return built;

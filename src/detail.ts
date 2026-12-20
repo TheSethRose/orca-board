@@ -450,6 +450,32 @@ function attachmentsOf(eventId: string, data: Raw): DetailAttachment[] {
   return out;
 }
 
+/**
+ * The comment text with committed store file references removed: a reference that became a
+ * file attachment shows as that attachment's download row beside the comment, so its store
+ * path never renders as text. References that are not committed store paths stay in the
+ * text exactly as written. Only the ends and blank runs left by a removal are tidied.
+ */
+function withoutFileRefs(text: string, paths: ReadonlySet<string>): string {
+  const drop = (path: string) => (paths.has(path) ? "" : path);
+  const quoted = text.replace(
+    /@"((?:\\.|[^"])*)"|@'([^']*)'/g,
+    (match, double: string | undefined, single: string | undefined) =>
+      paths.has((double ?? single ?? "").replace(/\\"/g, '"')) ? "" : match,
+  );
+  const layout = quoted.replace(
+    /@([A-Za-z0-9_.\-\\/ ]*agent-session-attachments[\\/][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\\/][^\s"'\n]+)/gi,
+    (match, path: string) => (drop(path) === "" ? "" : match),
+  );
+  const bare = layout.replace(/@(\S+)/g, (match, path: string) => (drop(path) === "" ? "" : match));
+  return bare
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 /** The attachment with this id anywhere in the detail's history, or null when none matches. */
 export function findAttachment(detail: ItemDetail, attachmentId: string): DetailAttachment | null {
   for (const entry of detail.history) {
@@ -583,9 +609,17 @@ function readHistory(events: unknown[], botNames: Map<string, string>): HistoryE
     const data = isObject(event.data) ? event.data : {};
     const id = str(event.id) ?? `event-${index}`;
     const attachments = kind === "commented" ? attachmentsOf(id, data) : [];
+    // A file reference that became a download row leaves the text it was read from.
+    const filePaths = new Set(
+      attachments.filter((a) => a.kind === "file" && a.path).map((a) => a.path as string),
+    );
+    const shownData =
+      filePaths.size && typeof data.text === "string"
+        ? { ...data, text: withoutFileRefs(data.text, filePaths) }
+        : data;
     entries.push({
       id,
-      ...describeEvent(kind, data, botNames),
+      ...describeEvent(kind, shownData, botNames),
       ...author(event.actor, botNames),
       at,
       ...(attachments.length ? { attachments } : {}),
