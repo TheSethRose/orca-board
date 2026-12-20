@@ -13,6 +13,7 @@ import {
 import { readFixture } from "./fixture";
 import {
   CHIEF_DONE_MEANS,
+  CreateFailedError,
   CreateUncertainError,
   createChiefItem,
   isLoopbackAddress,
@@ -256,7 +257,8 @@ async function createCard(req: Request): Promise<Response> {
         code: "uncertain",
       });
     }
-    console.error("[orca-board] Could not create the new card item.");
+    const detail = error instanceof CreateFailedError ? error.detail : undefined;
+    console.error(`[orca-board] Could not create the new card item.${detail ? ` ${detail}` : ""}`);
     return json(502, { ok: false, error: "Could not save the card. Try again." });
   }
   // The board refreshes right after a save, so never serve a pre-save read again,

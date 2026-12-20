@@ -9,6 +9,7 @@ import {
   CreateUncertainError,
   createChiefItem,
   isLoopbackAddress,
+  parseChiefHomeChatId,
   parseCreatedNumber,
   parseNewCardInput,
   readWakeUrl,
@@ -19,13 +20,25 @@ import type { Runner } from "../src/orca";
 const created = (number: number) =>
   JSON.stringify({ ok: true, result: { item: { uid: "itm_fake", number } } });
 
-function fakeRunner(reply: { stdout: string; code?: number }): { run: Runner; calls: string[][] } {
+const chiefChats = (id: string) =>
+  JSON.stringify({ ok: true, result: { chats: [{ id, home: true, title: "Home" }] } });
+
+function fakeRunner(reply: { stdout: string; code?: number; stderr?: string }): {
+  run: Runner;
+  calls: string[][];
+  envs: (Record<string, string> | undefined)[];
+} {
   const calls: string[][] = [];
-  const run: Runner = async (args) => {
+  const envs: (Record<string, string> | undefined)[] = [];
+  const run: Runner = async (args, _signal, env) => {
     calls.push(args);
-    return { stdout: reply.stdout, stderr: "", code: reply.code ?? 0 };
+    envs.push(env);
+    if (args[0] === "bot" && args[1] === "chats") {
+      return { stdout: chiefChats("chief-home-session"), stderr: "", code: 0 };
+    }
+    return { stdout: reply.stdout, stderr: reply.stderr ?? "", code: reply.code ?? 0 };
   };
-  return { run, calls };
+  return { run, calls, envs };
 }
 
 describe("parseNewCardInput", () => {
@@ -83,15 +96,51 @@ describe("parseCreatedNumber", () => {
   );
 });
 
+describe("parseChiefHomeChatId", () => {
+  test("reads the home chat id", () => {
+    const stdout = JSON.stringify({
+      ok: true,
+      result: {
+        chats: [
+          { id: "chat-1", home: false },
+          { id: "chat-home", home: true },
+        ],
+      },
+    });
+    expect(parseChiefHomeChatId(stdout)).toBe("chat-home");
+  });
+
+  test("an ok:false envelope is a definite failure carrying its message", async () => {
+    const stdout = JSON.stringify({ ok: false, error: { message: "no chats here" } });
+    try {
+      parseChiefHomeChatId(stdout);
+      throw new Error("should have thrown");
+    } catch (error) {
+      expect(error).toBeInstanceOf(CreateFailedError);
+      expect((error as CreateFailedError).detail).toBe("no chats here");
+    }
+  });
+
+  test.each([
+    "not json",
+    "{}",
+    JSON.stringify({ ok: true, result: { chats: [] } }),
+    JSON.stringify({ ok: true, result: { chats: [{ id: "x", home: false }] } }),
+  ])("a reply without a home chat is a definite failure: %s", (stdout) => {
+    expect(() => parseChiefHomeChatId(stdout)).toThrow(CreateFailedError);
+  });
+});
+
 describe("createChiefItem", () => {
   test("passes title, description, done-means,-for Chief and --json", async () => {
-    const { run, calls } = fakeRunner({ stdout: created(55) });
+    const { run, calls, envs } = fakeRunner({ stdout: created(55) });
     const number = await createChiefItem(run, {
       title: "Made up title",
       details: "**Bold** details",
     });
     expect(number).toBe(55);
     expect(calls).toEqual([
+      ["bot", "chats", "--bot", "Chief", "--json"],
       [
         "bot",
         "item",
@@ -107,14 +156,61 @@ describe("createChiefItem", () => {
         "--json",
       ],
     ]);
+    // The write runs as Chief's home chat session; the read needs no caller identity.
+    expect(envs[0]).toBeUndefined();
+    expect(envs[1]).toEqual({ ORCA_AGENT_SESSION_ID: "chief-home-session" });
   });
 
   test("omits --description when the details are blank", async () => {
     const { run, calls } = fakeRunner({ stdout: created(56) });
     await expect(createChiefItem(run, { title: "T", details: "  \n " })).resolves.toBe(56);
-    expect(calls[0]).not.toContain("--description");
-    expect(calls[0]).toContain("--for");
-    expect(calls[0]).toContain("bot:Chief");
+    expect(calls[1]).not.toContain("--description");
+    expect(calls[1]).toContain("--for");
+    expect(calls[1]).toContain("bot:Chief");
+  });
+
+  test("a failed CLI exit carries trimmed, capped stderr as detail", async () => {
+    const { run } = fakeRunner({ stdout: "", code: 1, stderr: "  stub CLI boom  \n" });
+    const error = await createChiefItem(run, { title: "T", details: "" }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(CreateFailedError);
+    expect((error as CreateFailedError).detail).toBe("stub CLI boom");
+    expect((error as Error).message).not.toContain("stub CLI boom");
+  });
+
+  test("stderr detail is capped in length", async () => {
+    const { run } = fakeRunner({ stdout: "", code: 1, stderr: "x".repeat(600) });
+    const error = await createChiefItem(run, { title: "T", details: "" }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(CreateFailedError);
+    expect((error as CreateFailedError).detail).toHaveLength(500);
+  });
+
+  test("an ok:false reply carries the envelope message when stderr is empty", async () => {
+    const { run } = fakeRunner({
+      stdout: JSON.stringify({ ok: false, error: { message: "  no such bot  " } }),
+    });
+    const error = await createChiefItem(run, { title: "T", details: "" }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(CreateFailedError);
+    expect((error as CreateFailedError).detail).toBe("no such bot");
+  });
+
+  test("when the chats lookup fails, no item add is attempted", async () => {
+    const calls: string[][] = [];
+    const run: Runner = async (args) => {
+      calls.push(args);
+      return { stdout: "", stderr: "  chats boom  ", code: 1 };
+    };
+    const error = await createChiefItem(run, { title: "T", details: "" }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(CreateFailedError);
+    expect((error as CreateFailedError).detail).toBe("chats boom");
+    expect(calls).toEqual([["bot", "chats", "--bot", "Chief", "--json"]]);
   });
 
   test("throws without echoing the input when the CLI fails", async () => {
@@ -273,6 +369,8 @@ describe("isLoopbackAddress", () => {
 interface Board {
   port: number;
   stop: () => void;
+  /** Everything the server has written to stderr so far. */
+  stderrText: () => string;
 }
 
 const stoppers: (() => void)[] = [];
@@ -286,8 +384,21 @@ async function startBoard(env: Record<string, string>): Promise<Board> {
   const proc = Bun.spawn(["bun", "src/server.ts"], {
     env: { ...process.env, PORT: String(port), ORCA_BOARD_FIXTURE: "", ...env },
     stdout: "pipe",
-    stderr: "inherit",
+    stderr: "pipe",
   });
+  let errText = "";
+  const errReader = (proc.stderr as ReadableStream<Uint8Array>).getReader();
+  void (async () => {
+    try {
+      for (;;) {
+        const { value, done } = await errReader.read();
+        if (done) return;
+        errText += new TextDecoder().decode(value);
+      }
+    } catch {
+      // The server went away; whatever was captured stays captured.
+    }
+  })();
   const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
   let out = "";
   while (!out.includes("orca-board on")) {
@@ -296,7 +407,7 @@ async function startBoard(env: Record<string, string>): Promise<Board> {
     out += new TextDecoder().decode(value);
   }
   reader.releaseLock();
-  const board: Board = { port, stop: () => proc.kill() };
+  const board: Board = { port, stop: () => proc.kill(), stderrText: () => errText };
   stoppers.push(board.stop);
   return board;
 }
@@ -354,7 +465,7 @@ const postCard = (
 /** A fake `orca` executable: records its arguments, then plays back canned JSON. */
 async function writeFakeOrca(
   dir: string,
-  opts: { addReply?: string; addExit?: number } = {},
+  opts: { addReply?: string; addExit?: number; addStderr?: string } = {},
 ): Promise<{ cli: string; argsFile: string }> {
   const argsFile = join(dir, "orca-args.txt");
   await writeFile(argsFile, "");
@@ -368,7 +479,11 @@ async function writeFakeOrca(
       'case " $* " in',
       '  *" item add "*)',
       `    printf '%s\\n' '${opts.addReply ?? created(777)}'`,
+      ...(opts.addStderr ? [`    printf '%s\\n' '${opts.addStderr}' >&2`] : []),
       ...(opts.addExit ? [`    exit ${opts.addExit}`] : []),
+      "    ;;",
+      '  *"bot chats"*)',
+      `    printf '%s\\n' '{"ok":true,"result":{"chats":[{"id":"chief-home-session","home":true}]}}'`,
       "    ;;",
       '  *"bot list"*)',
       `    printf '%s\\n' '{"ok":true,"result":{"bots":[]}}'`,
@@ -406,6 +521,9 @@ async function writeSlowListOrca(
       'case " $* " in',
       '  *" item add "*)',
       `    printf '%s\\n' '${created(777)}'`,
+      "    ;;",
+      '  *"bot chats"*)',
+      `    printf '%s\\n' '{"ok":true,"result":{"chats":[{"id":"chief-home-session","home":true}]}}'`,
       "    ;;",
       '  *"bot list"*)',
       `    n=$(cat '${counterFile}' 2>/dev/null || echo 0)`,
@@ -459,6 +577,9 @@ async function writeMaybeSavedOrca(dir: string): Promise<{ cli: string }> {
       '  *" item add "*)',
       `    touch '${addedFile}'`,
       `    printf '%s\\n' '{"ok":true,"result":{}}'`,
+      "    ;;",
+      '  *"bot chats"*)',
+      `    printf '%s\\n' '{"ok":true,"result":{"chats":[{"id":"chief-home-session","home":true}]}}'`,
       "    ;;",
       '  *"bot list"*)',
       `    printf '%s\\n' '{"ok":true,"result":{"bots":[{"name":"Chief"}]}}'`,
@@ -528,8 +649,9 @@ describe("POST /api/items with a stubbed orca executable", () => {
       });
 
       const blocks = argBlocks(await readFile(argsFile, "utf8"));
-      expect(blocks).toHaveLength(1);
-      expect(blocks[0]).toEqual([
+      expect(blocks).toHaveLength(2);
+      expect(blocks[0]).toEqual(["bot", "chats", "--bot", "Chief", "--json"]);
+      expect(blocks[1]).toEqual([
         "bot",
         "item",
         "add",
@@ -551,7 +673,7 @@ describe("POST /api/items with a stubbed orca executable", () => {
       );
       expect(evil.status).toBe(403);
       // The rejected request never reached the CLI.
-      expect(argBlocks(await readFile(argsFile, "utf8"))).toHaveLength(1);
+      expect(argBlocks(await readFile(argsFile, "utf8"))).toHaveLength(2);
 
       const foreign = await postCard(
         board,
@@ -567,7 +689,7 @@ describe("POST /api/items with a stubbed orca executable", () => {
       );
       expect(plain.status).toBe(415);
       // Neither rejected request reached the CLI.
-      expect(argBlocks(await readFile(argsFile, "utf8"))).toHaveLength(1);
+      expect(argBlocks(await readFile(argsFile, "utf8"))).toHaveLength(2);
 
       const sameOrigin = await postCard(
         board,
@@ -583,7 +705,7 @@ describe("POST /api/items with a stubbed orca executable", () => {
         { contentType: "application/json; charset=utf-8" },
       );
       expect(withCharset.status).toBe(201);
-      expect(argBlocks(await readFile(argsFile, "utf8"))).toHaveLength(3);
+      expect(argBlocks(await readFile(argsFile, "utf8"))).toHaveLength(6);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -742,6 +864,36 @@ describe("POST /api/items with a stubbed orca executable", () => {
         ok: false,
         error: "Could not save the card. Try again.",
       });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a creation failure logs the CLI stderr while the client error stays generic", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-"));
+    try {
+      const { cli } = await writeFakeOrca(dir, {
+        addReply: "{}",
+        addExit: 1,
+        addStderr: "  stub CLI boom  ",
+      });
+      const board = await startBoard({
+        ORCA_CLI: cli,
+        ORCA_BOARD_WAKE_URL_FILE: join(dir, "missing-wake-url"),
+      });
+      const saved = await postCard(board, { title: "Not saved", details: "" });
+      expect(saved.status).toBe(502);
+      expect(JSON.parse(saved.body)).toEqual({
+        ok: false,
+        error: "Could not save the card. Try again.",
+      });
+      expect(saved.body).not.toContain("stub CLI boom");
+      const expected = "[orca-board] Could not create the new card item. stub CLI boom";
+      const deadline = Date.now() + 5_000;
+      while (!board.stderrText().includes(expected) && Date.now() < deadline) {
+        await Bun.sleep(25);
+      }
+      expect(board.stderrText()).toContain(expected);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -16,7 +16,11 @@ export interface RunResult {
 }
 
 /** Runs the Orca CLI with an argument list. Swapped for a fake in tests. */
-export type Runner = (args: string[], signal?: AbortSignal) => Promise<RunResult>;
+export type Runner = (
+  args: string[],
+  signal?: AbortSignal,
+  env?: Record<string, string>,
+) => Promise<RunResult>;
 
 export class CliError extends Error {}
 
@@ -24,11 +28,16 @@ const MAX_PAGES = 50;
 
 /** Spawns the CLI directly (no shell) and kills it after `timeoutMs` or when `signal` aborts. */
 export function spawnRunner(cli: string, timeoutMs: number): Runner {
-  return async (args, signal) => {
+  return async (args, signal, env) => {
     if (signal?.aborted) throw new CliError("The Orca CLI read was canceled.");
     let proc: ReturnType<typeof Bun.spawn>;
     try {
-      proc = Bun.spawn([cli, ...args], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+      proc = Bun.spawn([cli, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+        stdin: "ignore",
+        ...(env ? { env: { ...process.env, ...env } } : {}),
+      });
     } catch {
       throw new CliError(`Could not start the Orca CLI (\`${cli}\`). Set ORCA_CLI to its path.`);
     }
