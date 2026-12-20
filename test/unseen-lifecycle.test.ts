@@ -201,4 +201,26 @@ describe("changes-since dot lifecycle", () => {
     expect(lastViewed.hasUnseen(newerPayload)).toBe(false);
     expect(lastViewed.hasUnseen(ownerHeadPayload)).toBe(false);
   });
+
+  test("shipped-fixture shape: an opened card stays undotted when refreshes only move times", async () => {
+    // The shipped fixture list carries no event ids and its times shift on every
+    // load, so each periodic refresh arrives with a newer activity time and no
+    // new event. That movement alone must never dot an opened card.
+    servedDetail = detailFor("itm_life_c", [botEvent("g1", 1_000), botEvent("g2", 2_000)]);
+    openDetail(openItemArg("itm_life_c"), "In progress", undefined, undefined, []);
+    await flush();
+    expect(lastViewed.viewed("itm_life_c")?.last).toEqual({ id: "g2", at: 2_000 });
+
+    const shipped = (at: number) =>
+      payloadItem({
+        uid: "itm_life_c",
+        number: 1,
+        owner: { botId: "bot_atlas", name: "atlas" },
+        title: "Item itm_life_c",
+        status: "in_progress",
+        lastActivityAt: at,
+      });
+    expect(lastViewed.hasUnseen(shipped(5_000))).toBe(false);
+    expect(lastViewed.hasUnseen(shipped(9_000))).toBe(false);
+  });
 });
