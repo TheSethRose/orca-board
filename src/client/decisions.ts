@@ -198,10 +198,13 @@ export function initDecisions(config: DecisionsConfig): { update: () => void } {
     config.boardEl.hidden = false;
     config.setControlsDisabled(false);
     const hadFocus = saved?.focusedCardId ?? null;
+    // Focus first, restore scroll last: focusing the header button scrolls
+    // it into view, which would undo the restored board position if the
+    // scroll restore ran before it. With a card to refocus, applyState
+    // focuses it and still ends on the scroll restore.
+    if (!hadFocus) openButtonEl?.focus();
     if (saved) config.applyState(saved);
     saved = null;
-    // applyState puts focus back on the card that had it; with none, the count button takes it.
-    if (!hadFocus) openButtonEl?.focus();
   }
 
   openButtonEl?.addEventListener("click", openView);

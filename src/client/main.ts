@@ -1179,7 +1179,6 @@ try {
       if (loadedAt !== null) renderColumns();
       boardEl.scrollLeft = restored.boardScrollLeft;
       boardEl.scrollTop = restored.boardScrollTop;
-      window.scrollTo(0, restored.windowScrollY);
       if (restored.focusedCardId) {
         boardEl
           .querySelector<HTMLElement>(
@@ -1187,6 +1186,9 @@ try {
           )
           ?.focus();
       }
+      // Last on purpose: any focus above may scroll its target into view,
+      // and the board must land exactly where it was scrolled before.
+      window.scrollTo(0, restored.windowScrollY);
     },
   });
 } catch (error) {

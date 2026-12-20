@@ -15,6 +15,7 @@ class FakeElement {
   style = { setProperty: () => {} };
   disabled = false;
   hidden = false;
+  _id = "";
   scrollLeft = 0;
   scrollTop = 0;
   private attrs = new Map<string, string>();
@@ -98,7 +99,10 @@ class FakeElement {
     for (const fn of this.listeners.get("click") ?? []) fn({ target: this } as never);
   }
   focus() {
-    if (activeDoc) activeDoc.activeElement = this;
+    if (activeDoc) {
+      activeDoc.activeElement = this;
+      activeDoc.events.push(`focus:${this._id || this.className}`);
+    }
   }
   contains(node: FakeElement | null): boolean {
     for (let cur: FakeElement | null = node; cur; cur = cur.parent) {
@@ -160,6 +164,7 @@ class FakeDocument {
   body = new FakeElement("body");
   activeElement: FakeElement | null = null;
   byId = new Map<string, FakeElement>();
+  events: string[] = [];
   constructor() {
     this.activeElement = this.body;
   }
@@ -209,6 +214,7 @@ function makeWorld(missing = false): World {
   activeDoc = doc;
   const mk = (id: string, tag = "div") => {
     const el = new FakeElement(tag);
+    el._id = id;
     doc.byId.set(id, el);
     doc.body.append(el);
     return el;
@@ -235,7 +241,10 @@ function makeWorld(missing = false): World {
   globals.document = doc;
   globals.window = {
     scrollY: 0,
-    scrollTo: (x: number, y: number) => scrollTo.push([x, y]),
+    scrollTo: (x: number, y: number) => {
+      scrollTo.push([x, y]);
+      doc.events.push(`scroll:${y}`);
+    },
     scrollBy: (x: number, y: number) => scrollBy.push([x, y]),
     getSelection: () => ({ toString: () => "" }),
   };
@@ -346,6 +355,41 @@ describe("decisions view through the clicked count", () => {
     expect(applied).toHaveLength(1);
     expect(applied[0]?.bots).toEqual(["atlas"]);
     expect(applied[0]?.columnSettings.hidden).toEqual(["needs_you", "planned"]);
+  });
+
+  test("closing lands back at the board scroll position, restored after focus settles", () => {
+    const world = makeWorld();
+    const loaded = [rawItem({ id: "itm_a", title: "First", createdAt: 100 })];
+    initDecisions({
+      getItems: () => loaded,
+      boardEl: world.board as unknown as HTMLElement,
+      openItem: () => {},
+      captureState: () => ({
+        bots: [],
+        columnSettings: { order: [], hidden: [], hiddenBots: [] },
+        boardScrollLeft: 120,
+        boardScrollTop: 0,
+        windowScrollY: 480,
+        focusedCardId: null,
+      }),
+      // Mirrors the board wiring: the restore ends on the window scroll.
+      applyState: (state) => {
+        world.doc.events.push("apply");
+        (globals.window as { scrollTo: (x: number, y: number) => void }).scrollTo(
+          0,
+          state.windowScrollY,
+        );
+      },
+      setControlsDisabled: () => {},
+    });
+    world.openButton.click();
+    world.close.click();
+    const events = world.doc.events;
+    const focusAt = events.lastIndexOf("focus:decisions-open");
+    const scrollAt = events.lastIndexOf("scroll:480");
+    expect(focusAt).toBeGreaterThanOrEqual(0);
+    expect(scrollAt).toBeGreaterThan(focusAt);
+    expect(world.scrollTo).toContainEqual([0, 480]);
   });
 
   test("a refresh removing the focused row moves focus to the next survivor, then the close button", () => {
