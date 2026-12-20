@@ -33,8 +33,12 @@ function showError(message: string | null) {
   errorEl.textContent = message ?? "";
 }
 
-/** Wires the New card button and modal. `onSaved` runs after a successful save, with its notice. */
-export function initNewCard(onSaved: (message: string) => void) {
+/**
+ * Wires the New card button and modal. `onSaved` runs after a successful save, with its
+ * notice. `onUncertain` runs after a save the server could not confirm, when the board
+ * behind the modal should refresh so the user can see whether the card landed.
+ */
+export function initNewCard(onSaved: (message: string) => void, onUncertain: () => void) {
   openButton.addEventListener("click", () => {
     showError(null);
     if (!dialogEl.open) dialogEl.api.open();
@@ -78,6 +82,9 @@ export function initNewCard(onSaved: (message: string) => void) {
             ? body.error
             : `The board server answered ${response.status}. The card was not saved.`,
         );
+        // The card may already be saved: keep this draft open and refresh the board behind
+        // the modal, so checking the board never means trusting a stale list.
+        if (body && !body.ok && body.code === "uncertain") onUncertain();
         return;
       }
       formEl.reset();

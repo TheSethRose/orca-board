@@ -12,9 +12,10 @@ export interface NewCardInput {
   details: string;
 }
 
-/** Body of POST /api/items. */
+/** Body of POST /api/items. `code:"uncertain"` marks a save that may already have happened. */
 export type NewCardResponse =
-  { ok: true; number: number; title: string; woken: boolean } | { ok: false; error: string };
+  | { ok: true; number: number; title: string; woken: boolean }
+  | { ok: false; error: string; code?: "uncertain" };
 
 export class NewCardValidationError extends Error {}
 

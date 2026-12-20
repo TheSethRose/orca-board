@@ -394,10 +394,13 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") refresh();
 });
 
-initNewCard((message) => {
-  showSavedNotice(message);
-  refresh();
-});
+initNewCard(
+  (message) => {
+    showSavedNotice(message);
+    refresh();
+  },
+  () => refresh(),
+);
 
 await customElements.whenDefined("ui-toggle-group");
 filterEl.value = bots.length ? [] : [ALL_BOTS];

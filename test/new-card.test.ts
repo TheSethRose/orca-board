@@ -430,6 +430,54 @@ async function writeSlowListOrca(
   return { cli, argsFile, startedFile };
 }
 
+/**
+ * A fake `orca` whose item list gains an item once `item add` has run, while the add reply
+ * itself stays unreadable (exit 0, ok envelope, no number) for the uncertain-save test.
+ */
+async function writeMaybeSavedOrca(dir: string): Promise<{ cli: string }> {
+  const addedFile = join(dir, "added.txt");
+  const cli = join(dir, "fake-orca");
+  const item = {
+    uid: "itm_maybe",
+    number: 880,
+    owner: { name: "Chief" },
+    title: "Maybe saved",
+    status: "planned",
+    links: [],
+    lastActivityAt: 1_700_000_000_000,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    closedAt: null,
+  };
+  const withItem = JSON.stringify({ ok: true, result: { items: [item] } });
+  const withoutItem = JSON.stringify({ ok: true, result: { items: [] } });
+  await writeFile(
+    cli,
+    [
+      "#!/bin/sh",
+      'case " $* " in',
+      '  *" item add "*)',
+      `    touch '${addedFile}'`,
+      `    printf '%s\\n' '{"ok":true,"result":{}}'`,
+      "    ;;",
+      '  *"bot list"*)',
+      `    printf '%s\\n' '{"ok":true,"result":{"bots":[{"name":"Chief"}]}}'`,
+      "    ;;",
+      "  *)",
+      `    if [ -f '${addedFile}' ]; then`,
+      `      printf '%s\\n' '${withItem}'`,
+      "    else",
+      `      printf '%s\\n' '${withoutItem}'`,
+      "    fi",
+      "    ;;",
+      "esac",
+      "",
+    ].join("\n"),
+  );
+  await chmod(cli, 0o755);
+  return { cli };
+}
+
 async function waitForFile(path: string, timeoutMs = 8_000): Promise<void> {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
@@ -620,8 +668,59 @@ describe("POST /api/items with a stubbed orca executable", () => {
       expect(JSON.parse(saved.body)).toEqual({
         ok: false,
         error: "This card may already have been saved. Check the board before trying again.",
+        code: "uncertain",
       });
     } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an uncertain save invalidates the cached list and never wakes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-"));
+    let hits = 0;
+    const stub = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => {
+        hits++;
+        return new Response(null, { status: 200 });
+      },
+    });
+    try {
+      const { cli } = await writeMaybeSavedOrca(dir);
+      const wakeFile = join(dir, "wake-url");
+      await writeFile(wakeFile, `http://127.0.0.1:${stub.port}/fake-wake`);
+      const board = await startBoard({
+        ORCA_CLI: cli,
+        ORCA_BOARD_WAKE_URL_FILE: wakeFile,
+      });
+      const host = `127.0.0.1:${board.port}`;
+      const before = JSON.parse(
+        (await httpRequest(board.port, "GET", "/api/items", undefined, host)).body,
+      );
+      expect(before.ok).toBe(true);
+      expect(before.items).toHaveLength(0);
+
+      const saved = await postCard(board, { title: "Maybe saved", details: "" });
+      expect(saved.status).toBe(502);
+      expect(JSON.parse(saved.body)).toEqual({
+        ok: false,
+        error: "This card may already have been saved. Check the board before trying again.",
+        code: "uncertain",
+      });
+      expect(hits).toBe(0);
+
+      // Immediately after, inside the old cache window: the pre-save read must not be served.
+      const after = JSON.parse(
+        (await httpRequest(board.port, "GET", "/api/items", undefined, host)).body,
+      );
+      expect(after.ok).toBe(true);
+      expect(after.items).toHaveLength(1);
+      expect(after.items[0].title).toBe("Maybe saved");
+      expect(after.items[0].owner).toBe("Chief");
+      expect(after.items[0].number).toBe(880);
+    } finally {
+      stub.stop(true);
       await rm(dir, { recursive: true, force: true });
     }
   });

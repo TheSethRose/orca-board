@@ -247,9 +247,13 @@ async function createCard(req: Request): Promise<Response> {
       console.error(
         "[orca-board] The new card reply could not be read after a successful CLI exit.",
       );
+      // The item may exist, so drop any pre-save list read exactly like a confirmed save.
+      // No wake attempt here: the item number is unknown.
+      invalidateReads();
       return json(502, {
         ok: false,
         error: "This card may already have been saved. Check the board before trying again.",
+        code: "uncertain",
       });
     }
     console.error("[orca-board] Could not create the new card item.");
