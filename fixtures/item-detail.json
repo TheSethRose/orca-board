@@ -32,8 +32,14 @@
             {
               "question": "Which headline?",
               "replies": [
-                { "label": "Option A", "recommended": false },
-                { "label": "Option B", "recommended": false }
+                {
+                  "label": "Option A",
+                  "recommended": false
+                },
+                {
+                  "label": "Option B",
+                  "recommended": false
+                }
               ]
             }
           ]
@@ -438,6 +444,573 @@
       ]
     }
   },
+  "itm_501": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_501",
+        "number": 501,
+        "owner": {
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "assignee": {
+          "kind": "owner"
+        },
+        "title": "Pick the launch copy settings",
+        "description": "Two launch copy choices are ready. Answer both and the page ships.",
+        "doneMeans": "You pick a tone and a first placement for the launch copy.",
+        "status": "needs_you",
+        "chat": null,
+        "madeBy": null,
+        "question": {
+          "eventId": "e701",
+          "text": "Launch copy choices\n\n1. Which tone should the launch copy use?\n   - Option A (recommended): Short and direct\n   - Option B: Warm and friendly\n\n2. Where should it run first?\n   - Option A: Homepage hero\n   - Option B (recommended): Email header",
+          "gist": "Launch copy choices",
+          "decisions": [
+            {
+              "question": "Which tone should the launch copy use?",
+              "replies": [
+                {
+                  "label": "Option A",
+                  "detail": "Short and direct",
+                  "recommended": true
+                },
+                {
+                  "label": "Option B",
+                  "detail": "Warm and friendly",
+                  "recommended": false
+                }
+              ]
+            },
+            {
+              "question": "Where should it run first?",
+              "replies": [
+                {
+                  "label": "Option A",
+                  "detail": "Homepage hero",
+                  "recommended": false
+                },
+                {
+                  "label": "Option B",
+                  "detail": "Email header",
+                  "recommended": true
+                }
+              ]
+            }
+          ]
+        },
+        "closeNote": null,
+        "wait": null,
+        "links": [],
+        "version": 3,
+        "lastEventId": "e701",
+        "othersLastEventId": "e701",
+        "snoozedUntil": null,
+        "lastActivityAt": 1799999900000,
+        "createdAt": 1799910000000,
+        "updatedAt": 1799999900000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "title": "Pick the launch copy settings",
+            "status": "planned",
+            "doneMeans": "You pick a tone and a first placement for the launch copy."
+          },
+          "at": 1799910000000
+        },
+        {
+          "id": "e701",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "text": "Launch copy choices",
+            "ask": {
+              "context": "Launch copy choices",
+              "questions": [
+                {
+                  "prompt": "Which tone should the launch copy use?",
+                  "options": [
+                    {
+                      "label": "Option A",
+                      "detail": "Short and direct"
+                    },
+                    {
+                      "label": "Option B",
+                      "detail": "Warm and friendly"
+                    }
+                  ],
+                  "recommended": 0
+                },
+                {
+                  "prompt": "Where should it run first?",
+                  "options": [
+                    {
+                      "label": "Option A",
+                      "detail": "Homepage hero"
+                    },
+                    {
+                      "label": "Option B",
+                      "detail": "Email header"
+                    }
+                  ],
+                  "recommended": 1
+                }
+              ]
+            }
+          },
+          "at": 1799999900000
+        }
+      ]
+    }
+  },
+  "itm_502": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_502",
+        "number": 502,
+        "owner": {
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "assignee": {
+          "kind": "owner"
+        },
+        "title": "Choose announcement channels",
+        "description": "The announcement copy is ready. Pick every channel it should run on.",
+        "doneMeans": "You pick every channel the announcement should run on.",
+        "status": "needs_you",
+        "chat": null,
+        "madeBy": null,
+        "question": {
+          "eventId": "e702",
+          "text": "Announcement channels\n\nWhich channels should the announcement run on?\n   - Email (recommended): Weekly digest\n   - Homepage banner\n   - Social post",
+          "gist": "Announcement channels",
+          "decisions": [
+            {
+              "question": "Which channels should the announcement run on?",
+              "multi": true,
+              "replies": [
+                {
+                  "label": "Email",
+                  "detail": "Weekly digest",
+                  "recommended": true
+                },
+                {
+                  "label": "Homepage banner",
+                  "recommended": false
+                },
+                {
+                  "label": "Social post",
+                  "recommended": false
+                }
+              ]
+            }
+          ]
+        },
+        "closeNote": null,
+        "wait": null,
+        "links": [],
+        "version": 2,
+        "lastEventId": "e702",
+        "othersLastEventId": "e702",
+        "snoozedUntil": null,
+        "lastActivityAt": 1799999800000,
+        "createdAt": 1799910100000,
+        "updatedAt": 1799999800000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "title": "Choose announcement channels",
+            "status": "planned",
+            "doneMeans": "You pick every channel the announcement should run on."
+          },
+          "at": 1799910100000
+        },
+        {
+          "id": "e702",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "text": "Announcement channels",
+            "ask": {
+              "context": "Announcement channels",
+              "questions": [
+                {
+                  "prompt": "Which channels should the announcement run on?",
+                  "options": [
+                    {
+                      "label": "Email",
+                      "detail": "Weekly digest"
+                    },
+                    {
+                      "label": "Homepage banner"
+                    },
+                    {
+                      "label": "Social post"
+                    }
+                  ],
+                  "recommended": 0,
+                  "multi": true
+                }
+              ]
+            }
+          },
+          "at": 1799999800000
+        }
+      ]
+    }
+  },
+  "itm_503": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_503",
+        "number": 503,
+        "owner": {
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "assignee": {
+          "kind": "owner"
+        },
+        "title": "Pick the rollout window and region",
+        "description": "Two rollout choices are ready, but the second arrived without its question text.",
+        "doneMeans": "You pick a rollout window and a region.",
+        "status": "needs_you",
+        "chat": null,
+        "madeBy": null,
+        "question": {
+          "eventId": "e703",
+          "text": "Rollout choices\n\n1. When should the rollout start?\n   - Option A\n   - Option B",
+          "gist": "Rollout choices",
+          "decisions": [
+            {
+              "question": "When should the rollout start?",
+              "replies": [
+                {
+                  "label": "Option A",
+                  "recommended": false
+                },
+                {
+                  "label": "Option B",
+                  "recommended": false
+                }
+              ]
+            },
+            {
+              "replies": [
+                {
+                  "label": "Option A",
+                  "recommended": false
+                },
+                {
+                  "label": "Option B",
+                  "recommended": false
+                }
+              ]
+            }
+          ]
+        },
+        "closeNote": null,
+        "wait": null,
+        "links": [],
+        "version": 3,
+        "lastEventId": "e703",
+        "othersLastEventId": "e703",
+        "snoozedUntil": null,
+        "lastActivityAt": 1799999700000,
+        "createdAt": 1799910200000,
+        "updatedAt": 1799999700000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "title": "Pick the rollout window and region",
+            "status": "planned",
+            "doneMeans": "You pick a rollout window and a region."
+          },
+          "at": 1799910200000
+        },
+        {
+          "id": "e703",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "text": "Rollout choices",
+            "ask": {
+              "context": "Rollout choices",
+              "questions": [
+                {
+                  "prompt": "When should the rollout start?",
+                  "options": [
+                    {
+                      "label": "Option A"
+                    },
+                    {
+                      "label": "Option B"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          "at": 1799999700000
+        }
+      ]
+    }
+  },
+  "itm_504": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_504",
+        "number": 504,
+        "owner": {
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "assignee": {
+          "kind": "owner"
+        },
+        "title": "Confirm the maintenance window",
+        "description": "The maintenance window prompt arrived without structured replies.",
+        "doneMeans": "You confirm the maintenance window.",
+        "status": "needs_you",
+        "chat": null,
+        "madeBy": null,
+        "question": {
+          "eventId": "e704",
+          "text": "Maintenance window\n\nWhich maintenance window should we book?",
+          "gist": "Maintenance window",
+          "decisions": [
+            {
+              "question": "Which maintenance window should we book?",
+              "replies": "Saturday morning or Sunday morning"
+            }
+          ]
+        },
+        "closeNote": null,
+        "wait": null,
+        "links": [],
+        "version": 2,
+        "lastEventId": "e704",
+        "othersLastEventId": "e704",
+        "snoozedUntil": null,
+        "lastActivityAt": 1799999600000,
+        "createdAt": 1799910300000,
+        "updatedAt": 1799999600000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "title": "Confirm the maintenance window",
+            "status": "planned",
+            "doneMeans": "You confirm the maintenance window."
+          },
+          "at": 1799910300000
+        },
+        {
+          "id": "e704",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "text": "Maintenance window\n\nWhich maintenance window should we book?",
+            "ask": {
+              "context": "Maintenance window",
+              "questions": [
+                {
+                  "prompt": "Which maintenance window should we book?",
+                  "options": []
+                }
+              ]
+            }
+          },
+          "at": 1799999600000
+        }
+      ]
+    }
+  },
+  "itm_505": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_505",
+        "number": 505,
+        "owner": {
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "assignee": {
+          "kind": "owner"
+        },
+        "title": "Tell nova the release date",
+        "description": "nova asked for the release date in plain words, with no offered options.",
+        "doneMeans": "You name the release date in your own words.",
+        "status": "needs_you",
+        "chat": null,
+        "madeBy": null,
+        "question": {
+          "eventId": "e705",
+          "text": "Which date should the release ship?",
+          "gist": "Release date"
+        },
+        "closeNote": null,
+        "wait": null,
+        "links": [],
+        "version": 2,
+        "lastEventId": "e705",
+        "othersLastEventId": "e705",
+        "snoozedUntil": null,
+        "lastActivityAt": 1799999500000,
+        "createdAt": 1799910400000,
+        "updatedAt": 1799999500000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "title": "Tell nova the release date",
+            "status": "planned",
+            "doneMeans": "You name the release date in your own words."
+          },
+          "at": 1799910400000
+        },
+        {
+          "id": "e705",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "text": "Which date should the release ship?"
+          },
+          "at": 1799999500000
+        }
+      ]
+    }
+  },
+  "itm_att": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_att",
+        "number": 900,
+        "owner": {
+          "botId": "bot_atlas",
+          "name": "atlas"
+        },
+        "assignee": {
+          "kind": "bot",
+          "botId": "bot_atlas",
+          "name": "atlas"
+        },
+        "title": "Fixture item with attachments",
+        "description": null,
+        "doneMeans": "The screenshot and log are on the item.",
+        "status": "in_progress",
+        "links": [],
+        "lastActivityAt": 1799990000000,
+        "createdAt": 1799900000000,
+        "updatedAt": 1799990000000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "owner"
+          },
+          "data": {
+            "title": "Fixture item with attachments",
+            "status": "in_progress"
+          },
+          "at": 1799900000000
+        },
+        {
+          "id": "e2",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "chatId": "fake-chat-1"
+          },
+          "data": {
+            "text": "Screenshot and log attached.\n\n@/Users/fixture/Library/Application Support/orca/agent-session-attachments/11111111-2222-4333-8444-555555555555/fixture-log.txt",
+            "images": [
+              {
+                "path": "/Users/fixture/Library/Application Support/orca/agent-session-attachments/22222222-3333-4444-8555-666666666666/fixture-shot.png",
+                "name": "fixture-shot.png",
+                "bytes": 1234
+              }
+            ]
+          },
+          "at": 1799990000000
+        }
+      ]
+    }
+  },
   "itm_205": {
     "ok": true,
     "result": {
@@ -562,29 +1135,41 @@
       ]
     }
   },
-  "itm_att": {
+  "itm_506": {
     "ok": true,
     "result": {
       "item": {
-        "uid": "itm_att",
-        "number": 900,
+        "uid": "itm_506",
+        "number": 506,
         "owner": {
-          "botId": "bot_atlas",
-          "name": "atlas"
+          "botId": "bot_nova",
+          "name": "nova"
         },
         "assignee": {
-          "kind": "bot",
-          "botId": "bot_atlas",
-          "name": "atlas"
+          "kind": "owner"
         },
-        "title": "Fixture item with attachments",
-        "description": null,
-        "doneMeans": "The screenshot and log are on the item.",
-        "status": "in_progress",
+        "title": "Name the support rota owner",
+        "description": "nova asked who owns the rota, but the offered decisions arrived in a shape the board cannot read.",
+        "doneMeans": "You name the support rota owner.",
+        "status": "needs_you",
+        "chat": null,
+        "madeBy": null,
+        "question": {
+          "eventId": "e706",
+          "text": "Who should own the support rota this week?",
+          "gist": "Support rota owner",
+          "decisions": "owner is named in the text"
+        },
+        "closeNote": null,
+        "wait": null,
         "links": [],
-        "lastActivityAt": 1799990000000,
-        "createdAt": 1799900000000,
-        "updatedAt": 1799990000000,
+        "version": 2,
+        "lastEventId": "e706",
+        "othersLastEventId": "e706",
+        "snoozedUntil": null,
+        "lastActivityAt": 1799999400000,
+        "createdAt": 1799910500000,
+        "updatedAt": 1799999400000,
         "closedAt": null
       },
       "events": [
@@ -592,33 +1177,29 @@
           "id": "e1",
           "kind": "made",
           "actor": {
-            "kind": "owner"
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
           },
           "data": {
-            "title": "Fixture item with attachments",
-            "status": "in_progress"
+            "title": "Name the support rota owner",
+            "status": "planned",
+            "doneMeans": "You name the support rota owner."
           },
-          "at": 1799900000000
+          "at": 1799910500000
         },
         {
-          "id": "e2",
+          "id": "e706",
           "kind": "commented",
           "actor": {
             "kind": "bot",
-            "botId": "bot_atlas",
-            "chatId": "fake-chat-1"
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
           },
           "data": {
-            "text": "Screenshot and log attached.\n\n@/Users/fixture/Library/Application Support/orca/agent-session-attachments/11111111-2222-4333-8444-555555555555/fixture-log.txt",
-            "images": [
-              {
-                "path": "/Users/fixture/Library/Application Support/orca/agent-session-attachments/22222222-3333-4444-8555-666666666666/fixture-shot.png",
-                "name": "fixture-shot.png",
-                "bytes": 1234
-              }
-            ]
+            "text": "Who should own the support rota this week?"
           },
-          "at": 1799990000000
+          "at": 1799999400000
         }
       ]
     }

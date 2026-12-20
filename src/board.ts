@@ -18,59 +18,145 @@ export interface Item {
   /** When the item was closed (moved to Done or Canceled), or null when the CLI gives no time. */
   closedAt: number | null;
   pr: { number: number; url: string } | null;
-  /** The bot's pending question on a Needs-you item, or null when none is waiting. */
-  question: PendingQuestion | null;
+  /** The bot's pending questions on a Needs-you item, each kept separate, or none. */
+  questions: PendingQuestion[];
   /** The item's active wait (note, start time, linked automations), or null when the list reply carries none. */
   wait: WaitSummary | null;
 }
 
+/** One quick-reply option of a pending question: its label, any detail text, and whether it is the recommended pick. */
+export interface QuestionOption {
+  label: string;
+  detail: string | null;
+  recommended: boolean;
+}
+
 /**
- * A bot's pending question: its id (the ask event's id, or null when the CLI gives
- * none), the prompt text, and the quick-reply option labels in reply order.
+ * One pending question (one decision of an ask): its id (the ask event's id, shared by
+ * every decision of that ask, or null when the CLI gives none), its prompt, the ask's
+ * context text when the CLI gives one, its options in reply order, and whether picking
+ * several options is allowed.
  */
 export interface PendingQuestion {
   id: string | null;
   prompt: string;
-  options: string[];
+  context: string | null;
+  options: QuestionOption[];
+  multiple: boolean;
+  /**
+   * True when this decision arrived malformed (not an object, no usable prompt, or a
+   * replies field that is present but not a list). A malformed decision poisons the
+   * whole ask: the item reads complex and read-only, whatever the other decisions say.
+   */
+  malformed?: boolean;
 }
 
 /** Longest answer the box accepts, shared by the server check and the client box. */
 export const MAX_ANSWER_LENGTH = 1_000;
 
 /**
- * Reads the `question` field the CLI puts on a Needs-you item in list and detail replies:
- * `eventId` names the question, `decisions[].question` is the prompt and
- * `decisions[].replies[].label` each option. Every reply in a decision stays, in
- * order; a label repeated by a later decision is dropped so merged decisions show
- * each distinct choice once. Anything else (no question, a shape without a prompt)
- * reads as no pending question.
+ * Reads the `question` field the CLI puts on a Needs-you item in list and detail replies,
+ * one entry per decision, never merged: `eventId` names the ask, `decisions[].question`
+ * is a prompt, `decisions[].replies[]` are that decision's own options (`label`, plus
+ * `detail` and `recommended` when given), `decisions[].multi` marks a pick-several
+ * decision, and the ask's context text rides as `context` (or `gist` on list replies).
+ * Choices never cross decisions: a label repeated by another decision stays in both,
+ * under its own question. A decision with no replies keeps its prompt with no options.
+ *
+ * A malformed decision (not an object, no usable prompt, or a replies field that is
+ * present but not a list) is retained as a malformed entry, never dropped: dropping
+ * it could leave a lone good decision looking answerable. Any malformed entry makes
+ * the whole ask complex (see boardAnswerableQuestion).
+ *
+ * A decisions field that is present but not a list is a malformed declaration of
+ * the whole ask, never a text-only ask in disguise: it reads as one malformed
+ * entry carrying any usable text for display, and the ask reads complex.
+ *
+ * With no decisions field (or an empty one), the text-only ask the question view
+ * carries as `text` reads as one free-text question with no options, under the same
+ * `eventId` identity as a structured question with no replies. Anything else (no
+ * question field, no usable text) reads as no pending questions.
  */
-export function parsePendingQuestion(raw: unknown): PendingQuestion | null {
-  if (!isObject(raw) || !Array.isArray(raw.decisions)) return null;
-  const prompts: string[] = [];
-  const options: string[] = [];
-  const seenInEarlier = new Set<string>();
-  for (const decision of raw.decisions) {
-    if (!isObject(decision)) continue;
-    const prompt = str(decision.question);
-    if (!prompt) continue;
-    prompts.push(prompt);
-    if (!Array.isArray(decision.replies)) continue;
-    const labels: string[] = [];
-    for (const reply of decision.replies) {
-      const label =
-        typeof reply === "string" ? str(reply) : isObject(reply) ? str(reply.label) : null;
-      if (label) labels.push(label);
-    }
-    for (const label of labels) {
-      if (!seenInEarlier.has(label)) options.push(label);
-    }
-    for (const label of labels) seenInEarlier.add(label);
+export function parsePendingQuestions(raw: unknown): PendingQuestion[] {
+  if (!isObject(raw)) return [];
+  const id = str(raw.eventId);
+  const context = str(raw.context) ?? str(raw.gist);
+  if (raw.decisions !== undefined && !Array.isArray(raw.decisions)) {
+    return [
+      {
+        id,
+        prompt: str(raw.text) ?? str(raw.body) ?? "",
+        context,
+        options: [],
+        multiple: false,
+        malformed: true,
+      },
+    ];
   }
-  if (!prompts.length) return null;
-  return { id: str(raw.eventId), prompt: prompts.join("\n"), options };
+  if (!Array.isArray(raw.decisions) || raw.decisions.length === 0) {
+    const prompt = str(raw.text) ?? str(raw.body);
+    return prompt ? [{ id, prompt, context, options: [], multiple: false }] : [];
+  }
+  const questions: PendingQuestion[] = [];
+  for (const decision of raw.decisions) {
+    if (!isObject(decision)) {
+      questions.push({ id, prompt: "", context, options: [], multiple: false, malformed: true });
+      continue;
+    }
+    const prompt = str(decision.question);
+    const repliesBad = decision.replies !== undefined && !Array.isArray(decision.replies);
+    const options: QuestionOption[] = [];
+    if (Array.isArray(decision.replies)) {
+      for (const reply of decision.replies) {
+        if (typeof reply === "string") {
+          const label = str(reply);
+          if (label) options.push({ label, detail: null, recommended: false });
+        } else if (isObject(reply)) {
+          const label = str(reply.label);
+          if (label) {
+            options.push({
+              label,
+              detail: str(reply.detail),
+              recommended: reply.recommended === true,
+            });
+          }
+        }
+      }
+    }
+    const entry: PendingQuestion = {
+      id,
+      prompt: prompt ?? "",
+      context,
+      options,
+      multiple: decision.multi === true,
+    };
+    if (!prompt || repliesBad) entry.malformed = true;
+    questions.push(entry);
+  }
+  return questions;
 }
 
+/**
+ * The one question an item may be answered from the board, or null when it is not
+ * board-answerable: exactly one pending question, single-selection, bindable to its
+ * question id, and neither malformed nor prompt-less. A question with no structured
+ * replies still counts (the free-text shape, structured or text-only); anything
+ * else — several questions, a pick-several question, a malformed decision anywhere
+ * in the ask, or no id to bind to — routes to Orca instead.
+ */
+export function boardAnswerableQuestion(
+  questions: readonly PendingQuestion[],
+): PendingQuestion | null {
+  if (questions.length !== 1) return null;
+  const question = questions[0] as PendingQuestion;
+  if (question.multiple || question.id === null || question.malformed === true) return null;
+  if (!question.prompt.trim()) return null;
+  return question;
+}
+
+/** Whether the item's pending questions may be answered from the board. */
+export const isBoardAnswerable = (questions: readonly PendingQuestion[]): boolean =>
+  boardAnswerableQuestion(questions) !== null;
 /** One automation linked to an item, as the list and detail replies carry it. */
 export interface LinkedAutomation {
   id: string | null;
@@ -256,7 +342,7 @@ export function normalizeItem(raw: unknown): Item | null {
       validTime(raw.lastActivityAt) ?? validTime(raw.updatedAt) ?? validTime(raw.createdAt) ?? 0,
     closedAt: validTime(raw.closedAt),
     pr: toPr(raw.links),
-    question: parsePendingQuestion(raw.question),
+    questions: parsePendingQuestions(raw.question),
     wait: parseWait(raw.wait, raw.links),
   };
 }
@@ -619,7 +705,7 @@ export function chainOpenTarget(items: readonly Item[], prerequisite: ResolvedDe
     changedAt: 0,
     closedAt: null,
     pr: null,
-    question: null,
+    questions: [],
     wait: null,
   };
 }

@@ -144,7 +144,7 @@ const signature = (item: Item, dependencies?: DependencyState) =>
     item.number,
     item.assignee,
     item.pr,
-    item.question,
+    item.questions,
     item.wait,
     // Dependency state decides the group, the blocked appearance and the waiting-on
     // line, so any change to it must count as a card change and force a re-render:
@@ -246,11 +246,11 @@ function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
   if (item.status === "waiting") {
     card.append(...renderWaitLines(item));
   }
-  if (answerFeedback(item.id) || (item.status === "needs_you" && item.question)) {
+  if (answerFeedback(item.id) || (item.status === "needs_you" && item.questions.length > 0)) {
     card.append(
       renderAnswerControls({
         itemId: item.id,
-        question: item.status === "needs_you" ? item.question : null,
+        questions: item.status === "needs_you" ? item.questions : [],
         onSent: () => refresh(),
         onUncertain: () => refresh(),
       }),
