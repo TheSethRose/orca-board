@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import type { Runner } from "./orca";
+import { CliError, type Runner, type RunResult } from "./orca";
 
 /** What done means for a card Seth adds by hand: Chief picks it up and links the real work. */
 export const CHIEF_DONE_MEANS = "Chief routes it and links the work";
@@ -36,45 +36,109 @@ export function parseNewCardInput(value: unknown): NewCardInput {
   return { title, details };
 }
 
+/** Which step of a save failed, for the server log line. */
+export type CreateStage = "chat lookup" | "item add" | "spawn";
+
 /**
  * The CLI definitely did not create the item (non-zero exit, or an `ok:false` reply).
- * `detail` is the CLI's own error text, trimmed and capped for the server log; it is
- * never sent to the browser.
+ * `detail` is sanitized CLI error text for the server log only; it is never sent to
+ * the browser. `stage` and `exitCode` say where the call failed.
  */
 export class CreateFailedError extends Error {
   readonly detail?: string;
+  readonly stage?: CreateStage;
+  readonly exitCode?: number;
 
-  constructor(message: string, detail?: string) {
+  constructor(
+    message: string,
+    options: { detail?: string; stage?: CreateStage; exitCode?: number } = {},
+  ) {
     super(message);
-    this.detail = detail;
+    this.detail = options.detail;
+    this.stage = options.stage;
+    this.exitCode = options.exitCode;
   }
 }
 
 /** Longest CLI error text kept for the server log. */
 const DETAIL_LIMIT = 500;
 
-function cappedDetail(text: string): string | undefined {
-  const trimmed = text.trim().slice(0, DETAIL_LIMIT).trimEnd();
-  return trimmed || undefined;
+/**
+ * Makes CLI error text safe for one log line: exact secret values and URL-like tokens
+ * are replaced, all whitespace (newlines included) collapses to single spaces, and
+ * the length cap still applies.
+ */
+function sanitizeDetail(text: string, secrets: readonly string[] = []): string | undefined {
+  let out = text;
+  for (const secret of secrets) {
+    if (secret) out = out.split(secret).join("[redacted]");
+  }
+  out = out.replace(/https?:\/\/\S+/g, "[url]");
+  const collapsed = out.replace(/\s+/g, " ").trim();
+  if (!collapsed) return undefined;
+  return collapsed.slice(0, DETAIL_LIMIT).trimEnd() || undefined;
 }
 
 /** The message from a CLI `ok:false` envelope, when the reply carries one. */
-function envelopeMessage(data: unknown): string | undefined {
+function envelopeMessage(data: unknown, secrets: readonly string[] = []): string | undefined {
   if (!isObject(data) || data.ok !== false || !isObject(data.error)) return undefined;
-  return typeof data.error.message === "string" ? cappedDetail(data.error.message) : undefined;
+  return typeof data.error.message === "string"
+    ? sanitizeDetail(data.error.message, secrets)
+    : undefined;
 }
 
 /**
  * Log detail for a failed CLI call: its stderr first, else the message in its JSON
  * error envelope (the CLI prints that envelope on stdout).
  */
-function failureDetail(stderr: string, stdout: string): string | undefined {
-  const fromStderr = cappedDetail(stderr);
+function failureDetail(
+  stderr: string,
+  stdout: string,
+  secrets: readonly string[] = [],
+): string | undefined {
+  const fromStderr = sanitizeDetail(stderr, secrets);
   if (fromStderr) return fromStderr;
   try {
-    return envelopeMessage(JSON.parse(stdout));
+    return envelopeMessage(JSON.parse(stdout), secrets);
   } catch {
     return undefined;
+  }
+}
+
+/** Exact values that must never reach the server log from a failed save. */
+function logSecrets(input: NewCardInput, sessionId?: string): string[] {
+  const secrets = [...(sessionId ? [sessionId] : []), input.title];
+  if (input.details.trim()) {
+    secrets.push(input.details);
+    if (input.details.trim() !== input.details) secrets.push(input.details.trim());
+  }
+  return secrets;
+}
+
+/**
+ * Runs one save-stage CLI call. A runner failure becomes a definite failure whose
+ * detail is only the safe error code: spawn failures (the CLI cannot start) get the
+ * "spawn" stage, other runner failures keep the call's stage.
+ */
+async function runCreateCall(
+  run: Runner,
+  args: string[],
+  stage: "chat lookup" | "item add",
+  message: string,
+  env?: Record<string, string>,
+): Promise<RunResult> {
+  try {
+    return await run(args, undefined, env);
+  } catch (error) {
+    if (error instanceof CliError) {
+      const spawn =
+        error.code !== undefined && error.code !== "timeout" && error.code !== "canceled";
+      throw new CreateFailedError(message, {
+        detail: error.code,
+        stage: spawn ? "spawn" : stage,
+      });
+    }
+    throw error;
   }
 }
 
@@ -97,7 +161,7 @@ function itemNumber(value: unknown): number | null {
  * as `result.item.number` or `result.number`. An `ok:false` reply is a definite failure. Any
  * other unreadable reply after a zero exit is uncertain: the item may already have been made.
  */
-export function parseCreatedNumber(stdout: string): number {
+export function parseCreatedNumber(stdout: string, secrets: readonly string[] = []): number {
   let data: unknown;
   try {
     data = JSON.parse(stdout);
@@ -106,7 +170,11 @@ export function parseCreatedNumber(stdout: string): number {
   }
   if (!isObject(data)) throw new CreateUncertainError(UNCERTAIN_MESSAGE);
   if (data.ok === false) {
-    throw new CreateFailedError("The Orca CLI could not create the item.", envelopeMessage(data));
+    throw new CreateFailedError("The Orca CLI could not create the item.", {
+      detail: envelopeMessage(data, secrets),
+      stage: "item add",
+      exitCode: 0,
+    });
   }
   if (data.ok !== true || !isObject(data.result)) {
     throw new CreateUncertainError(UNCERTAIN_MESSAGE);
@@ -118,37 +186,46 @@ export function parseCreatedNumber(stdout: string): number {
 }
 
 /**
- * Parses the stdout of `orca bot chats --bot Chief --json` and returns the home chat's id.
- * An `ok:false` reply is a definite failure and carries the CLI's message as detail.
+ * Parses the stdout of `orca bot chats --bot Chief --json` and returns the owner home
+ * chat's id. The reply is sorted by activity and can carry teammate homes, so when any
+ * entry has a `homeOf` field the pick is the open entry with `homeOf: "owner"`; only a
+ * reply with no `homeOf` field at all (older hosts) falls back to the first chat with
+ * the home flag set. An `ok:false` reply is a definite failure carrying its message.
  */
-export function parseChiefHomeChatId(stdout: string): string {
+export function parseChiefHomeChatId(stdout: string, secrets: readonly string[] = []): string {
+  const fail = (detail?: string): never => {
+    throw new CreateFailedError("The Orca CLI could not find Chief's home chat.", {
+      detail,
+      stage: "chat lookup",
+      exitCode: 0,
+    });
+  };
   let data: unknown;
   try {
     data = JSON.parse(stdout);
   } catch {
-    throw new CreateFailedError("The Orca CLI could not find Chief's home chat.");
+    return fail();
   }
-  if (!isObject(data)) {
-    throw new CreateFailedError("The Orca CLI could not find Chief's home chat.");
-  }
-  if (data.ok === false) {
-    throw new CreateFailedError(
-      "The Orca CLI could not find Chief's home chat.",
-      envelopeMessage(data),
-    );
-  }
+  if (!isObject(data)) return fail();
+  if (data.ok === false) return fail(envelopeMessage(data, secrets));
   const chats =
     data.ok === true && isObject(data.result) && Array.isArray(data.result.chats)
       ? data.result.chats
       : [];
-  const home = chats.find(
-    (chat): chat is Raw =>
-      isObject(chat) && chat.home === true && typeof chat.id === "string" && chat.id.trim() !== "",
-  );
-  if (!home || typeof home.id !== "string") {
-    throw new CreateFailedError("The Orca CLI could not find Chief's home chat.");
-  }
-  return home.id;
+  const usableId = (chat: unknown): chat is Raw =>
+    isObject(chat) && typeof chat.id === "string" && chat.id.trim() !== "";
+  const hasHomeOf = chats.some((chat) => isObject(chat) && "homeOf" in chat);
+  const picked = hasHomeOf
+    ? chats.find(
+        (chat): chat is Raw =>
+          usableId(chat) &&
+          chat.homeOf === "owner" &&
+          chat.closed !== true &&
+          chat.archived !== true,
+      )
+    : chats.find((chat): chat is Raw => usableId(chat) && chat.home === true);
+  if (!picked || typeof picked.id !== "string") return fail();
+  return picked.id;
 }
 
 /**
@@ -161,28 +238,41 @@ export function parseChiefHomeChatId(stdout: string): string {
  * so the call names Chief's home chat, whose id is its session id.
  */
 export async function createChiefItem(run: Runner, input: NewCardInput): Promise<number> {
-  const chats = await run(["bot", "chats", "--bot", "Chief", "--json"]);
+  const lookupSecrets = logSecrets(input);
+  const chats = await runCreateCall(
+    run,
+    ["bot", "chats", "--bot", "Chief", "--json"],
+    "chat lookup",
+    "The Orca CLI could not find Chief's home chat.",
+  );
   if (chats.code !== 0) {
-    throw new CreateFailedError(
-      "The Orca CLI could not find Chief's home chat.",
-      failureDetail(chats.stderr, chats.stdout),
-    );
+    throw new CreateFailedError("The Orca CLI could not find Chief's home chat.", {
+      detail: failureDetail(chats.stderr, chats.stdout, lookupSecrets),
+      stage: "chat lookup",
+      exitCode: chats.code,
+    });
   }
-  const sessionId = parseChiefHomeChatId(chats.stdout);
+  const sessionId = parseChiefHomeChatId(chats.stdout, lookupSecrets);
+  const secrets = logSecrets(input, sessionId);
   const args = ["bot", "item", "add", "--title", input.title];
   if (input.details.trim()) args.push("--description", input.details);
   args.push("--done-means", CHIEF_DONE_MEANS, "--for", "bot:Chief", "--json");
-  const { stdout, stderr, code } = await run(args, undefined, {
-    ORCA_AGENT_SESSION_ID: sessionId,
-  });
+  const { stdout, stderr, code } = await runCreateCall(
+    run,
+    args,
+    "item add",
+    "The Orca CLI could not create the item.",
+    { ORCA_AGENT_SESSION_ID: sessionId },
+  );
   // A non-zero exit is a definite failure, whatever the reply says.
   if (code !== 0) {
-    throw new CreateFailedError(
-      "The Orca CLI could not create the item.",
-      failureDetail(stderr, stdout),
-    );
+    throw new CreateFailedError("The Orca CLI could not create the item.", {
+      detail: failureDetail(stderr, stdout, secrets),
+      stage: "item add",
+      exitCode: code,
+    });
   }
-  return parseCreatedNumber(stdout);
+  return parseCreatedNumber(stdout, secrets);
 }
 
 /**

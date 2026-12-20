@@ -8,6 +8,7 @@ import {
   mergePages,
   ParseError,
   parseBotList,
+  parseDoneClear,
   parsePage,
   relativeTime,
 } from "../src/board";
@@ -343,19 +344,19 @@ describe("buildBoard", () => {
     ]);
   });
 
-  test("hides Done cards finished at or before the clear cutoff", () => {
+  test("hides Done cards finished at or before the clear time", () => {
     const HOUR = 3_600_000;
-    const cutoff = now - 2 * HOUR;
+    const at = now - 2 * HOUR;
     const board = buildBoard(
       [
-        item({ id: "before", status: "done", closedAt: cutoff - 1, changedAt: now - HOUR }),
-        item({ id: "at", status: "done", closedAt: cutoff, changedAt: now - HOUR }),
-        item({ id: "after", status: "done", closedAt: cutoff + 1, changedAt: now - HOUR }),
-        item({ id: "no-finish-at", status: "done", closedAt: null, changedAt: cutoff }),
-        item({ id: "no-finish-after", status: "done", closedAt: null, changedAt: cutoff + 1 }),
-        item({ id: "open-old", status: "planned", closedAt: cutoff - 1, changedAt: now - 2 * DAY }),
+        item({ id: "before", status: "done", closedAt: at - 1, changedAt: now - HOUR }),
+        item({ id: "at", status: "done", closedAt: at, changedAt: now - HOUR }),
+        item({ id: "after", status: "done", closedAt: at + 1, changedAt: now - HOUR }),
+        item({ id: "no-finish-at", status: "done", closedAt: null, changedAt: at }),
+        item({ id: "no-finish-after", status: "done", closedAt: null, changedAt: at + 1 }),
+        item({ id: "open-old", status: "planned", closedAt: at - 1, changedAt: now - 2 * DAY }),
       ],
-      { now, doneCutoff: cutoff },
+      { now, doneClear: { at, ids: [] } },
     );
     expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual([
       "after",
@@ -366,31 +367,62 @@ describe("buildBoard", () => {
     ]);
   });
 
-  test("the clear cutoff and the 24-hour rule both hide Done cards", () => {
+  test("hides stored-id Done cards whatever their times say", () => {
+    const HOUR = 3_600_000;
+    const at = now - 2 * HOUR;
+    const board = buildBoard(
+      [
+        // Shown at click time, then skewed or touched later: the stored id still hides it.
+        item({ id: "shown", status: "done", closedAt: at + HOUR, changedAt: at + HOUR }),
+        item({ id: "no-finish-shown", status: "done", closedAt: null, changedAt: at + HOUR }),
+        item({ id: "newer", status: "done", closedAt: at + HOUR, changedAt: at + HOUR }),
+        item({ id: "still-open", status: "planned", closedAt: at + HOUR, changedAt: at + HOUR }),
+      ],
+      { now, doneClear: { at, ids: ["shown", "no-finish-shown"] } },
+    );
+    expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual(["newer"]);
+    expect(board.columns.find((c) => c.key === "planned")?.items.map((i) => i.id)).toEqual([
+      "still-open",
+    ]);
+  });
+
+  test("the clear time and the 24-hour rule both hide Done cards", () => {
     const HOUR = 3_600_000;
     const board = buildBoard(
       [
         item({ id: "fresh", status: "done", closedAt: now - HOUR, changedAt: now - HOUR }),
         item({
-          id: "after-cutoff-but-old",
+          id: "after-clear-but-old",
           status: "done",
           closedAt: now - 25 * HOUR,
           changedAt: now - HOUR,
         }),
       ],
-      { now, doneCutoff: now - 26 * HOUR },
+      { now, doneClear: { at: now - 26 * HOUR, ids: [] } },
     );
     expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual(["fresh"]);
   });
 
-  test("with no clear cutoff stored, Done shows the usual 24-hour list", () => {
+  test("a clear time far in the future is ignored entirely", () => {
+    const HOUR = 3_600_000;
+    const board = buildBoard(
+      [
+        item({ id: "fresh", status: "done", closedAt: now - HOUR, changedAt: now - HOUR }),
+        item({ id: "old", status: "done", closedAt: now - 2 * DAY, changedAt: now - HOUR }),
+      ],
+      { now, doneClear: { at: now + 2 * HOUR, ids: ["fresh"] } },
+    );
+    expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual(["fresh"]);
+  });
+
+  test("with no clear state stored, Done shows the usual 24-hour list", () => {
     const HOUR = 3_600_000;
     const items = [
       item({ id: "fresh", status: "done", closedAt: now - HOUR, changedAt: now - HOUR }),
       item({ id: "old", status: "done", closedAt: now - 2 * DAY, changedAt: now - HOUR }),
     ];
-    for (const doneCutoff of [undefined, null]) {
-      const board = buildBoard(items, { now, doneCutoff });
+    for (const doneClear of [undefined, null]) {
+      const board = buildBoard(items, { now, doneClear });
       expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual([
         "fresh",
       ]);
@@ -458,6 +490,48 @@ describe("buildBoard", () => {
     const none = buildBoard(items, { now, bots: ["ghost"] });
     expect(none.columns.flatMap((c) => c.items).map((i) => i.id)).toEqual(["a", "b"]);
     expect(none.selected).toEqual([]);
+  });
+});
+
+describe("parseDoneClear", () => {
+  const now = 100 * 86_400_000;
+
+  test("round-trips a stored clear state", () => {
+    const stored = JSON.stringify({ at: now - 1_000, ids: ["a", "b"] });
+    expect(parseDoneClear(stored, now)).toEqual({ at: now - 1_000, ids: ["a", "b"] });
+    // And the parsed state filters the board the same way a fresh click would.
+    const board = buildBoard(
+      [
+        item({ id: "a", status: "done", closedAt: now - 500, changedAt: now - 500 }),
+        item({ id: "c", status: "done", closedAt: now - 500, changedAt: now - 500 }),
+      ],
+      { now, doneClear: parseDoneClear(stored, now) },
+    );
+    expect(board.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual(["c"]);
+  });
+
+  test("accepts a clear time within a minute in the future", () => {
+    const stored = JSON.stringify({ at: now + 30_000, ids: [] });
+    expect(parseDoneClear(stored, now)).toEqual({ at: now + 30_000, ids: [] });
+  });
+
+  test.each([
+    ["nothing stored", null],
+    ["empty", ""],
+    ["not JSON", "not json"],
+    ["a JSON array", "[]"],
+    ["a JSON string", '"x"'],
+    ["missing time", JSON.stringify({ ids: [] })],
+    ["zero time", JSON.stringify({ at: 0, ids: [] })],
+    ["negative time", JSON.stringify({ at: -5, ids: [] })],
+    ["text time", JSON.stringify({ at: "soon", ids: [] })],
+    ["far-future time", JSON.stringify({ at: now + 3_600_000, ids: [] })],
+    ["missing ids", JSON.stringify({ at: now - 1_000 })],
+    ["ids not a list", JSON.stringify({ at: now - 1_000, ids: "a" })],
+    ["a non-text id", JSON.stringify({ at: now - 1_000, ids: ["a", 7] })],
+    ["an empty id", JSON.stringify({ at: now - 1_000, ids: [""] })],
+  ])("ignores stored clear state with %s", (_label, stored) => {
+    expect(parseDoneClear(stored as string | null, now)).toBeNull();
   });
 });
 
