@@ -23,9 +23,11 @@ import {
   storeAttachment,
 } from "./attachment";
 import {
+  type BotMessage,
   boardAnswerableQuestion,
   type Item,
   type ItemsResponse,
+  type MessagesResponse,
   parseDependsOnLine,
   resolveDependencyChain,
 } from "./board";
@@ -47,6 +49,7 @@ import {
   withDependencyChain,
 } from "./detail";
 import { readFixture } from "./fixture";
+import { fetchRecentMessages, MessagesFetchError, readMessagesFixture } from "./messages";
 import {
   CHIEF_DONE_MEANS,
   CreateFailedError,
@@ -80,6 +83,10 @@ const DETAIL_FIXTURE =
 const AUTOMATION_FIXTURE =
   FIXTURE &&
   resolve(process.env.ORCA_BOARD_AUTOMATION_FIXTURE || join(dirname(FIXTURE), "automations.json"));
+/** Fake bot messages for fixture mode; defaults to messages.json next to the list fixture. */
+const MESSAGES_FIXTURE =
+  FIXTURE &&
+  resolve(process.env.ORCA_BOARD_MESSAGE_FIXTURE || join(dirname(FIXTURE), "messages.json"));
 /** Where the wake URL lives; read again on every new card, so a change needs no restart. */
 const WAKE_URL_FILE = process.env.ORCA_BOARD_WAKE_URL_FILE
   ? resolve(process.env.ORCA_BOARD_WAKE_URL_FILE)
@@ -329,6 +336,52 @@ async function loadAutomation(id: string): Promise<AutomationDetail> {
     return readAutomationFixture(await Bun.file(AUTOMATION_FIXTURE).text(), id);
   }
   return fetchAutomationDetail(run, id, { deadlineMs: TIMEOUT_MS });
+}
+
+async function loadMessagesList(): Promise<BotMessage[]> {
+  if (FIXTURE && MESSAGES_FIXTURE) {
+    return readMessagesFixture(await Bun.file(MESSAGES_FIXTURE).text(), Date.now());
+  }
+  return fetchRecentMessages(run, { deadlineMs: TIMEOUT_MS });
+}
+
+interface MessagesReply {
+  status: number;
+  body: MessagesResponse;
+}
+
+let messagesCached: { at: number; reply: MessagesReply } | null = null;
+let messagesInFlight: Promise<MessagesReply> | null = null;
+
+/**
+ * Recent bot messages for GET /api/messages, sharing one CLI read inside the same 5-second
+ * window as the items read. Any failure is a plain 502: the client sees one fixed sentence,
+ * and the log carries only the fixed stage and code, never CLI text or message content.
+ */
+async function messagesReply(): Promise<MessagesReply> {
+  if (messagesCached && Date.now() - messagesCached.at < CACHE_MS) return messagesCached.reply;
+  if (messagesInFlight) return messagesInFlight;
+  messagesInFlight = (async (): Promise<MessagesReply> => {
+    try {
+      const messages = await loadMessagesList();
+      return { status: 200, body: { ok: true, messages, fetchedAt: Date.now() } };
+    } catch (error) {
+      if (error instanceof MessagesFetchError) {
+        console.error(`[orca-board] messages_failed stage=${error.stage} code=${error.code}`);
+      } else {
+        console.error("[orca-board] messages_failed stage=unknown code=unavailable");
+      }
+      return {
+        status: 502,
+        body: { ok: false, error: "Could not load messages. Try again.", fetchedAt: Date.now() },
+      };
+    }
+  })().then((reply) => {
+    if (reply.body.ok) messagesCached = { at: Date.now(), reply };
+    messagesInFlight = null;
+    return reply;
+  });
+  return messagesInFlight;
 }
 
 interface AutomationReply {
@@ -1386,6 +1439,18 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
       // Bun would otherwise dispatch HEAD to the GET handler and run the CLI calls.
       // Headers only here: a HEAD must stay cheap and make no CLI calls.
       HEAD: async (req: BunRequest<string>) => {
+        if (!isLoopbackHost(req)) return forbidden();
+        return new Response(null, { headers: { "cache-control": "no-store" } });
+      },
+    },
+    "/api/messages": {
+      GET: async (req) => {
+        if (!isLoopbackHost(req)) return forbidden();
+        const { status, body } = await messagesReply();
+        return Response.json(body, { status, headers: { "cache-control": "no-store" } });
+      },
+      // Same HEAD rule as automations: headers only, no CLI calls.
+      HEAD: async (req) => {
         if (!isLoopbackHost(req)) return forbidden();
         return new Response(null, { headers: { "cache-control": "no-store" } });
       },

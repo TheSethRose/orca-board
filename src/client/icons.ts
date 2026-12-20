@@ -55,6 +55,11 @@ export const REFRESH_ICON = svg(
   '<path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>',
 );
 
+/** Envelope for bot-to-bot messages: the Messages button and the per-card badge. Decorative; the button carries the label. */
+export const MESSAGE_ICON = svg(
+  '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
+);
+
 /** Drag grip: two columns of dots. Decorative; the handle button carries the label. */
 export const GRIP_ICON = svg(
   '<circle cx="9" cy="5" r="1.8" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="9" cy="19" r="1.8" fill="currentColor" stroke="none"/><circle cx="15" cy="5" r="1.8" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="15" cy="19" r="1.8" fill="currentColor" stroke="none"/>',
