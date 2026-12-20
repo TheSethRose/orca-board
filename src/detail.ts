@@ -13,6 +13,7 @@ import {
   type WaitSummary,
   type WorkerSummary,
 } from "./board";
+import { LONG_HISTORY_ITEM_ID, longHistoryDetailReply } from "./fixture";
 import type { Runner } from "./orca";
 
 /** Item uids are lowercase UUIDs from the CLI (fixtures use `itm_101`). A leading letter or digit keeps a uid from reading as a flag. */
@@ -106,8 +107,101 @@ export interface ItemDetail {
   history: HistoryEntry[];
 }
 
-/** Body of GET /api/items/:uid. */
-export type ItemDetailResponse = { ok: true; item: ItemDetail } | { ok: false; error: string };
+/**
+ * Body of GET /api/items/:uid. On a paged reply (a `before` or `limit` query parameter was
+ * sent) `hasMore` and `nextCursor` are present: `nextCursor` is the oldest event id in the
+ * returned page while older events remain, and null once they do not. A reply with no query
+ * parameters carries neither field and holds the full history, exactly as before paging.
+ */
+export type ItemDetailResponse =
+  | { ok: true; item: ItemDetail; hasMore?: boolean; nextCursor?: string | null }
+  | { ok: false; error: string };
+
+/** Page size used when a paged reply sends no `limit`. */
+export const HISTORY_PAGE_DEFAULT_SIZE = 20;
+
+/** The largest page a paged reply can ask for. Bigger `limit` values clamp to this. */
+export const HISTORY_PAGE_MAX_SIZE = 50;
+
+/** A malformed history paging request. The message is a fixed sentence safe to show. */
+export class HistoryPageError extends Error {}
+
+/** One page of older history: entries oldest first, plus where the next older page starts. */
+export interface HistoryPage {
+  entries: HistoryEntry[];
+  /** True while events older than this page remain. */
+  hasMore: boolean;
+  /** The oldest entry id in this page while `hasMore` is true, else null. Pass it as `before`. */
+  nextCursor: string | null;
+}
+
+/** A parsed paging query for GET /api/items/:uid: older than `before`, at most `limit` entries. */
+export interface HistoryPageQuery {
+  /** Send older events than this event id, exclusive. Null means start from the newest. */
+  before: string | null;
+  limit: number;
+  /** True when the caller sent a `before` or a `limit`, so the reply is one page, not the full history. */
+  paging: boolean;
+}
+
+/**
+ * Reads the paging query parameters. A missing `limit` takes the default size. A `limit` that
+ * is not a positive whole number is refused with HistoryPageError; a larger one clamps to
+ * HISTORY_PAGE_MAX_SIZE. A `before` that is empty or over 256 characters is refused here; a
+ * well-formed `before` naming no event is refused by pageHistory, once the history is known.
+ * The cursor is an event id, not a time, so it stays exact when fixture times shift and when
+ * several events share one time.
+ */
+export function parseHistoryPageQuery(params: URLSearchParams): HistoryPageQuery {
+  const beforeRaw = params.get("before");
+  const limitRaw = params.get("limit");
+  let before: string | null = null;
+  if (beforeRaw !== null) {
+    if (beforeRaw.trim() === "" || beforeRaw.length > 256) {
+      throw new HistoryPageError("That history page link is not valid.");
+    }
+    before = beforeRaw;
+  }
+  let limit = HISTORY_PAGE_DEFAULT_SIZE;
+  if (limitRaw !== null) {
+    if (!/^\d+$/.test(limitRaw)) {
+      throw new HistoryPageError("That history page size is not valid.");
+    }
+    const asked = Number(limitRaw);
+    if (asked < 1) {
+      throw new HistoryPageError("That history page size is not valid.");
+    }
+    limit = Math.min(asked, HISTORY_PAGE_MAX_SIZE);
+  }
+  return { before, limit, paging: beforeRaw !== null || limitRaw !== null };
+}
+
+/**
+ * Takes one page of older history from a full oldest-first list. The page holds the newest
+ * `limit` entries older than `before` (the newest `limit` entries overall when `before` is
+ * null), still oldest first. The cursor is exclusive: the entry it names is never in the page,
+ * so two pages in a row never repeat an event. A `before` at the oldest entry gives an empty
+ * page with `hasMore` false. A `before` naming no entry throws HistoryPageError.
+ */
+export function pageHistory(
+  history: readonly HistoryEntry[],
+  query: Pick<HistoryPageQuery, "before" | "limit">,
+): HistoryPage {
+  if (!Number.isSafeInteger(query.limit) || query.limit < 1) {
+    throw new HistoryPageError("That history page size is not valid.");
+  }
+  let end = history.length;
+  if (query.before !== null) {
+    end = history.findIndex((entry) => entry.id === query.before);
+    if (end < 0) {
+      throw new HistoryPageError("That history page link is not valid.");
+    }
+  }
+  const start = Math.max(0, end - query.limit);
+  const entries = history.slice(start, end);
+  const hasMore = start > 0;
+  return { entries, hasMore, nextCursor: hasMore ? (entries[0]?.id ?? null) : null };
+}
 
 /** The CLI said the item does not exist. */
 export class ItemNotFoundError extends ParseError {}
@@ -278,26 +372,69 @@ export function isStoredAttachmentPath(path: string): boolean {
   return UPLOAD_ID.test(parts[store + 1] ?? "") && !!name && name !== ".upload.part";
 }
 
+/** One `@path` reference in comment text: its span and the path it names. */
+interface RefSpan {
+  start: number;
+  end: number;
+  path: string;
+}
+
 /**
- * `@path` file references in comment text, in text order: quoted forms, store-layout paths
- * (whose directories may contain spaces), then bare tokens. Only committed store paths
- * survive the caller's check; duplicates are dropped there.
+ * Every file-reference span in comment text, in text order and never overlapping.
+ * Quoted references are consumed as one unit anywhere in the text. Unquoted
+ * references count only on lines that start with the reference — the form the
+ * host appends after the comment body — so a path mentioned mid-sentence in
+ * prose is never a reference. Within such a line, store-layout paths (whose
+ * directories may contain spaces) win over bare tokens on the same span.
  */
-function fileRefsOf(text: string): string[] {
-  const found: { at: number; path: string }[] = [];
+function refSpansOf(text: string): RefSpan[] {
+  const spans: RefSpan[] = [];
   for (const match of text.matchAll(/@"((?:\\.|[^"])*)"|@'([^']*)'/g)) {
-    found.push({ at: match.index, path: (match[1] ?? match[2] ?? "").replace(/\\"/g, '"') });
+    spans.push({
+      start: match.index,
+      end: match.index + match[0].length,
+      path: (match[1] ?? match[2] ?? "").replace(/\\"/g, '"'),
+    });
   }
   const layout =
-    /@([A-Za-z0-9_.\-\\/ ]*agent-session-attachments[\\/][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\\/][^\s"'\n]+)/gi;
-  for (const match of text.matchAll(layout)) {
-    found.push({ at: match.index, path: match[1] as string });
+    /(?:^|\s)@((?:~|\/|[A-Za-z]:[\\/])[A-Za-z0-9_.\-\\/ ]*agent-session-attachments[\\/][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\\/][^\s"'\n]+)/gi;
+  let offset = 0;
+  for (const line of text.split("\n")) {
+    const first = line.search(/\S/);
+    if (first >= 0 && line[first] === "@" && line[first + 1] !== '"' && line[first + 1] !== "'") {
+      for (const match of line.matchAll(layout)) {
+        const path = match[1] as string;
+        const start = offset + match.index + match[0].indexOf("@");
+        spans.push({ start, end: start + 1 + path.length, path });
+      }
+      for (const match of line.matchAll(/@(\S+)/g)) {
+        spans.push({
+          start: offset + match.index,
+          end: offset + match.index + match[0].length,
+          path: match[1] as string,
+        });
+      }
+    }
+    offset += line.length + 1;
   }
-  for (const match of text.matchAll(/@(\S+)/g)) {
-    found.push({ at: match.index, path: match[1] as string });
+  spans.sort((a, b) => a.start - b.start || b.end - b.start - (a.end - a.start));
+  const kept: RefSpan[] = [];
+  let coveredUntil = -1;
+  for (const span of spans) {
+    if (span.start >= coveredUntil) {
+      kept.push(span);
+      coveredUntil = span.end;
+    }
   }
-  found.sort((a, b) => a.at - b.at);
-  return found.map((entry) => entry.path);
+  return kept;
+}
+
+/**
+ * `@path` file references in comment text, in text order. Only committed store
+ * paths survive the caller's check; duplicates are dropped there.
+ */
+function fileRefsOf(text: string): string[] {
+  return refSpansOf(text).map((span) => span.path);
 }
 
 /** A display name: the last path segment, control characters removed. */
@@ -362,6 +499,31 @@ function attachmentsOf(eventId: string, data: Raw): DetailAttachment[] {
   for (const path of fileRefsOf(str(data.text) ?? "")) {
     if (!isStoredAttachmentPath(path)) continue;
     add("file", path, path, null);
+  }
+  return out;
+}
+
+/**
+ * The comment text with committed store references removed: a reference whose file already
+ * shows beside the comment (as a download row, or as an image the host attached from
+ * metadata) never renders as text. Only the matched spans are removed — surrounding
+ * prose, including its whitespace, stays byte-identical — apart from the blank run or
+ * stranded end whitespace a removal itself creates at its own site.
+ */
+function withoutFileRefs(text: string, paths: ReadonlySet<string>): string {
+  const spans = refSpansOf(text).filter((span) => paths.has(span.path));
+  if (!spans.length) return text;
+  let out = text;
+  for (const span of [...spans].reverse()) {
+    out = out.slice(0, span.start) + out.slice(span.end);
+    const at = span.start;
+    let runStart = at;
+    while (runStart > 0 && out[runStart - 1] === "\n") runStart--;
+    let runEnd = at;
+    while (runEnd < out.length && out[runEnd] === "\n") runEnd++;
+    if (runEnd - runStart > 2) out = out.slice(0, runStart) + "\n\n" + out.slice(runEnd);
+    if (out.slice(at).trim() === "") out = out.slice(0, at).replace(/\s+$/, "");
+    else if (out.slice(0, at).trim() === "") out = out.slice(at).replace(/^\s+/, "");
   }
   return out;
 }
@@ -499,9 +661,17 @@ function readHistory(events: unknown[], botNames: Map<string, string>): HistoryE
     const data = isObject(event.data) ? event.data : {};
     const id = str(event.id) ?? `event-${index}`;
     const attachments = kind === "commented" ? attachmentsOf(id, data) : [];
+    // A reference whose file already shows beside the comment leaves the text:
+    // download rows from text references, and images the host attached from
+    // metadata (their text references were deduped into the image row).
+    const shownPaths = new Set(attachments.flatMap((a) => (a.path ? [a.path] : [])));
+    const shownData =
+      shownPaths.size && typeof data.text === "string"
+        ? { ...data, text: withoutFileRefs(data.text, shownPaths) }
+        : data;
     entries.push({
       id,
-      ...describeEvent(kind, data, botNames),
+      ...describeEvent(kind, shownData, botNames),
       ...author(event.actor, botNames),
       at,
       ...(attachments.length ? { attachments } : {}),
@@ -570,21 +740,27 @@ export function parseItemDetail(stdout: string): ItemDetail {
 
 /**
  * Reads one item from the details fixture: a JSON object of `orca bot item show --json` replies
- * keyed by uid. When `changedAt` is given (the card's shifted time on the board), every time
- * moves by the same amount so the details match the card.
+ * keyed by uid. The generated long-history item (see longHistoryDetailReply in fixture.ts)
+ * needs no file entry and is built in code instead. When `changedAt` is given (the card's
+ * shifted time on the board), every time moves by the same amount so the details match the card.
  */
 export function readDetailFixture(text: string, uid: string, changedAt: number | null): ItemDetail {
-  let replies: unknown;
-  try {
-    replies = JSON.parse(text);
-  } catch {
-    throw new ParseError("The details fixture is not JSON.");
+  let detail: ItemDetail;
+  if (uid === LONG_HISTORY_ITEM_ID) {
+    detail = parseItemDetail(JSON.stringify(longHistoryDetailReply()));
+  } else {
+    let replies: unknown;
+    try {
+      replies = JSON.parse(text);
+    } catch {
+      throw new ParseError("The details fixture is not JSON.");
+    }
+    if (!isObject(replies))
+      throw new ParseError("The details fixture must be an object keyed by uid.");
+    if (!Object.hasOwn(replies, uid))
+      throw new ItemNotFoundError(`No item ${uid} in the details fixture.`);
+    detail = parseItemDetail(JSON.stringify(replies[uid]));
   }
-  if (!isObject(replies))
-    throw new ParseError("The details fixture must be an object keyed by uid.");
-  if (!Object.hasOwn(replies, uid))
-    throw new ItemNotFoundError(`No item ${uid} in the details fixture.`);
-  const detail = parseItemDetail(JSON.stringify(replies[uid]));
   if (changedAt === null || detail.changedAt === null) return detail;
   const shift = changedAt - detail.changedAt;
   return {

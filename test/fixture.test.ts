@@ -12,7 +12,7 @@ test("the fake fixture fills every column after rebasing to now", () => {
   const counts = buildBoard(items, { now }).columns.map((c) => [c.key, c.items.length]);
   expect(counts).toEqual([
     ["needs_you", 8],
-    ["in_progress", 4],
+    ["in_progress", 5],
     ["waiting", 5],
     ["planned", 6],
     ["done", 4],
