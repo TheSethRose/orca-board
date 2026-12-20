@@ -30,7 +30,7 @@ import {
   setBotHidden,
   setColumnHidden,
   setPlannedBlockedOpen,
-  snoozedReturnLabel,
+  snoozedListLabel,
   statusDisplayLabel,
   untilLabel,
   waitingOnLabels,
@@ -597,9 +597,10 @@ function pressChips(selected: string[]) {
 function tick() {
   const now = Date.now();
   for (const time of document.querySelectorAll<HTMLElement>("time[data-ts]")) {
-    time.textContent =
-      time.classList.contains("wait-wake") || time.classList.contains("snoozed-return")
-        ? untilLabel(Number(time.dataset.ts), now)
+    time.textContent = time.classList.contains("wait-wake")
+      ? untilLabel(Number(time.dataset.ts), now)
+      : time.classList.contains("snoozed-return")
+        ? (snoozedListLabel({ snoozedUntil: Number(time.dataset.ts) }, now) ?? "")
         : timeLabel(Number(time.dataset.ts), now);
   }
   if (loadedAt === null) {
@@ -799,14 +800,17 @@ function renderHideBotsPicker() {
 /**
  * The Snoozed list: each snoozed card with its owner, status, and return time, soonest
  * return first. It only fills its own panel, so opening and closing it leaves the board
- * beneath it exactly as it was.
+ * beneath it exactly as it was. Rows come from the last board snapshot, the same one
+ * that hid them from the columns, so a return time that passes between refreshes reads
+ * as overdue here instead of dropping the row while the board still hides the card.
  */
 function renderSnoozedList() {
   const now = Date.now();
   const rows: HTMLElement[] = [];
   for (const item of snoozedItems) {
-    const label = snoozedReturnLabel(item, now);
-    if (label === null || item.snoozedUntil === null) continue;
+    if (item.snoozedUntil === null) continue;
+    const label = snoozedListLabel(item, now);
+    if (label === null) continue;
     const returns = document.createElement("time");
     returns.className = "snoozed-return";
     setTime(returns, item.snoozedUntil);
@@ -818,7 +822,7 @@ function renderSnoozedList() {
     const shortLabel = cardNumberLabel(item);
     if (shortLabel) metaParts.push(el("span", { className: "item-id" }, [shortLabel]));
     metaParts.push(el("span", { className: "snoozed-status" }, [statusDisplayLabel(item.status)]));
-    metaParts.push("Returns ", returns);
+    metaParts.push(returns);
     rows.push(
       el("div", { className: "snoozed-row" }, [
         el("p", { className: "snoozed-title" }, [item.title]),

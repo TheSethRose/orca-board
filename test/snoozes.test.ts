@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { buildBoard, type Item, normalizeItem, parsePage, snoozedReturnLabel } from "../src/board";
+import {
+  buildBoard,
+  type Item,
+  normalizeItem,
+  parsePage,
+  SNOOZED_OVERDUE_LABEL,
+  snoozedListLabel,
+  snoozedReturnLabel,
+} from "../src/board";
 import { readFixture } from "../src/fixture";
 
 const DAY = 86_400_000;
@@ -88,6 +96,37 @@ describe("future snoozes on the board", () => {
     expect(snoozedReturnLabel(board.snoozed[0] as Item, now)).toBe("in 3h");
     expect(snoozedReturnLabel(item({ snoozedUntil: now - HOUR }), now)).toBeNull();
     expect(snoozedReturnLabel(item({ snoozedUntil: null }), now)).toBeNull();
+    expect(snoozedListLabel(board.snoozed[0] as Item, now)).toBe("Returns in 3h");
+    expect(snoozedListLabel(item({ snoozedUntil: null }), now)).toBeNull();
+  });
+
+  test("a snapshot row past its return time stays listed as overdue until the next refresh", () => {
+    const normalRaw = {
+      uid: "itm_normal",
+      number: 41,
+      owner: { name: "atlas" },
+      title: "Normal card",
+      status: "planned",
+      lastActivityAt: now - 2 * HOUR,
+      snoozedUntil: null,
+    };
+    const snapshot = buildBoard(page([rawSnoozed(now + 60_000), normalRaw]), { now });
+    expect(columnIds(snapshot, "planned")).toEqual(["itm_normal"]);
+    expect(snapshot.snoozed.map((entry) => entry.id)).toEqual(["itm_snoozed"]);
+
+    // No refresh: the same snapshot still hides the card, and its list row is now
+    // labelled overdue at the later comparison time instead of disappearing.
+    const later = now + 2 * 60_000;
+    expect(columnIds(snapshot, "planned")).toEqual(["itm_normal"]);
+    expect(snapshot.snoozed.map((entry) => snoozedListLabel(entry, later))).toEqual([
+      SNOOZED_OVERDUE_LABEL,
+    ]);
+    expect(SNOOZED_OVERDUE_LABEL).toBe("Return due");
+
+    // The refreshed payload at that later time restores the card to its column.
+    const refreshed = buildBoard(page([rawSnoozed(now + 60_000), normalRaw]), { now: later });
+    expect(columnIds(refreshed, "planned")?.sort()).toEqual(["itm_normal", "itm_snoozed"]);
+    expect(refreshed.snoozed).toEqual([]);
   });
 
   test("a snoozed card still counts as an unfinished prerequisite", () => {
@@ -150,7 +189,7 @@ describe("restore through a refreshed payload", () => {
     expect(past.snoozed).toEqual([]);
   });
 
-  test("refreshed fixture payloads snooze, clear, and expire the same way", () => {
+  test("refreshed fixture payloads snooze and clear the same way", () => {
     const base = 1_000_000_000;
     const fixture = (snoozedUntil: number | null) =>
       JSON.stringify([
@@ -188,13 +227,55 @@ describe("restore through a refreshed payload", () => {
     const clearedBoard = buildBoard(readFixture(fixture(null), now).items, { now });
     expect(columnIds(clearedBoard, "planned")?.sort()).toEqual(["itm_normal", "itm_snoozed"]);
     expect(clearedBoard.snoozed).toEqual([]);
-
-    const expiredBoard = buildBoard(readFixture(fixture(base - HOUR), now).items, { now });
-    expect(columnIds(expiredBoard, "planned")?.sort()).toEqual(["itm_normal", "itm_snoozed"]);
-    expect(expiredBoard.snoozed).toEqual([]);
   });
 
-  test("a fixture's snooze return time moves with its other times", () => {
+  test("the same fixture payload expires at a later comparison time", () => {
+    const base = 1_000_000_000;
+    const text = JSON.stringify([
+      {
+        ok: true,
+        result: {
+          items: [
+            {
+              uid: "itm_snooze_expiry",
+              number: 42,
+              owner: { name: "atlas" },
+              title: "Expiring snoozed card",
+              status: "planned",
+              lastActivityAt: base,
+              snoozedUntil: base + 5 * 60_000,
+            },
+            {
+              uid: "itm_normal",
+              number: 41,
+              owner: { name: "atlas" },
+              title: "Normal card",
+              status: "planned",
+              lastActivityAt: base - 1_000,
+            },
+          ],
+        },
+      },
+    ]);
+    // First load fixes the deadline one minute out (newest change reads 4 minutes ago).
+    const first = buildBoard(readFixture(text, now).items, { now });
+    expect(columnIds(first, "planned")).toEqual(["itm_normal"]);
+    expect(first.snoozed.map((entry) => entry.id)).toEqual(["itm_snooze_expiry"]);
+    expect(first.snoozed[0]?.snoozedUntil).toBe(now + 60_000);
+
+    // The same payload loaded again two minutes later keeps that fixed deadline, so
+    // the card is back in its column and count with no payload change at all.
+    const later = now + 2 * 60_000;
+    const secondItems = readFixture(text, later).items;
+    expect(secondItems.find((entry) => entry.id === "itm_snooze_expiry")?.snoozedUntil).toBe(
+      now + 60_000,
+    );
+    const second = buildBoard(secondItems, { now: later });
+    expect(columnIds(second, "planned")?.sort()).toEqual(["itm_normal", "itm_snooze_expiry"]);
+    expect(second.snoozed).toEqual([]);
+  });
+
+  test("a fixture's snooze return time fixes on first load while other times keep shifting", () => {
     const pages = [
       {
         ok: true,
@@ -210,6 +291,12 @@ describe("restore through a refreshed payload", () => {
     expect(items.map((entry) => [entry.id, entry.changedAt, entry.snoozedUntil])).toEqual([
       ["a", 760_000, 770_000],
       ["b", 758_000, null],
+    ]);
+    // A later load moves the change times again, but the fixed deadline stays put.
+    const again = readFixture(JSON.stringify(pages), 1_060_000).items;
+    expect(again.map((entry) => [entry.id, entry.changedAt, entry.snoozedUntil])).toEqual([
+      ["a", 820_000, 770_000],
+      ["b", 818_000, null],
     ]);
   });
 });

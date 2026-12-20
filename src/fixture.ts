@@ -5,8 +5,28 @@ import type { ReadResult } from "./orca";
 const NEWEST_AGE_MS = 4 * 60_000;
 
 /**
+ * Snooze deadlines already fixed by an earlier load in this server run, keyed by item id
+ * and the raw return time in the fixture. The first load shifts a deadline like every
+ * other time; later loads reuse that fixed time, so an unchanged fixture snooze really
+ * expires as time passes instead of staying the same distance away on every refresh.
+ * A restart recomputes them. A changed raw time is a new deadline and fixes on its load.
+ */
+const fixedSnoozeDeadlines = new Map<string, number>();
+
+function stableSnoozedUntil(item: { id: string; snoozedUntil: number | null }, shift: number) {
+  if (item.snoozedUntil === null) return null;
+  const key = `${item.id}:${item.snoozedUntil}`;
+  const fixed = fixedSnoozeDeadlines.get(key);
+  if (fixed !== undefined) return fixed;
+  const deadline = item.snoozedUntil + shift;
+  fixedSnoozeDeadlines.set(key, deadline);
+  return deadline;
+}
+
+/**
  * Reads a fixture file: a JSON array of `orca bot item list --json` pages. Times shift so the
  * newest change is a few minutes before `now`, which keeps the 24-hour Done window meaningful.
+ * Snooze return times are the exception: each one fixes on its first load (see above).
  */
 export function readFixture(text: string, now: number): ReadResult {
   let pages: unknown;
@@ -25,7 +45,7 @@ export function readFixture(text: string, now: number): ReadResult {
       ...item,
       changedAt: item.changedAt + shift,
       closedAt: item.closedAt === null ? null : item.closedAt + shift,
-      snoozedUntil: item.snoozedUntil === null ? null : item.snoozedUntil + shift,
+      snoozedUntil: stableSnoozedUntil(item, shift),
       wait:
         item.wait === null
           ? null

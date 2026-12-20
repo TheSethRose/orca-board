@@ -1192,6 +1192,22 @@ export function snoozedReturnLabel(item: Pick<Item, "snoozedUntil">, now: number
   return isSnoozed(item, now) ? untilLabel(item.snoozedUntil as number, now) : null;
 }
 
+/** Shown in the Snoozed list when a snapshot row's return time has since passed. */
+export const SNOOZED_OVERDUE_LABEL = "Return due";
+
+/**
+ * The Snoozed list label for one snapshot row at `now`: "Returns in 3h" while its return
+ * time is still ahead, or the overdue label once that time has passed. A row from the
+ * snapshot that hid the card keeps its label here until a refresh replaces the snapshot,
+ * so an expiry between refreshes never makes the card vanish from everywhere at once.
+ * Null only when the item carries no snooze at all.
+ */
+export function snoozedListLabel(item: Pick<Item, "snoozedUntil">, now: number): string | null {
+  if (item.snoozedUntil === null) return null;
+  const future = snoozedReturnLabel(item, now);
+  return future === null ? SNOOZED_OVERDUE_LABEL : `Returns ${future}`;
+}
+
 export interface Board {
   columns: Column[];
   /** Cards snoozed into the future, soonest return first. They sit in no column while snoozed. */
