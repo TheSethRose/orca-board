@@ -66,6 +66,13 @@ export interface Item {
    * must count a worker as linked by either id, not only the latest one shown.
    */
   dispatchIds?: string[];
+  /**
+   * The item version from the list reply, present only when the reply carries a
+   * usable one (a positive whole number). List replies often carry none: the
+   * detail reply is the version source a board change checks against, and a
+   * missing list version never blocks board-load resolution on its own.
+   */
+  version?: number;
 }
 
 /** One quick-reply option of a pending question: its label, any detail text, and whether it is the recommended pick. */
@@ -1009,6 +1016,12 @@ export function normalizeItem(raw: unknown): Item | null {
     ...(() => {
       const ids = linkedDispatchIds(raw.links);
       return ids.length ? { dispatchIds: ids } : {};
+    })(),
+    // Only when the list reply carries a usable version, so older replies keep
+    // no version key at all. The detail reply stays the checked version source.
+    ...(() => {
+      const version = num(raw.version);
+      return version !== null && Number.isSafeInteger(version) && version > 0 ? { version } : {};
     })(),
   };
 }
@@ -2018,6 +2031,43 @@ export function relativeTime(then: number, now: number): string {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
+/**
+ * One board change waiting for its owning bot, as the board payload carries it
+ * while the change is pending. The fingerprint and the request-time card time
+ * the server checks resolution against stay server-side only: a client needs
+ * the target, the note or reason, who was asked, and when the wait ends.
+ * `woken` says whether the one wake POST reached its receiver (2xx); a missing
+ * or failing wake still leaves the change pending, exactly like a saved card
+ * whose wake failed. Pending is never applied: the card still shows its old
+ * status and owner until a later load shows the target state.
+ */
+export interface PendingBoardChangeSummary {
+  itemId: string;
+  number: number | null;
+  title: string;
+  /** The owning bot at request time, or "unknown" when the card named none. */
+  owner: string;
+  /** The bot the wake went to: the owner, or Chief when no owner resolved. */
+  routedTo: string;
+  /** True when the wake went to Chief only because no owner bot resolved. */
+  fallbackToChief: boolean;
+  /** The detail version the request was checked against. */
+  expectedVersion: number;
+  /** The requested status in board spelling, or null for a bot change. */
+  targetStatus: Status | null;
+  /** The requested owning bot (stored name), or null for a status change. */
+  targetBot: string | null;
+  /** The wait note verbatim (ends trimmed), or null when the change carries none. */
+  note: string | null;
+  /** The cancel reason verbatim (ends trimmed), or null when the change carries none. */
+  reason: string | null;
+  state: "pending";
+  requestedAt: number;
+  /** When the pending record ends. After this the client may ask again. */
+  expiresAt: number;
+  woken: boolean;
+}
+
 /** Body of GET /api/items. */
 export type ItemsResponse =
   | {
@@ -2033,6 +2083,14 @@ export type ItemsResponse =
        * `complete: false`, `total` is absent too, so no all-clear can be read from it.
        */
       orphans?: OrphanReport;
+      /**
+       * Board changes waiting for their owning bot, attached by the server
+       * while any are pending. Absent when none are pending, so loads with no
+       * pending change keep the exact body shape they always had. An entry
+       * disappears when its change lands, is superseded by a newer version,
+       * or expires (see src/board-change.ts for the exact rules).
+       */
+      pendingBoardChanges?: PendingBoardChangeSummary[];
     }
   | { ok: false; error: string; fetchedAt: number };
 

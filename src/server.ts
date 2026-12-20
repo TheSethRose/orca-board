@@ -37,11 +37,28 @@ import {
   type ItemsResponse,
   type MessagesResponse,
   type OrphanReport,
+  type PendingBoardChangeSummary,
+  parseBotList,
   parseDependsOnLine,
   resolveDependencyChain,
   WORKER_STATE_LABELS,
   type WorkerSummary,
 } from "./board";
+import {
+  BOARD_CHANGE_PENDING_TTL_MS,
+  type BoardChangeResponse,
+  BoardChangeValidationError,
+  boardChangeFingerprint,
+  boardChangeRecipient,
+  buildBoardChangeWake,
+  type CanonicalBoardChange,
+  isPendingBoardChangeExpired,
+  type PendingBoardChange,
+  parseBoardChangeInput,
+  publicPendingBoardChange,
+  resolvePendingOnDetail,
+  resolvePendingOnItem,
+} from "./board-change";
 import index from "./client/index.html";
 import {
   type AutomationDetail,
@@ -78,6 +95,7 @@ import {
   parseNewCardInput,
   readWakeUrl,
   resolveBotName,
+  wakeBoardChange,
   wakeBot,
 } from "./new-card";
 import {
@@ -490,20 +508,63 @@ function withRetainedOrphans(body: ItemsResponse): ItemsResponse {
   return body;
 }
 
+/**
+ * Board changes waiting for their owning bot, one per item, kept only in this
+ * process. A restart forgets them: the card then shows no pending change, and
+ * the bot may still apply one it was woken for. Records end on expiry, on a
+ * board load showing the target state, or on a fresh detail read showing the
+ * version advanced past the expected one (landed, or superseded). See
+ * board-change.ts for the exact rules.
+ */
+const pendingBoardChanges = new Map<string, PendingBoardChange>();
+
+function sweepPendingBoardChanges(now: number) {
+  for (const [itemId, pending] of pendingBoardChanges) {
+    if (isPendingBoardChangeExpired(pending, now)) pendingBoardChanges.delete(itemId);
+  }
+}
+
+/**
+ * Attaches the pending board changes to one board body, once any exist, and
+ * clears every record this load settles: the loaded item at the target state
+ * (with its list version past the expected one when the reply carried one)
+ * means the change landed, so its record ends instead of lingering. With none
+ * pending the body carries no key, exactly as bodies always did.
+ */
+function withPendingBoardChanges(body: ItemsResponse): ItemsResponse {
+  sweepPendingBoardChanges(Date.now());
+  if (!body.ok) return body;
+  for (const item of body.items) {
+    const pending = pendingBoardChanges.get(item.id);
+    if (pending && resolvePendingOnItem(pending, item) === "applied") {
+      pendingBoardChanges.delete(item.id);
+    }
+  }
+  const pending: PendingBoardChangeSummary[] = [...pendingBoardChanges.values()].map(
+    publicPendingBoardChange,
+  );
+  if (pending.length) body.pendingBoardChanges = pending;
+  else delete body.pendingBoardChanges;
+  return body;
+}
+
 async function items(): Promise<ItemsResponse> {
-  if (cached && Date.now() - cached.at < CACHE_MS) return withRetainedOrphans(cached.body);
+  if (cached && Date.now() - cached.at < CACHE_MS)
+    return withPendingBoardChanges(withRetainedOrphans(cached.body));
   if (inFlight && inFlight.generation === readGeneration) return inFlight.promise;
   const generation = readGeneration;
   const holder: { promise?: Promise<ItemsResponse> } = {};
   const promise = load()
     .then(
       ({ items, warning }): ItemsResponse =>
-        withRetainedOrphans({
-          ok: true,
-          items,
-          fetchedAt: Date.now(),
-          ...(warning ? { warning } : {}),
-        }),
+        withPendingBoardChanges(
+          withRetainedOrphans({
+            ok: true,
+            items,
+            fetchedAt: Date.now(),
+            ...(warning ? { warning } : {}),
+          }),
+        ),
     )
     .catch((error: unknown): ItemsResponse => {
       const message = error instanceof Error ? error.message : String(error);
@@ -1753,6 +1814,200 @@ async function wakeCard(req: Request, uid: string): Promise<Response> {
   return json(200, { ok: true, state: "answered" });
 }
 
+/** The one log format for the board-change path: fixed stage and code only, never note, reason, or bot text. */
+function logBoardChangeFailure(stage: string, code: string) {
+  console.error(`[orca-board] board_change_failed stage=${stage} code=${code}`);
+}
+
+/**
+ * The bot names a board change may target. Fixture mode reads them from the
+ * fixture data alone, like a fixture save. Live mode lists the bots with the
+ * same read-only CLI call a save uses for its bot check.
+ */
+async function boardChangeKnownBots(): Promise<string[]> {
+  if (FIXTURE) return fixtureBotNames();
+  const listed = await run(["bot", "list", "--json"]);
+  if (listed.code !== 0) throw new CliError("The Orca CLI could not list the bots.", "exit");
+  return parseBotList(listed.stdout);
+}
+
+/**
+ * Handles POST /api/items/:uid/board-change behind the same guards as a save
+ * and an answer: foreign origins and non-JSON bodies are refused before the
+ * body is read. The item is re-read fresh (never from cache) and the request
+ * is checked against that read: the version must be the current detail
+ * version, the card must not already be in the target state, and no
+ * different change may already be pending for it. An accepted change records
+ * one pending entry and sends exactly one wake to the owning bot (Chief when
+ * no owner resolves), then replies pending. It never writes the item itself
+ * and never claims the change is applied. A retry of the same change while
+ * pending, including after a lost reply, returns the same pending record
+ * with no second wake. In fixture mode nothing is woken and no wake file is
+ * read, exactly like a fixture save; the pending record still applies.
+ */
+async function boardChangeCard(req: Request, uid: string): Promise<Response> {
+  const headers = { "cache-control": "no-store" };
+  const json = (status: number, body: BoardChangeResponse) =>
+    Response.json(body, { status, headers });
+  if (hasForeignOrigin(req)) {
+    return json(403, { ok: false, error: "This change did not come from the board page." });
+  }
+  if (!isJsonRequest(req)) {
+    return json(415, { ok: false, error: "Send the change as JSON." });
+  }
+  let input: ReturnType<typeof parseBoardChangeInput>;
+  try {
+    input = parseBoardChangeInput(await req.json().catch(() => null));
+  } catch (error) {
+    const message =
+      error instanceof BoardChangeValidationError ? error.message : "Send the change as JSON.";
+    return json(400, { ok: false, error: message });
+  }
+
+  let detail: ItemDetail;
+  try {
+    detail = await loadDetail(uid);
+  } catch (error) {
+    if (error instanceof ItemNotFoundError) {
+      return json(404, { ok: false, error: "That item is no longer on the board." });
+    }
+    logBoardChangeFailure("lookup", "unavailable");
+    return json(502, { ok: false, error: "Could not load the card. Try again." });
+  }
+  if (detail.id !== uid) {
+    return json(404, { ok: false, error: "That item is no longer on the board." });
+  }
+  const evidence = {
+    currentVersion: detail.version,
+    currentStatus: detail.status,
+    currentOwner: detail.owner,
+  };
+
+  // A pending record settles first on this fresh read: landed or superseded
+  // ends it, whatever this request then asks. An expired record ends too.
+  const now = Date.now();
+  sweepPendingBoardChanges(now);
+  let pending = pendingBoardChanges.get(uid);
+  if (pending && resolvePendingOnDetail(pending, detail) !== null) {
+    pendingBoardChanges.delete(uid);
+    pending = undefined;
+  }
+
+  let targetBot: string | null = input.bot;
+  if (input.bot !== null) {
+    let known: string[];
+    try {
+      known = await boardChangeKnownBots();
+    } catch {
+      logBoardChangeFailure("bot_list", "unavailable");
+      return json(502, { ok: false, error: "Could not check that bot. Try again." });
+    }
+    const canonical = resolveBotName(known, input.bot);
+    if (canonical === null) {
+      return json(400, { ok: false, error: "That bot is not available." });
+    }
+    targetBot = canonical;
+  }
+  const change: CanonicalBoardChange = {
+    itemId: uid,
+    expectedVersion: input.expectedVersion,
+    status: input.status,
+    bot: targetBot,
+    note: input.note,
+    reason: input.reason,
+  };
+  const fingerprint = boardChangeFingerprint(change);
+
+  if (pending && pending.fingerprint === fingerprint) {
+    // The same change again, retry after a lost reply included: the same
+    // pending record back, and no second wake.
+    return json(202, {
+      ok: true,
+      state: "pending",
+      pending: publicPendingBoardChange(pending),
+      ...evidence,
+    });
+  }
+  if (pending) {
+    return json(409, {
+      ok: false,
+      error: "That card already has a change waiting. Wait for it to land or expire.",
+      code: "pending_conflict",
+      pending: publicPendingBoardChange(pending),
+      ...evidence,
+    });
+  }
+  if (
+    (change.status !== null && detail.status === change.status) ||
+    (targetBot !== null && detail.owner === targetBot)
+  ) {
+    return json(409, {
+      ok: false,
+      error:
+        change.status !== null
+          ? "That card is already in that status."
+          : "That card already belongs to that bot.",
+      code: "already_in_target",
+      ...evidence,
+    });
+  }
+  if (detail.version === null) {
+    return json(409, {
+      ok: false,
+      error: "Could not read the card version. Refresh the board and try again.",
+      code: "version_unknown",
+      ...evidence,
+    });
+  }
+  if (detail.version !== input.expectedVersion) {
+    return json(409, {
+      ok: false,
+      error: "That card changed since you saw it. Refresh the board and try again.",
+      code: "version_conflict",
+      ...evidence,
+    });
+  }
+
+  const { routedTo, fallbackToChief } = boardChangeRecipient(detail.owner);
+  const requestedAt = Date.now();
+  const record: PendingBoardChange = {
+    itemId: uid,
+    number: detail.number,
+    title: detail.title,
+    owner: detail.owner,
+    routedTo,
+    fallbackToChief,
+    expectedVersion: input.expectedVersion,
+    targetStatus: change.status,
+    targetBot,
+    note: change.note,
+    reason: change.reason,
+    state: "pending",
+    requestedAt,
+    expiresAt: requestedAt + BOARD_CHANGE_PENDING_TTL_MS,
+    woken: false,
+    fingerprint,
+  };
+  // Recorded before the wake sends, so a duplicate arriving while the wake
+  // is in flight finds this record and sends nothing more.
+  pendingBoardChanges.set(uid, record);
+  if (!FIXTURE) {
+    // Read fresh on every accepted change, like a save. A missing wake file
+    // or a failed wake POST still leaves the change pending and unapplied,
+    // with `woken:false`: the same fallback a saved card gets.
+    const wakeUrl = await readWakeUrl(WAKE_URL_FILE);
+    record.woken = wakeUrl
+      ? await wakeBoardChange({ url: wakeUrl, payload: buildBoardChangeWake(record) })
+      : false;
+  }
+  return json(202, {
+    ok: true,
+    state: "pending",
+    pending: publicPendingBoardChange(record),
+    ...evidence,
+  });
+}
+
 /** A browser upload must be multipart form data. Checked before the body is read. */
 function isMultipartRequest(req: Request): boolean {
   const type = (req.headers.get("content-type") ?? "").toLowerCase();
@@ -2207,6 +2462,17 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
           return Response.json(body, { status: 400, headers: { "cache-control": "no-store" } });
         }
         return answerCard(req, uid);
+      },
+    },
+    "/api/items/:uid/board-change": {
+      POST: async (req: BunRequest<string>) => {
+        if (!isAllowedHost(req) || !isLoopbackRequest(req)) return forbidden();
+        const uid = req.params.uid ?? "";
+        if (!isValidUid(uid)) {
+          const body: BoardChangeResponse = { ok: false, error: "That item id is not valid." };
+          return Response.json(body, { status: 400, headers: { "cache-control": "no-store" } });
+        }
+        return boardChangeCard(req, uid);
       },
     },
     "/api/items/:uid/attachments": {

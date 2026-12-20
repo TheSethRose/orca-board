@@ -541,14 +541,54 @@ export async function wakeBot(options: {
   timeoutMs?: number;
   fetchFn?: typeof fetch;
 }): Promise<boolean> {
-  const { url, bot, number, title, timeoutMs = WAKE_TIMEOUT_MS, fetchFn = fetch } = options;
+  const { url, bot, number, title, timeoutMs, fetchFn } = options;
+  return postWakeJson({
+    url,
+    body: { bot, number, title },
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(fetchFn !== undefined ? { fetchFn } : {}),
+  });
+}
+
+/**
+ * POSTs one board-change wake JSON to the wake URL. Same quiet-false rule as
+ * wakeBot: true only on a 2xx reply within the timeout, and no error text
+ * (which could carry the URL) leaves this function. The payload keeps the
+ * wakeBot top level (`bot`, `number`, `title`) and adds the change under its
+ * own key; see buildBoardChangeWake in board-change.ts. A missing wake file
+ * is handled by the caller exactly as a save handles it: no URL, no wake, and
+ * the request still counts.
+ */
+export async function wakeBoardChange(options: {
+  url: string;
+  payload: Record<string, unknown>;
+  timeoutMs?: number;
+  fetchFn?: typeof fetch;
+}): Promise<boolean> {
+  const { url, payload, timeoutMs, fetchFn } = options;
+  return postWakeJson({
+    url,
+    body: payload,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(fetchFn !== undefined ? { fetchFn } : {}),
+  });
+}
+
+/** The one wake POST: JSON in, a quiet boolean out. Shared by card wakes and board-change wakes. */
+async function postWakeJson(options: {
+  url: string;
+  body: unknown;
+  timeoutMs?: number;
+  fetchFn?: typeof fetch;
+}): Promise<boolean> {
+  const { url, body, timeoutMs = WAKE_TIMEOUT_MS, fetchFn = fetch } = options;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchFn(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ bot, number, title }),
+      body: JSON.stringify(body),
       signal: controller.signal,
     });
     return response.ok;
