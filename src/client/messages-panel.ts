@@ -3,6 +3,7 @@ import {
   itemLabel,
   MESSAGE_PREVIEW_LINES,
   type MessageCardRef,
+  messageRouteLabel,
   messagesForCard,
   panelFilterForOpen,
   sortBotMessages,
@@ -42,10 +43,6 @@ export interface MessagesPanel {
   openForCard: (card: MessageCardRef) => void;
   /** The small badge button a card shows with its recent message count. */
   badge: (card: MessageCardRef, count: number, label: string) => HTMLElement;
-}
-
-function messageRouteLabel(message: BotMessage): string {
-  return message.to ? `${message.from} → ${message.to}` : message.from;
 }
 
 /**
