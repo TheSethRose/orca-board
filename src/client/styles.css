@@ -3379,3 +3379,181 @@ button {
     min-height: var(--control-height-coarse);
   }
 }
+
+/* Phone windows (item 75, windows slice) at the shared 760px phone breakpoint
+   from the header slice. Nothing here applies above it, so desktop windows keep
+   today's sizes, close placement and two-column details layout. At phone widths
+   the card details become a full-screen sheet: fixed to the viewport rather than
+   the document-centred desktop box, square corners, safe-area padding on every
+   edge, and no scrollbars of its own. The head is the dialog grid's first row,
+   outside the scrolling body, and sticky within the sheet, so the close button
+   stays at the top while the body scrolls vertically only. The details and
+   history column stacks above the messages column in the same single column
+   (the DOM order already puts history inside the main column first). */
+@media (max-width: 760px) {
+  .detail[data-slot="dialog-content"]:not(.new-card-dialog),
+  .detail[data-slot="dialog-content"].detail-wide:not(.new-card-dialog) {
+    position: fixed;
+    inset: 0;
+    width: auto;
+    max-width: none;
+    height: auto;
+    max-height: none;
+    margin: 0;
+    overflow: hidden;
+    border: 0;
+    border-radius: 0;
+    padding-top: calc(var(--space-4) + env(safe-area-inset-top, 0px));
+    padding-right: calc(var(--space-4) + env(safe-area-inset-right, 0px));
+    padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
+    padding-left: calc(var(--space-4) + env(safe-area-inset-left, 0px));
+  }
+
+  .detail-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--surface);
+  }
+
+  .detail-body {
+    overflow-x: hidden;
+    min-width: 0;
+  }
+
+  .detail-layout {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .detail-body,
+  .detail-layout,
+  .detail-main,
+  .detail-messages,
+  .detail-section,
+  .detail .markdown {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .detail .markdown pre {
+    max-width: 100%;
+  }
+
+  .detail-title {
+    min-width: 0;
+  }
+
+  /* New card: bounded by the viewport with margins, the form scrolls inside the
+     dialog, and its head sticks to the top of that scroll area. */
+  .new-card-dialog[data-slot="dialog-content"] {
+    grid-template-rows: minmax(0, 1fr);
+    width: calc(100vw - 2 * var(--space-4));
+    max-width: calc(100vw - 2 * var(--space-4));
+    max-height: calc(100dvh - 2 * var(--space-4));
+    overflow: hidden;
+  }
+
+  .new-card-form {
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .new-card-dialog .detail-head {
+    padding-block: var(--space-1) var(--space-2);
+  }
+
+  .form-actions {
+    flex-wrap: wrap;
+  }
+
+  /* Answer controls and question rows wrap inside the card or sheet. */
+  .answer-controls,
+  .answer-form,
+  .question-block {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .answer-option {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+
+  .question-option-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* Long words in meta, event and message rows shrink instead of widening the sheet. */
+  .detail-meta > *,
+  .event-head > *,
+  .message-route > * {
+    min-width: 0;
+  }
+
+  .event-who,
+  .message-from {
+    overflow-wrap: anywhere;
+  }
+
+  /* Overlay panels and views stay inside the phone viewport with margins; their
+     lists keep scrolling internally as they do on desktop. */
+  .messages-panel {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .search-panel {
+    width: calc(100vw - 2 * var(--space-4));
+    max-width: calc(100vw - 2 * var(--space-4));
+  }
+
+  .columns-panel {
+    min-width: 0;
+    max-width: calc(100vw - 2 * var(--space-4));
+  }
+
+  .snoozed-panel {
+    width: min(22rem, calc(100vw - 2 * var(--space-4)));
+  }
+
+  .column-choice > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .decisions-view,
+  .stale-view,
+  .orphans-view {
+    padding: var(--space-4);
+  }
+
+  .decisions-head > div,
+  .stale-head > div,
+  .orphans-head > div {
+    min-width: 0;
+  }
+
+  .decision-row,
+  .stale-row {
+    min-width: 0;
+  }
+
+  /* Attachment lightbox: the image and its close button stay on screen. */
+  .image-view {
+    padding: var(--space-4);
+  }
+
+  .image-view-img {
+    max-width: calc(100vw - 2 * var(--space-4));
+    max-height: calc(100dvh - 2 * var(--space-4));
+  }
+
+  .image-view-close {
+    top: calc(var(--space-4) + env(safe-area-inset-top, 0px));
+    right: calc(var(--space-4) + env(safe-area-inset-right, 0px));
+  }
+}
