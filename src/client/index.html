@@ -14,6 +14,14 @@
       <ui-toggle-group id="bot-filter" class="filter" multiple aria-label="Bots">
         <ui-toggle value="*"><button type="button" class="chip">All</button></ui-toggle>
       </ui-toggle-group>
+      <button
+        type="button"
+        class="button-secondary decisions-open"
+        id="decisions-open"
+        aria-label="Decisions, 0 items need you"
+      >
+        <span>Decisions</span><span class="decisions-count" id="decisions-count">0</span>
+      </button>
       <button type="button" class="button-secondary messages-button" id="messages-open">
         Messages
       </button>
@@ -67,6 +75,23 @@
     <p class="notice" id="notice" role="status" hidden></p>
     <p class="notice saved-notice" id="saved-notice" role="status" hidden></p>
     <main class="board" id="board" aria-busy="true"></main>
+    <section class="decisions-view" id="decisions-view" hidden aria-label="Decisions">
+      <div class="decisions-head">
+        <div>
+          <h2 class="decisions-title">Decisions</h2>
+          <p class="decisions-sub">
+            Needs you and items assigned to you, oldest first, across every bot and column.
+          </p>
+        </div>
+        <button
+          type="button"
+          class="button-secondary decisions-close"
+          id="decisions-close"
+          aria-label="Close decisions, back to board"
+        ></button>
+      </div>
+      <div class="decisions-list" id="decisions-list"></div>
+    </section>
     <ui-dialog id="detail">
       <ui-dialog-backdrop class="detail-backdrop" hidden></ui-dialog-backdrop>
       <ui-dialog-content class="detail" initial-focus="content" hidden>
