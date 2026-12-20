@@ -30,7 +30,12 @@ export interface Item {
   createdAt: number;
   /** When the item was closed (moved to Done or Canceled), or null when the CLI gives no time. */
   closedAt: number | null;
-  pr: { number: number; url: string } | null;
+  /**
+   * The first linked pull request, with the state word the list reply carries for it
+   * (`open`, `draft`, `merged`, `closed`, as sent) when it carries one. The state key
+   * is absent when the reply carries none, so older shapes keep reading as stateless.
+   */
+  pr: { number: number; url: string; state?: string | null } | null;
   /** The bot's pending questions on a Needs-you item, each kept separate, or none. */
   questions: PendingQuestion[];
   /** The item's active wait (note, start time, linked automations), or null when the list reply carries none. */
@@ -338,7 +343,7 @@ export interface WorkerSummary {
   reason: string | null;
   startedAt: number | null;
   settledAt: number | null;
-  pr: { number: number; url: string } | null;
+  pr: { number: number; url: string; state?: string | null } | null;
 }
 
 /**
@@ -388,14 +393,16 @@ interface WorkerLinkRow {
   reason: string | null;
   note: string | null;
   noteAt: number | null;
-  pr: { number: number; url: string } | null;
+  pr: { number: number; url: string; state?: string | null } | null;
   index: number;
 }
 
-function workerPrOf(link: Raw): { number: number; url: string } | null {
+function workerPrOf(link: Raw): { number: number; url: string; state?: string | null } | null {
   if (!isObject(link.pr)) return null;
   const url = str(link.pr.url);
-  return url && /^https?:\/\//.test(url) ? { number: num(link.pr.number) ?? 0, url } : null;
+  if (!url || !/^https?:\/\//.test(url)) return null;
+  const state = str(link.pr.state);
+  return { number: num(link.pr.number) ?? 0, url, ...(state ? { state } : {}) };
 }
 
 /** One dispatch link row as the item data carries it, or null when the row is not a dispatch link. */
@@ -576,7 +583,7 @@ export interface BotWorkRow {
   agent: string | null;
   title: string | null;
   startedAt: number | null;
-  pr: { number: number; url: string } | null;
+  pr: { number: number; url: string; state?: string | null } | null;
   workspace: string | null;
 }
 
@@ -652,7 +659,9 @@ function toPr(links: unknown): Item["pr"] {
   for (const link of links) {
     if (!isObject(link) || link.kind !== "pr" || !isObject(link.pr)) continue;
     const url = str(link.pr.url);
-    if (url && /^https?:\/\//.test(url)) return { number: num(link.pr.number) ?? 0, url };
+    if (!url || !/^https?:\/\//.test(url)) continue;
+    const state = str(link.pr.state);
+    return { number: num(link.pr.number) ?? 0, url, ...(state ? { state } : {}) };
   }
   return null;
 }

@@ -154,7 +154,7 @@ describe("parsePage", () => {
         changedAt: 2_000,
         createdAt: 0,
         closedAt: null,
-        pr: { number: 12, url: "https://github.com/acme/web/pull/12" },
+        pr: { number: 12, url: "https://github.com/acme/web/pull/12", state: "open" },
         questions: [],
         wait: null,
         // In progress with the owner bot itself assigned and no dispatch link: self work.

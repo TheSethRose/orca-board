@@ -36,6 +36,14 @@
       >
         <span>Decisions</span><span class="decisions-count" id="decisions-count">0</span>
       </button>
+      <button
+        type="button"
+        class="button-secondary stale-open-button"
+        id="stale-open"
+        aria-label="Stale, 0 items"
+      >
+        <span>Stale</span><span class="stale-count" id="stale-count">0</span>
+      </button>
       <button type="button" class="button-secondary messages-button" id="messages-open">
         Messages
       </button>
@@ -105,6 +113,26 @@
         ></button>
       </div>
       <div class="decisions-list" id="decisions-list"></div>
+    </section>
+    <section class="stale-view" id="stale-view" hidden aria-label="Stale">
+      <div class="stale-head">
+        <div>
+          <h2 class="stale-title-heading">Stale</h2>
+          <p class="stale-sub">Open work that has not moved, most stale first.</p>
+        </div>
+        <button
+          type="button"
+          class="button-secondary stale-close"
+          id="stale-close"
+          aria-label="Close stale, back to board"
+        ></button>
+      </div>
+      <div class="stale-days-control">
+        <label for="stale-days">Stale after (days)</label>
+        <input id="stale-days" type="number" min="0" step="1" inputmode="numeric" />
+        <span class="stale-days-hint">0 turns the stale view off</span>
+      </div>
+      <div class="stale-list" id="stale-list"></div>
     </section>
     <ui-dialog id="detail">
       <ui-dialog-backdrop class="detail-backdrop" hidden></ui-dialog-backdrop>

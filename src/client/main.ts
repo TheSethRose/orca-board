@@ -42,9 +42,15 @@ import {
   waitState,
   workerCardIdentity,
 } from "../board";
-import { readOnlyDetail, restoreBoardPosition, restoredBoardState } from "../decisions";
+import {
+  type BoardViewSnapshot,
+  readOnlyDetail,
+  restoreBoardPosition,
+  restoredBoardState,
+} from "../decisions";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
+import { parseStaleDays, STALE_DAYS_KEY } from "../stale";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { lastViewed } from "../unseen";
 import { answerFeedback, renderAnswerControls } from "./answer";
@@ -64,6 +70,7 @@ import {
 import { createMessagesPanel } from "./messages-panel";
 import { initNewCard } from "./new-card";
 import { initSearch } from "./search";
+import { initStale } from "./stale";
 
 const POLL_MS = 12_000;
 const BOTS_KEY = "orca-board:bots";
@@ -126,6 +133,9 @@ let messagesFailed = false;
 /** The stored Clear state, or null when Done was never cleared (or storage is invalid). */
 let doneClear: DoneClearState | null = parseDoneClear(readLocal(DONE_CLEARED_KEY), Date.now());
 
+/** The stale cut-off in days, from this browser's stored value; 0 turns the stale view off. */
+let staleDays: number = parseStaleDays(readLocal(STALE_DAYS_KEY));
+
 /**
  * The user's column settings: order plus hidden columns, in one stored value. An older
  * order-only value is folded in and saved in the shared shape when this is first read and
@@ -162,6 +172,9 @@ let decisionsView: ReturnType<typeof initDecisions> | null = null;
 
 /** The header search, wired at startup; renderColumns refreshes its open results. */
 let searchView: ReturnType<typeof initSearch> | null = null;
+
+/** The stale view, wired at startup; renderColumns refreshes its count and open list. */
+let staleView: ReturnType<typeof initStale> | null = null;
 
 function readLocal(key: string): string | null {
   try {
@@ -681,6 +694,13 @@ function renderColumns() {
   // loaded list, and a failure here never breaks the board render.
   try {
     searchView?.update();
+  } catch {
+    // The view itself also guards its update; this keeps the board rendering regardless.
+  }
+  // Stale refreshes the same way: an open list re-renders from the new loaded
+  // list, and a failure here never breaks the board render.
+  try {
+    staleView?.update();
   } catch {
     // The view itself also guards its update; this keeps the board rendering regardless.
   }
@@ -1461,13 +1481,14 @@ initNewCard(
   () => knownBots,
 );
 
-// Decisions is an optional add-on view: a failure to start it leaves the board working without it.
-try {
-  decisionsView = initDecisions({
-    getItems: () => items,
-    boardEl,
-    openItem: (item) => openDetailReadOnly(readOnlyDetail(item, items)),
-    setControlsDisabled: (disabled) => {
+/**
+ * The board-state controls the full-width overlay views (Decisions, Stale) share:
+ * locking the header controls that would change the board underneath while a view is
+ * open, capturing the board state on open, and putting it back on close.
+ */
+function boardViewControls() {
+  return {
+    setControlsDisabled: (disabled: boolean) => {
       filterEl.toggleAttribute("disabled", disabled);
       for (const chip of filterEl.querySelectorAll<HTMLButtonElement>("button")) {
         chip.disabled = disabled;
@@ -1488,7 +1509,7 @@ try {
         (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".card")?.dataset.id ??
         null,
     }),
-    applyState: (snapshot) => {
+    applyState: (snapshot: BoardViewSnapshot) => {
       const restored = restoredBoardState(snapshot);
       bots = restored.bots;
       shownBots = restored.bots;
@@ -1514,6 +1535,16 @@ try {
         scrollWindow: (y) => window.scrollTo(0, y),
       });
     },
+  };
+}
+
+// Decisions is an optional add-on view: a failure to start it leaves the board working without it.
+try {
+  decisionsView = initDecisions({
+    getItems: () => items,
+    boardEl,
+    openItem: (item) => openDetailReadOnly(readOnlyDetail(item, items)),
+    ...boardViewControls(),
   });
 } catch (error) {
   console.error(
@@ -1531,6 +1562,26 @@ try {
 } catch (error) {
   console.error(
     `[orca-board] search unavailable: ${error instanceof Error ? error.message : String(error)}`,
+  );
+}
+
+// Stale is an optional add-on like Decisions: a failure to start it leaves the board working without it.
+try {
+  staleView = initStale({
+    getItems: () => items,
+    boardEl,
+    openItem: (item) =>
+      openDetail(item, statusDisplayLabel(item.status), () => refresh(), openPrerequisite, items),
+    getDays: () => staleDays,
+    setDays: (days) => {
+      staleDays = days;
+      writeLocal(STALE_DAYS_KEY, String(days));
+    },
+    ...boardViewControls(),
+  });
+} catch (error) {
+  console.error(
+    `[orca-board] stale view unavailable: ${error instanceof Error ? error.message : String(error)}`,
   );
 }
 
