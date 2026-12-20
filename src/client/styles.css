@@ -2001,20 +2001,37 @@ button {
   align-items: baseline;
   gap: var(--space-1);
   margin: 0;
+  /* min-width 0 on this flex item of the card: without it the line sizes to its longest
+     nowrap content, clips at the card edge, and crushes the note span to nothing. */
   min-width: 0;
   color: var(--ink-soft);
   font-size: var(--text-meta);
+}
+
+/* Separators give up their spaces first under pressure; at roomy widths they read as before. */
+.card-worker .worker-sep {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
 }
 
 .card-worker .worker-name {
-  flex: none;
+  /* The name shares the squeeze with the note: both truncate to their start (the name
+     capped, the note floored below) instead of either vanishing entirely. */
+  flex: 0 1 auto;
+  min-width: 1.875rem;
+  max-width: 8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ink);
   font-weight: 600;
 }
 
 .card-worker .worker-state {
   flex: none;
+  white-space: nowrap;
   font-weight: 600;
 }
 
@@ -2026,19 +2043,30 @@ button {
   color: var(--urgent);
 }
 
+/* The note takes the flexible share from a real basis, floored so its start stays visible
+   at narrow widths; it is never dropped while a note exists. */
 .card-worker .worker-note {
-  min-width: 0;
+  flex: 1 1 4rem;
+  min-width: 1.25rem;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .card-worker time {
   flex: none;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
+/* The count suffix yields before the note does under extreme squeeze; at ordinary
+   shapes (short name, no long note) it always shows in full. */
 .card-worker .worker-more {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 600;
 }
 

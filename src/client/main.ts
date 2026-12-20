@@ -217,21 +217,23 @@ function renderWorkerLine(item: Item): HTMLElement | null {
   const workers = item.workers ?? [];
   const worker = primaryWorker(workers);
   if (!worker) return null;
+  // Separators are spans so the squeeze can shrink them before anything else gives.
+  const sep = () => el("span", { className: "worker-sep" }, [" · "]);
   const parts: (Node | string)[] = [
     el("span", { className: "worker-name" }, [workerIdentity(worker, item.owner)]),
-    " · ",
+    sep(),
     el("span", { className: "worker-state" }, [worker.stateLabel]),
   ];
   if (worker.note) {
-    parts.push(" · ", el("span", { className: "worker-note" }, [worker.note]));
+    parts.push(sep(), el("span", { className: "worker-note" }, [worker.note]));
   }
   if (worker.noteAt !== null) {
     const noteTime = document.createElement("time");
     setTime(noteTime, worker.noteAt);
-    parts.push(" · ", noteTime);
+    parts.push(sep(), noteTime);
   }
   const others = workers.length - 1;
-  if (others > 0) parts.push(" · ", el("span", { className: "worker-more" }, [`+${others} more`]));
+  if (others > 0) parts.push(sep(), el("span", { className: "worker-more" }, [`+${others} more`]));
   const line = el("p", { className: `card-worker is-${worker.state}` }, parts);
   line.title = [workerIdentity(worker, item.owner), worker.stateLabel, worker.note ?? ""]
     .filter(Boolean)
