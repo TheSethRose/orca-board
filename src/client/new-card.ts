@@ -1,5 +1,7 @@
 import type { NewCardResponse } from "../new-card";
-import { CLOSE_ICON } from "./icons";
+import { filesOf, formatBytes, isFieldTarget, pasteAttaches } from "./attachment";
+import { el, icon } from "./dom";
+import { CLOSE_ICON, FILE_ICON, PAPERCLIP_ICON } from "./icons";
 
 type Dialog = HTMLElement & {
   open: boolean;
@@ -40,20 +42,52 @@ export interface NewCardDeps extends NewCardElements {
   fetchFn?: typeof fetch;
   /** Makes the save key for a new save attempt, or a random one when omitted. */
   makeKey?: () => string;
+  /**
+   * The attach area mount inside the form: the Attach file button and the staged file
+   * previews render here. Omitted only by callers that do not offer attaching.
+   */
+  attachRoot?: HTMLElement;
+  /** The dialog content that takes drag-and-drop and holds the drop overlay. */
+  dropHost?: HTMLElement;
 }
 
-/** The fields as sent in one save body, minus the key itself. */
+/**
+ * The fields as sent in one save body, minus the key itself. `files` is the staged set's
+ * signature (each file's name, size, type, and stamp), so changing the staged files after
+ * a lost reply counts as editing the draft exactly like changing the text does.
+ */
 interface SentFields {
   title: string;
   details: string;
   bot: string;
   doneMeans: string;
+  files: string;
 }
 
 function sameFields(a: SentFields, b: SentFields): boolean {
   return (
-    a.title === b.title && a.details === b.details && a.bot === b.bot && a.doneMeans === b.doneMeans
+    a.title === b.title &&
+    a.details === b.details &&
+    a.bot === b.bot &&
+    a.doneMeans === b.doneMeans &&
+    a.files === b.files
   );
+}
+
+function fileSignature(files: readonly File[]): string {
+  return JSON.stringify(files.map((file) => [file.name, file.size, file.type, file.lastModified]));
+}
+
+/** One file staged in the form, held locally until the card is saved. */
+interface PendingFile {
+  file: File;
+  /** The preview object URL for an image, or null for a file row. */
+  url: string | null;
+}
+
+/** Whether the staged preview shows a thumbnail: a raster image type, as saved attachments do. */
+function isPreviewImage(file: File): boolean {
+  return file.type.startsWith("image/") && file.type !== "image/svg+xml";
 }
 
 function makeSaveKey(): string {
@@ -93,6 +127,13 @@ function makeSaveKey(): string {
  * under the same key). The form first says the previous save is unconfirmed,
  * and only an explicit second submit saves the edited draft as a new card
  * under a fresh key. Retrying the unchanged draft reuses the key as before.
+ *
+ * Files staged in the form ride that same keyed save: they are held locally until
+ * submit, sent with it as multipart form data, and stored by the server on the new
+ * item before the wake fires. The staged set is part of the sent-fields snapshot, so
+ * changing it after a lost reply warns and saves under a fresh key just like editing
+ * the text. A retry of the unchanged draft replays the server's stored outcome, file
+ * failures included, without uploading anything again.
  */
 export function createNewCard(deps: NewCardDeps) {
   const lockable: HTMLElement[] = [
@@ -119,6 +160,181 @@ export function createNewCard(deps: NewCardDeps) {
    * as edited and is never overwritten by a bot change.
    */
   let doneMeansEdited = false;
+
+  /**
+   * Files staged in the form, in the order they were added, held locally until the card
+   * is saved. Duplicates stay: picking, pasting, or dropping the same file again stages
+   * another copy, exactly as attaching it again in the card details would attach it
+   * again. Cancel, close, reopening, and a successful save all drop the staged set, so
+   * nothing uploads for a form that never saved.
+   */
+  let pendingFiles: PendingFile[] = [];
+  let pendingList: HTMLElement | null = null;
+  let dropOverlay: HTMLElement | null = null;
+  let dragDepth = 0;
+
+  function previewUrl(file: File): string | null {
+    if (!isPreviewImage(file)) return null;
+    try {
+      return URL.createObjectURL(file);
+    } catch {
+      // No preview URL available: the row still shows the file name and its remove button.
+      return null;
+    }
+  }
+
+  function revokePreview(pending: PendingFile) {
+    if (pending.url === null) return;
+    try {
+      URL.revokeObjectURL(pending.url);
+    } catch {
+      // The URL is already gone; the staged set no longer holds it either way.
+    }
+    pending.url = null;
+  }
+
+  /** Rebuilds the staged previews: an image thumbnail row, or a file row, per staged file. */
+  function renderPending() {
+    if (pendingList === null) return;
+    const rows = pendingFiles.map((pending, index) => {
+      const file = pending.file;
+      const name = file.name || "attachment";
+      const remove = el(
+        "button",
+        { type: "button", className: "button-secondary pending-remove" },
+        ["Remove"],
+      );
+      remove.setAttribute("aria-label", `Remove ${name}`);
+      remove.disabled = saving;
+      remove.addEventListener("click", () => {
+        if (saving) return;
+        const [gone] = pendingFiles.splice(index, 1);
+        if (gone) revokePreview(gone);
+        renderPending();
+      });
+      const size = el("span", { className: "attachment-file-size" }, [formatBytes(file.size)]);
+      if (isPreviewImage(file)) {
+        const thumb = el("span", { className: "attachment-thumb" }, [
+          el("img", { className: "attachment-thumb-img", src: pending.url ?? "", alt: name }),
+        ]);
+        return el("div", { className: "attachment-image pending-attachment" }, [
+          thumb,
+          el("span", { className: "attachment-image-name", title: name }, [name]),
+          size,
+          remove,
+        ]);
+      }
+      const label = el("span", { className: "attachment-file" }, [
+        icon(FILE_ICON, "attachment-file-icon", "sm"),
+        el("span", { className: "attachment-file-name", title: name }, [name]),
+        size,
+      ]);
+      return el("div", { className: "pending-attachment" }, [label, remove]);
+    });
+    pendingList.replaceChildren(...rows);
+  }
+
+  function addPending(files: Iterable<File>) {
+    if (saving) return;
+    for (const file of files) pendingFiles.push({ file, url: previewUrl(file) });
+    renderPending();
+  }
+
+  /** Drops every staged file with the form. Nothing staged ever uploads on its own. */
+  function clearPendingFiles() {
+    for (const pending of pendingFiles) revokePreview(pending);
+    pendingFiles = [];
+    renderPending();
+  }
+
+  if (deps.attachRoot) {
+    const attachInput = el("input", { type: "file", className: "attach-input", multiple: true });
+    attachInput.hidden = true;
+    const attachButton = el(
+      "button",
+      { type: "button", className: "button-secondary attach-button" },
+      [icon(PAPERCLIP_ICON, "attach-icon", "sm"), "Attach file"],
+    );
+    attachButton.setAttribute("aria-label", "Attach file");
+    attachButton.addEventListener("click", () => {
+      if (!saving) attachInput.click();
+    });
+    attachInput.addEventListener("change", () => {
+      const chosen = [...(attachInput.files ?? [])];
+      attachInput.value = "";
+      if (chosen.length) addPending(chosen);
+    });
+    lockable.push(attachButton, attachInput);
+    pendingList = el("div", { className: "new-card-pending" });
+    deps.attachRoot.append(
+      el("div", { className: "attach-controls" }, [attachButton, attachInput]),
+      pendingList,
+    );
+    renderPending();
+
+    // Paste stages files the same way the details attach them: only while this dialog
+    // is open, only outside a field (a paste into Title or Details belongs there), and
+    // only when the clipboard carries files. The decision itself is the details' own.
+    document.addEventListener("paste", (event) => {
+      const files = filesOf(event.clipboardData);
+      if (
+        saving ||
+        !pasteAttaches({
+          modalOpen: deps.dialog.open,
+          inField: isFieldTarget(event.target),
+          fileCount: files.length,
+        })
+      ) {
+        return;
+      }
+      event.preventDefault();
+      addPending(files);
+    });
+
+    // Drag and drop stage files on the dialog content, with the same overlay and
+    // wording as the details. Drops elsewhere only stop the browser navigating.
+    const dropHost = deps.dropHost ?? deps.dialog;
+    dropOverlay = el("div", { className: "drop-overlay", hidden: true }, ["Drop files to attach"]);
+    dropHost.append(dropOverlay);
+    const hasFiles = (event: DragEvent): boolean =>
+      [...(event.dataTransfer?.types ?? [])].includes("Files");
+    const hideOverlay = () => {
+      dragDepth = 0;
+      if (dropOverlay) dropOverlay.hidden = true;
+    };
+    dropHost.addEventListener("dragenter", (event) => {
+      if (!deps.dialog.open || saving || !hasFiles(event)) return;
+      event.preventDefault();
+      dragDepth++;
+      if (dropOverlay) dropOverlay.hidden = false;
+    });
+    dropHost.addEventListener("dragover", (event) => {
+      if (!deps.dialog.open || saving || !hasFiles(event)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      if (dropOverlay) dropOverlay.hidden = false;
+    });
+    dropHost.addEventListener("dragleave", () => {
+      if (!deps.dialog.open) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0 && dropOverlay) dropOverlay.hidden = true;
+    });
+    dropHost.addEventListener("drop", (event) => {
+      if (!deps.dialog.open) return;
+      event.preventDefault();
+      hideOverlay();
+      const files = filesOf(event.dataTransfer);
+      if (files.length && !saving) addPending(files);
+    });
+    deps.dialog.addEventListener("dragover", (event) => {
+      if (deps.dialog.open && hasFiles(event)) event.preventDefault();
+    });
+    deps.dialog.addEventListener("drop", (event) => {
+      if (!deps.dialog.open) return;
+      event.preventDefault();
+      hideOverlay();
+    });
+  }
 
   /** Locks every control while a save runs, so the dialog cannot be dismissed mid-save. */
   function setLocked(locked: boolean) {
@@ -207,8 +423,9 @@ export function createNewCard(deps: NewCardDeps) {
 
   deps.openButton.addEventListener("click", () => {
     showError(null);
-    // Opening is a new form session: a fresh key, and the defaults again.
+    // Opening is a new form session: a fresh key, the defaults again, and no staged files.
     clearPendingSave();
+    clearPendingFiles();
     refreshBotOptions();
     resetBotAndDoneMeans();
     if (!deps.dialog.open) deps.dialog.api.open();
@@ -217,6 +434,7 @@ export function createNewCard(deps: NewCardDeps) {
   deps.cancel.addEventListener("click", () => {
     if (!saving) {
       clearPendingSave();
+      clearPendingFiles();
       deps.dialog.api.close();
     }
   });
@@ -227,6 +445,7 @@ export function createNewCard(deps: NewCardDeps) {
       event.stopPropagation();
     } else {
       clearPendingSave();
+      clearPendingFiles();
     }
   });
 
@@ -239,11 +458,13 @@ export function createNewCard(deps: NewCardDeps) {
       deps.title.focus();
       return;
     }
+    const staged = pendingFiles.map((pending) => pending.file);
     const fields: SentFields = {
       title,
       details: deps.details.value,
       bot: deps.bot.value.trim(),
       doneMeans: deps.doneMeans.value,
+      files: fileSignature(staged),
     };
     if (pendingKey !== null && pendingFields !== null && !sameFields(fields, pendingFields)) {
       // The draft changed after a save whose reply was lost. Sending it under
@@ -275,12 +496,34 @@ export function createNewCard(deps: NewCardDeps) {
     deps.submit.textContent = "Saving…";
     showError(null);
     try {
-      const init: RequestInit = {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...fields, idempotencyKey }),
-        cache: "no-store",
-      };
+      // With files staged, the save goes as multipart form data: the same fields as the
+      // JSON save, plus each staged file under the attachment field the upload endpoint
+      // reads. The server creates the item, stores the files on it, and only then wakes
+      // the bot. Without staged files the save is the JSON body it has always been.
+      let init: RequestInit;
+      if (staged.length) {
+        const form = new FormData();
+        form.append("title", fields.title);
+        form.append("details", fields.details);
+        form.append("bot", fields.bot);
+        form.append("doneMeans", fields.doneMeans);
+        form.append("idempotencyKey", idempotencyKey);
+        for (const file of staged) form.append("file", file);
+        init = { method: "POST", body: form, cache: "no-store" };
+      } else {
+        init = {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            title: fields.title,
+            details: fields.details,
+            bot: fields.bot,
+            doneMeans: fields.doneMeans,
+            idempotencyKey,
+          }),
+          cache: "no-store",
+        };
+      }
       const response = deps.fetchFn
         ? await deps.fetchFn("/api/items", init)
         : await fetch("/api/items", init);
@@ -304,6 +547,7 @@ export function createNewCard(deps: NewCardDeps) {
         return;
       }
       clearPendingSave();
+      clearPendingFiles();
       const enteredBot = deps.bot.value.trim();
       deps.form.reset();
       deps.title.value = "";
@@ -316,11 +560,23 @@ export function createNewCard(deps: NewCardDeps) {
         typeof body.bot === "string" && body.bot.trim() !== ""
           ? body.bot
           : enteredBot || NEW_CARD_DEFAULT_BOT;
-      deps.onSaved(
-        body.woken
-          ? `Saved for ${recipient}. ${recipient} has been woken.`
-          : `Saved for ${recipient}. ${recipient} will pick it up at the next sweep.`,
-      );
+      let message = body.woken
+        ? `Saved for ${recipient}. ${recipient} has been woken.`
+        : `Saved for ${recipient}. ${recipient} will pick it up at the next sweep.`;
+      const failures = body.attachments?.failures ?? [];
+      if (failures.length) {
+        // The card saved and the wake still fired once, with whatever files did attach;
+        // the notice names each file that failed, in the details' own wording.
+        const named = failures
+          .map((failure) => `Couldn’t attach ${failure.filename}: ${failure.error}`)
+          .join(" ");
+        message +=
+          ` ${named} The card was still saved, and ${recipient}` +
+          (body.woken
+            ? " was woken once with the files that did attach."
+            : " will pick it up at the next sweep with the files that did attach.");
+      }
+      deps.onSaved(message);
     } catch {
       // The reply may have been lost after the server saved: this same draft
       // keeps its key, so submitting again repeats that save instead of
@@ -368,5 +624,9 @@ export function initNewCard(
     onSaved,
     onUncertain,
     getKnownBots,
+    attachRoot: document.getElementById("new-card-attach") as HTMLElement,
+    dropHost: (document.getElementById("new-card") as HTMLElement).querySelector(
+      "ui-dialog-content",
+    ) as HTMLElement,
   });
 }

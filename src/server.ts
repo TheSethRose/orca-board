@@ -12,14 +12,17 @@ import {
   wakeItemOwner,
 } from "./answer";
 import {
+  ATTACHMENT_FORM_FIELD,
   AttachmentFailedError,
   type AttachmentResponse,
   AttachmentValidationError,
   contentDisposition,
   inlineImageType,
   MAX_ATTACHMENT_BYTES,
+  type ParsedAttachment,
   parseAttachmentUpload,
   resolveStoredAttachment,
+  sanitizeFilename,
   storeAttachment,
 } from "./attachment";
 import {
@@ -65,7 +68,7 @@ import { fetchRecentMessages, MessagesFetchError, readMessagesFixture } from "./
 import {
   CreateFailedError,
   CreateUncertainError,
-  createItemForBot,
+  createItemForBotWithUid,
   DEFAULT_BOT,
   isLoopbackAddress,
   listKnownBots,
@@ -399,7 +402,7 @@ async function fixtureBotNames(): Promise<string[]> {
   return [...names];
 }
 
-function createFixtureItem(input: NewCardInput): number {
+function createFixtureItem(input: NewCardInput): { number: number; uid: string } {
   const number = 999 - fixtureCreated.length;
   const uid = `itm_new_${number}`;
   const changedAt = Date.now();
@@ -462,7 +465,7 @@ function createFixtureItem(input: NewCardInput): number {
       },
     ],
   });
-  return number;
+  return { number, uid };
 }
 
 let cached: { at: number; body: ItemsResponse } | null = null;
@@ -816,9 +819,93 @@ function sweepNewCardLedger() {
   }
 }
 
-function newCardFingerprint(input: NewCardInput): string {
-  const fields = JSON.stringify([input.title, input.details, input.bot, input.doneMeans]);
+function newCardFingerprint(input: NewCardInput, fileDigests: readonly string[] = []): string {
+  const fields = JSON.stringify([
+    input.title,
+    input.details,
+    input.bot,
+    input.doneMeans,
+    fileDigests,
+  ]);
   return new Bun.CryptoHasher("sha256").update(fields).digest("hex");
+}
+
+/**
+ * One file entry of a multipart new-card save, in submission order: either parsed and
+ * ready to store, or already failed with the plain wording its failure is reported in.
+ * `digest` names the entry's bytes for the save fingerprint, so a retry under the same
+ * key only repeats when it carries the identical files.
+ */
+interface NewCardUploadEntry {
+  parsed: ParsedAttachment | null;
+  failure: { filename: string; error: string } | null;
+  digest: string;
+}
+
+/** The files one multipart save carries, in the order they were sent. */
+interface NewCardUpload {
+  entries: NewCardUploadEntry[];
+}
+
+/**
+ * Stores every parsed file of one multipart save on its new item, in order, through the
+ * same storage path a details upload uses. A failure on one file never stops the rest:
+ * it is reported by name and the others still land. Files whose parse already failed
+ * keep that failure. Without a uid no file can be stored, so each one fails by name.
+ * In fixture mode the bytes stay in memory only, exactly like a details upload there.
+ */
+async function attachUploadFiles(
+  upload: NewCardUpload,
+  uid: string | null,
+  owner: string,
+): Promise<{ saved: number; failures: { filename: string; error: string }[] }> {
+  let saved = 0;
+  const failures: ({ filename: string; error: string } | null)[] = upload.entries.map(
+    (entry) => entry.failure,
+  );
+  for (const [index, entry] of upload.entries.entries()) {
+    if (entry.parsed === null) continue;
+    const parsed = entry.parsed;
+    if (uid === null) {
+      logAttachmentFailure("record", "unavailable");
+      failures[index] = {
+        filename: parsed.filename,
+        error: "Could not attach the file. Try again.",
+      };
+      continue;
+    }
+    if (FIXTURE) {
+      fixtureAttachmentSeq++;
+      const eventId = `e-fixture-${fixtureAttachmentSeq}`;
+      fixtureAttachments.set(`${uid} ${eventId}__0`, {
+        bytes: parsed.bytes,
+        filename: parsed.filename,
+        type: parsed.type,
+      });
+      saved++;
+      continue;
+    }
+    try {
+      await storeAttachment(run, { uid, owner, filename: parsed.filename, bytes: parsed.bytes });
+      saved++;
+    } catch (error) {
+      if (error instanceof AttachmentFailedError) {
+        logAttachmentFailure(error.stage, error.code, error.exitCode);
+      } else {
+        logAttachmentFailure("record", "unavailable");
+      }
+      failures[index] = {
+        filename: parsed.filename,
+        error: "Could not attach the file. Try again.",
+      };
+    }
+  }
+  return {
+    saved,
+    failures: failures.filter(
+      (failure): failure is { filename: string; error: string } => failure !== null,
+    ),
+  };
 }
 
 /** The one log line for a failed save step: fixed stage and sanitized detail only. */
@@ -834,12 +921,16 @@ function logCreateFailure(error: unknown) {
 
 /**
  * Runs one save to its outcome, without writing the HTTP reply: checks a named bot against
- * the known bots, creates the item for that bot (or a fixture card in fixture mode), then
- * tries the one wake to that bot. An unknown bot is refused before anything is created or
- * woken. In fixture mode no wake file is read and nothing is sent. A missing or failing wake
- * still counts as saved.
+ * the known bots, creates the item for that bot (or a fixture card in fixture mode), stores
+ * any files the save carried on the new item, and only then tries the one wake to that bot,
+ * so the wake run can already see the files. An unknown bot is refused before anything is
+ * created, attached, or woken. In fixture mode no wake file is read and nothing is sent.
+ * A missing or failing wake still counts as saved, and so does a file that fails to attach.
  */
-async function executeCreateCard(input: NewCardInput): Promise<NewCardOutcome> {
+async function executeCreateCard(
+  input: NewCardInput,
+  upload?: NewCardUpload,
+): Promise<NewCardOutcome> {
   let recipient = input.bot;
   if (input.botExplicit) {
     let known: string[];
@@ -856,9 +947,9 @@ async function executeCreateCard(input: NewCardInput): Promise<NewCardOutcome> {
     recipient = canonical;
     input = { ...input, bot: canonical };
   }
-  let number: number;
+  let created: { number: number; uid: string | null };
   try {
-    number = FIXTURE ? createFixtureItem(input) : await createItemForBot(run, input);
+    created = FIXTURE ? createFixtureItem(input) : await createItemForBotWithUid(run, input);
   } catch (error) {
     if (error instanceof CreateUncertainError) {
       console.error(
@@ -882,6 +973,11 @@ async function executeCreateCard(input: NewCardInput): Promise<NewCardOutcome> {
   // The board refreshes right after a save, so never serve a pre-save read again,
   // not even one that is still in flight.
   invalidateReads();
+  const { number, uid } = created;
+  // Files land on the new item before the wake fires, so the run the wake starts can
+  // see them. Each file is attempted in order and reported by name on failure; the
+  // card saves either way.
+  const attachments = upload ? await attachUploadFiles(upload, uid, recipient) : undefined;
   let woken = false;
   if (!FIXTURE) {
     const wakeUrl = await readWakeUrl(WAKE_URL_FILE);
@@ -891,52 +987,44 @@ async function executeCreateCard(input: NewCardInput): Promise<NewCardOutcome> {
   }
   return {
     status: 201,
-    body: { ok: true, number, title: input.title, woken, bot: recipient },
+    body: {
+      ok: true,
+      number,
+      title: input.title,
+      woken,
+      bot: recipient,
+      ...(attachments ? { attachments } : {}),
+    },
   };
 }
 
 /**
- * Handles POST /api/items: rejects foreign origins and non-JSON bodies, validates the save
- * fields, then creates the item for the chosen bot (Chief when none is named) and wakes that
- * bot once. A save with an idempotency key joins any save already running under that key and,
- * for ten minutes after it finishes, repeats its outcome instead of making a second item or
- * sending a second wake. The same key with different fields is refused. A save with no key
- * runs fresh every time, as saves always have.
+ * Runs one save under its idempotency key: a save with no key runs fresh, as saves always
+ * have. A keyed save joins any save already running under that key and, for ten minutes
+ * after it finishes, repeats its stored outcome instead of making a second item, re-attaching
+ * duplicate files, or sending a second wake. The stored outcome carries the attachment
+ * result too, so a retry whose first reply was lost reads the same file failures back
+ * without uploading anything again. The same key with different fields (or different
+ * files) is refused. A definite failure is not remembered, so the same key can try again.
  */
-async function createCard(req: Request): Promise<Response> {
-  const headers = { "cache-control": "no-store" };
-  const json = (status: number, body: NewCardResponse) => Response.json(body, { status, headers });
-  const reply = (outcome: NewCardOutcome) => json(outcome.status, outcome.body);
-  if (hasForeignOrigin(req)) {
-    return json(403, { ok: false, error: "This save did not come from the board page." });
-  }
-  if (!isJsonRequest(req)) {
-    return json(415, { ok: false, error: "Send the save as JSON." });
-  }
-  let input: NewCardInput;
-  try {
-    input = parseNewCardInput(await req.json().catch(() => null));
-  } catch (error) {
-    const message =
-      error instanceof NewCardValidationError
-        ? error.message
-        : "Send the title and details as JSON.";
-    return json(400, { ok: false, error: message });
-  }
+async function runKeyedCreate(
+  input: NewCardInput,
+  fingerprint: string,
+  execute: () => Promise<NewCardOutcome>,
+): Promise<NewCardOutcome> {
   const key = input.idempotencyKey;
-  if (key === null) return reply(await executeCreateCard(input));
+  if (key === null) return execute();
   sweepNewCardLedger();
-  const fingerprint = newCardFingerprint(input);
   const existing = newCardLedger.get(key);
   if (existing) {
     if (existing.fingerprint !== fingerprint) {
-      return json(409, {
-        ok: false,
-        error: "That save key was already used for a different card.",
-      });
+      return {
+        status: 409,
+        body: { ok: false, error: "That save key was already used for a different card." },
+      };
     }
-    if (existing.outcome) return reply(existing.outcome);
-    if (existing.flight) return reply(await existing.flight);
+    if (existing.outcome) return existing.outcome;
+    if (existing.flight) return existing.flight;
   }
   const entry: NewCardLedgerEntry = {
     fingerprint,
@@ -944,7 +1032,7 @@ async function createCard(req: Request): Promise<Response> {
   };
   newCardLedger.set(key, entry);
   const flight = (async (): Promise<NewCardOutcome> => {
-    const outcome = await executeCreateCard(input);
+    const outcome = await execute();
     const remembered =
       outcome.status === 201 || (outcome.body.ok === false && outcome.body.code === "uncertain");
     if (newCardLedger.get(key) === entry) {
@@ -959,7 +1047,158 @@ async function createCard(req: Request): Promise<Response> {
     return outcome;
   })();
   entry.flight = flight;
-  return reply(await flight);
+  return flight;
+}
+
+type MultipartCreate =
+  | { ok: true; input: NewCardInput; upload: NewCardUpload }
+  | { ok: false; status: number; error: string };
+
+/**
+ * Reads one multipart save: the text fields go through the same validation as the JSON
+ * save, and each file entry is parsed on its own through the attachment upload parser, so
+ * the per-file size cap, name cleaning, and type detection match a details upload. A file
+ * that fails to parse is a named failure in the entries, never a refused save.
+ */
+async function parseNewCardMultipart(req: Request): Promise<MultipartCreate> {
+  const declaredLength = Number(req.headers.get("content-length") ?? NaN);
+  if (Number.isFinite(declaredLength) && declaredLength > NEW_CARD_UPLOAD_MAX_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      error: "That file is too large. Attachments take up to 10 MB.",
+    };
+  }
+  const bodyBytes = await readBoundedBody(req, NEW_CARD_UPLOAD_MAX_BYTES);
+  if (bodyBytes === "too-large") {
+    return {
+      ok: false,
+      status: 413,
+      error: "That file is too large. Attachments take up to 10 MB.",
+    };
+  }
+  let form: FormData;
+  try {
+    if (bodyBytes === null) throw new Error("no body");
+    const buffered = bodyBytes.buffer.slice(
+      bodyBytes.byteOffset,
+      bodyBytes.byteOffset + bodyBytes.byteLength,
+    ) as ArrayBuffer;
+    form = await new Request("http://127.0.0.1/", {
+      method: "POST",
+      headers: { "content-type": req.headers.get("content-type") ?? "" },
+      body: buffered,
+    }).formData();
+  } catch {
+    return { ok: false, status: 400, error: "Send the title and details as JSON." };
+  }
+  const fields: Record<string, unknown> = {};
+  for (const name of ["title", "details", "bot", "doneMeans", "idempotencyKey"]) {
+    const value = form.get(name);
+    fields[name] = value === null ? undefined : value;
+  }
+  let input: NewCardInput;
+  try {
+    input = parseNewCardInput(fields);
+  } catch (error) {
+    const message =
+      error instanceof NewCardValidationError
+        ? error.message
+        : "Send the title and details as JSON.";
+    return { ok: false, status: 400, error: message };
+  }
+  const entries: NewCardUploadEntry[] = [];
+  for (const entry of form.getAll(ATTACHMENT_FORM_FIELD)) {
+    if (!(entry instanceof File)) {
+      entries.push({
+        parsed: null,
+        failure: { filename: "attachment", error: "Attach a file first." },
+        digest: JSON.stringify(["text", String(entry).slice(0, 64)]),
+      });
+      continue;
+    }
+    let digest = JSON.stringify([entry.name, entry.size, "unread"]);
+    try {
+      const bytes = new Uint8Array(await entry.arrayBuffer());
+      digest = JSON.stringify([
+        entry.name,
+        entry.size,
+        new Bun.CryptoHasher("sha256").update(bytes).digest("hex"),
+      ]);
+      const single = new FormData();
+      single.append(ATTACHMENT_FORM_FIELD, entry);
+      const parsed = await parseAttachmentUpload(single);
+      entries.push({ parsed, failure: null, digest });
+    } catch (error) {
+      if (error instanceof AttachmentValidationError) {
+        entries.push({
+          parsed: null,
+          failure: {
+            filename: sanitizeFilename(entry.name, entry.type || null),
+            error: error.message,
+          },
+          digest,
+        });
+      } else {
+        entries.push({
+          parsed: null,
+          failure: {
+            filename: sanitizeFilename(entry.name, entry.type || null),
+            error: "Could not attach the file. Try again.",
+          },
+          digest,
+        });
+      }
+    }
+  }
+  return { ok: true, input, upload: { entries } };
+}
+
+/**
+ * Handles POST /api/items: rejects foreign origins and bodies that are neither JSON nor
+ * multipart, validates the save fields, then creates the item for the chosen bot (Chief
+ * when none is named). A JSON save wakes that bot once, as saves always have. A multipart
+ * save (the new-card form with files staged) first stores each file on the new item and
+ * only then wakes the bot once, reporting any failed file by name in the reply. A save
+ * with an idempotency key joins any save already running under that key and, for ten
+ * minutes after it finishes, repeats its outcome instead of making a second item,
+ * re-attaching duplicate files, or sending a second wake. The same key with different
+ * fields is refused. A save with no key runs fresh every time, as saves always have.
+ */
+async function createCard(req: Request): Promise<Response> {
+  const headers = { "cache-control": "no-store" };
+  const json = (status: number, body: NewCardResponse) => Response.json(body, { status, headers });
+  const reply = (outcome: NewCardOutcome) => json(outcome.status, outcome.body);
+  if (hasForeignOrigin(req)) {
+    return json(403, { ok: false, error: "This save did not come from the board page." });
+  }
+  if (isJsonRequest(req)) {
+    let input: NewCardInput;
+    try {
+      input = parseNewCardInput(await req.json().catch(() => null));
+    } catch (error) {
+      const message =
+        error instanceof NewCardValidationError
+          ? error.message
+          : "Send the title and details as JSON.";
+      return json(400, { ok: false, error: message });
+    }
+    return reply(
+      await runKeyedCreate(input, newCardFingerprint(input), () => executeCreateCard(input)),
+    );
+  }
+  if (!isMultipartRequest(req)) {
+    return json(415, { ok: false, error: "Send the save as JSON." });
+  }
+  const parsed = await parseNewCardMultipart(req);
+  if (!parsed.ok) return json(parsed.status, { ok: false, error: parsed.error });
+  const { input, upload } = parsed;
+  const digests = upload.entries.map((entry) => entry.digest);
+  return reply(
+    await runKeyedCreate(input, newCardFingerprint(input, digests), () =>
+      executeCreateCard(input, upload.entries.length ? upload : undefined),
+    ),
+  );
 }
 
 /** The one log format for the answer path: fixed stage and code only, never CLI text. */
@@ -1528,6 +1767,14 @@ function logAttachmentFailure(stage: string, code: string, exitCode?: number) {
  * running total passes the cap plus this overhead, before any parsing happens.
  */
 const UPLOAD_BODY_SLACK_BYTES = 1024 * 1024;
+
+/**
+ * The most one multipart save body may carry. A details upload sends one file per request,
+ * so its own cap bounds it; this save sends every file in one body, so the body needs its
+ * own bound before parsing: ten max-size files, plus the usual framing slack, all read
+ * under a streamed cap. A larger body is refused unread, like an over-cap upload.
+ */
+const NEW_CARD_UPLOAD_MAX_BYTES = MAX_ATTACHMENT_BYTES * 10 + UPLOAD_BODY_SLACK_BYTES;
 
 /**
  * Reads a request body under a hard streamed cap. Returns the buffered bytes, "too-large"

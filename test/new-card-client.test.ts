@@ -1,15 +1,17 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { appendFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createNewCard, NEW_CARD_CHIEF_DONE_MEANS, type NewCardDeps } from "../src/client/new-card";
-import { FakeDocument, type FakeElement } from "./fake-dom";
+import { FakeDocument, FakeElement } from "./fake-dom";
 
 // The form module builds its picker options with document.createElement, so each
 // world installs its own fake document while it runs and restores the last one
 // after, leaving no global state behind for later test files.
-const globals = globalThis as { document?: unknown; fetch?: unknown };
+const globals = globalThis as { document?: unknown; fetch?: unknown; Element?: unknown };
 const previousDocument = globals.document;
+const previousElement = globals.Element;
 const realFetch = globalThis.fetch;
 
 interface Stopper {
@@ -19,6 +21,7 @@ const stoppers: Stopper[] = [];
 
 afterEach(() => {
   globals.document = previousDocument;
+  globals.Element = previousElement;
   for (const stopper of stoppers.splice(0)) {
     try {
       stopper.stop();
@@ -48,11 +51,15 @@ interface World {
   close: FakeElement;
   saved: string[];
   uncertain: () => number;
+  document: FakeDocument;
+  attachRoot: FakeElement | null;
+  dropHost: FakeElement | null;
 }
 
 function makeWorld(
   fetchFn: typeof fetch,
   knownBots: readonly string[] = ["Chief", "Atlas"],
+  opts: { attach?: boolean } = {},
 ): World {
   const doc = new FakeDocument();
   globals.document = doc;
@@ -85,6 +92,16 @@ function makeWorld(
   elements.submit.textContent = "Save card";
   const saved: string[] = [];
   let uncertainCalls = 0;
+  // Worlds with attaching install the fake Element the paste field check reads, plus
+  // the attach mount and the dialog content the drop wiring hangs on.
+  let attachRoot: FakeElement | null = null;
+  let dropHost: FakeElement | null = null;
+  if (opts.attach) {
+    globals.Element = FakeElement;
+    attachRoot = mk("div");
+    dropHost = mk("div");
+    dialog.append(dropHost);
+  }
   createNewCard({
     ...elements,
     onSaved: (message: string) => saved.push(message),
@@ -93,6 +110,7 @@ function makeWorld(
     },
     getKnownBots: () => knownBots,
     fetchFn,
+    ...(attachRoot && dropHost ? { attachRoot, dropHost } : {}),
   } as unknown as NewCardDeps);
   return {
     dialog,
@@ -109,6 +127,9 @@ function makeWorld(
     close: elements.close,
     saved,
     uncertain: () => uncertainCalls,
+    document: doc,
+    attachRoot,
+    dropHost,
   };
 }
 
@@ -510,6 +531,11 @@ async function writeFakeOrca(dir: string): Promise<{ cli: string; argsFile: stri
       `    [ "$ORCA_AGENT_SESSION_ID" = "chief-home-session" ] || [ "$ORCA_AGENT_SESSION_ID" = "atlas-home-session" ] || { printf '%s\\n' 'missing caller session' >&2; exit 42; }`,
       `    printf '%s\\n' '${created}'`,
       "    ;;",
+      '  *" item comment "*)',
+      `    [ "$ORCA_AGENT_SESSION_ID" = "chief-home-session" ] || [ "$ORCA_AGENT_SESSION_ID" = "atlas-home-session" ] || { printf '%s\\n' 'missing caller session' >&2; exit 42; }`,
+      '    case " $* " in *bad*) printf \'%s\\n\' \'{"ok":false,"error":{"message":"stub comment failure"}}\' >&2; exit 1 ;; esac',
+      `    printf '%s\\n' '{"ok":true,"result":{"eventId":"e9"}}'`,
+      "    ;;",
       '  *"bot chats"*)',
       "    sid=chief-home-session",
       '    case " $* " in *"--bot Atlas"*) sid=atlas-home-session ;; esac',
@@ -662,6 +688,410 @@ describe("new card form against the real server with stubbed CLI and wake", () =
       const blocks = argBlocks(await readFile(argsFile, "utf8"));
       const adds = blocks.filter((block) => block.includes("item") && block.includes("add"));
       expect(adds).toHaveLength(0);
+    } finally {
+      stub.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+type RecordedCall = {
+  jsonBody: SentBody | null;
+  form: { fields: Record<string, string>; files: File[] } | null;
+};
+
+/** Records each save call in either shape: the JSON body, or the multipart fields and files. */
+function recordingFetchAny(respond: (call: number) => { status: number; json: unknown } | "throw") {
+  const calls: RecordedCall[] = [];
+  const fetchFn = (async (_url: string, init?: RequestInit) => {
+    let jsonBody: SentBody | null = null;
+    let form: RecordedCall["form"] = null;
+    if (init?.body instanceof FormData) {
+      form = { fields: {}, files: [] };
+      for (const [key, value] of init.body.entries()) {
+        if (key === "file" && typeof value !== "string") form.files.push(value as File);
+        else if (typeof value === "string") form.fields[key] = value;
+      }
+    } else if (typeof init?.body === "string") {
+      jsonBody = JSON.parse(init.body) as SentBody;
+    }
+    calls.push({ jsonBody, form });
+    const reply = respond(calls.length);
+    if (reply === "throw") throw new TypeError("fetch failed");
+    return {
+      ok: reply.status >= 200 && reply.status < 300,
+      status: reply.status,
+      json: async () => reply.json,
+    } as Response;
+  }) as typeof fetch;
+  return { calls, fetchFn };
+}
+
+function stagedWorld(fetchFn: typeof fetch): World {
+  const world = makeWorld(fetchFn, ["Chief", "Atlas"], { attach: true });
+  open(world);
+  return world;
+}
+
+function stagedRows(world: World): FakeElement[] {
+  return world.attachRoot?.querySelectorAll(".pending-attachment") ?? [];
+}
+
+function stagedInput(world: World): FakeElement {
+  const input = world.attachRoot?.querySelector(".attach-input");
+  if (!input) throw new Error("no attach input");
+  return input;
+}
+
+function pasteFiles(world: World, files: File[], target: FakeElement = world.dialog) {
+  world.document.dispatchEvent({
+    type: "paste",
+    target,
+    clipboardData: { files },
+    preventDefault() {},
+  });
+}
+
+function pickFiles(world: World, files: File[]) {
+  const input = stagedInput(world) as FakeElement & { files: File[] | null };
+  input.files = files;
+  fire(input, "change");
+}
+
+function dropFiles(world: World, files: File[]) {
+  if (!world.dropHost) throw new Error("no drop host");
+  world.dropHost.dispatchEvent({
+    type: "drop",
+    dataTransfer: { files, types: ["Files"] },
+    preventDefault() {},
+  });
+}
+
+const textFile = (name: string) => new File([name], name, { type: "text/plain" });
+const imageFile = (name: string) => new File([name], name, { type: "image/png" });
+
+describe("new card form staging files", () => {
+  test("paste stages an image thumbnail and a file row, each with a remove button", () => {
+    const { fetchFn } = recordingFetchAny(() => ({ status: 500, json: { ok: false } }));
+    const world = stagedWorld(fetchFn);
+    pasteFiles(world, [imageFile("shot.png"), textFile("notes.txt")]);
+
+    const rows = stagedRows(world);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("shot.png");
+    expect(world.attachRoot?.querySelector(".attachment-thumb-img")).not.toBeNull();
+    expect(rows[1]?.textContent).toContain("notes.txt");
+    expect(world.attachRoot?.querySelectorAll(".pending-remove")).toHaveLength(2);
+  });
+
+  test("paste into a field or with the dialog closed stages nothing", () => {
+    const { fetchFn } = recordingFetchAny(() => ({ status: 500, json: { ok: false } }));
+    const world = makeWorld(fetchFn, ["Chief", "Atlas"], { attach: true });
+    pasteFiles(world, [textFile("closed.txt")]);
+    expect(stagedRows(world)).toHaveLength(0);
+
+    open(world);
+    pasteFiles(world, [textFile("typed.txt")], world.details);
+    expect(stagedRows(world)).toHaveLength(0);
+  });
+
+  test("the picker stages a preview, and picking the same file again stages a second copy", () => {
+    const { fetchFn } = recordingFetchAny(() => ({ status: 500, json: { ok: false } }));
+    const world = stagedWorld(fetchFn);
+    const file = textFile("picked.txt");
+    pickFiles(world, [file]);
+    expect(stagedRows(world)).toHaveLength(1);
+    expect(stagedRows(world)[0]?.textContent).toContain("picked.txt");
+
+    // Duplicates follow the details: picking the same file again attaches it again.
+    pickFiles(world, [file]);
+    expect(stagedRows(world)).toHaveLength(2);
+  });
+
+  test("dragging files over shows the overlay and dropping stages them", () => {
+    const { fetchFn } = recordingFetchAny(() => ({ status: 500, json: { ok: false } }));
+    const world = stagedWorld(fetchFn);
+    const overlay = world.dropHost?.querySelector(".drop-overlay");
+    if (!world.dropHost || !overlay) throw new Error("no drop overlay");
+    expect(overlay.textContent).toBe("Drop files to attach");
+    expect(overlay.hidden).toBe(true);
+
+    world.dropHost.dispatchEvent({
+      type: "dragenter",
+      dataTransfer: { types: ["Files"] },
+      preventDefault() {},
+    });
+    expect(overlay.hidden).toBe(false);
+
+    dropFiles(world, [imageFile("dropped.png")]);
+    expect(stagedRows(world)).toHaveLength(1);
+    expect(stagedRows(world)[0]?.textContent).toContain("dropped.png");
+    expect(overlay.hidden).toBe(true);
+  });
+
+  test("remove deletes only that staged file", async () => {
+    const { calls, fetchFn } = recordingFetchAny(() => ({
+      status: 201,
+      json: {
+        ok: true,
+        number: 11,
+        title: "Kept one",
+        woken: true,
+        bot: "Chief",
+        attachments: { saved: 1, failures: [] },
+      },
+    }));
+    const world = stagedWorld(fetchFn);
+    pasteFiles(world, [textFile("gone.txt"), textFile("kept.txt")]);
+    const firstRemove = world.attachRoot?.querySelectorAll(".pending-remove")[0];
+    if (!firstRemove) throw new Error("no remove button");
+    fire(firstRemove, "click");
+    expect(stagedRows(world)).toHaveLength(1);
+    expect(stagedRows(world)[0]?.textContent).toContain("kept.txt");
+
+    world.title.value = "Kept one";
+    submit(world);
+    await waitFor(() => world.saved.length === 1, "saved notice");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.form?.files.map((file) => file.name)).toEqual(["kept.txt"]);
+  });
+
+  test("cancel discards staged files, sends nothing, and reopening starts empty", async () => {
+    const { calls, fetchFn } = recordingFetchAny(() => ({
+      status: 201,
+      json: { ok: true, number: 12, title: "Clean", woken: true, bot: "Chief" },
+    }));
+    const world = stagedWorld(fetchFn);
+    pasteFiles(world, [textFile("discarded.txt")]);
+    expect(stagedRows(world)).toHaveLength(1);
+
+    fire(world.cancel, "click");
+    expect(world.dialog.open).toBe(false);
+    expect(calls).toHaveLength(0);
+    expect(stagedRows(world)).toHaveLength(0);
+
+    open(world);
+    expect(stagedRows(world)).toHaveLength(0);
+    world.title.value = "Clean";
+    submit(world);
+    await waitFor(() => world.saved.length === 1, "saved notice");
+    // No staged files means the plain JSON save, exactly as before attaching existed.
+    expect(calls[0]?.form).toBeNull();
+    expect(calls[0]?.jsonBody?.title).toBe("Clean");
+  });
+
+  test("a staged save sends the files in order and the notice names the failed file", async () => {
+    const { calls, fetchFn } = recordingFetchAny(() => ({
+      status: 201,
+      json: {
+        ok: true,
+        number: 13,
+        title: "With files",
+        woken: true,
+        bot: "Atlas",
+        attachments: {
+          saved: 1,
+          failures: [{ filename: "bad.png", error: "Could not attach the file. Try again." }],
+        },
+      },
+    }));
+    const world = stagedWorld(fetchFn);
+    world.bot.value = "Atlas";
+    fire(world.bot, "input");
+    world.title.value = "With files";
+    pasteFiles(world, [textFile("good.txt"), imageFile("bad.png")]);
+    submit(world);
+    await waitFor(() => world.saved.length === 1, "saved notice");
+
+    expect(calls[0]?.form?.fields.title).toBe("With files");
+    expect(calls[0]?.form?.fields.bot).toBe("Atlas");
+    expect(calls[0]?.form?.files.map((file) => file.name)).toEqual(["good.txt", "bad.png"]);
+    expect(world.saved).toEqual([
+      "Saved for Atlas. Atlas has been woken. " +
+        "Couldn’t attach bad.png: Could not attach the file. Try again. " +
+        "The card was still saved, and Atlas was woken once with the files that did attach.",
+    ]);
+    expect(stagedRows(world)).toHaveLength(0);
+  });
+
+  test("a retry after a lost reply reuses the key and the staged set; an edited set warns first", async () => {
+    const { calls, fetchFn } = recordingFetchAny((call) =>
+      call < 3
+        ? "throw"
+        : {
+            status: 201,
+            json: {
+              ok: true,
+              number: 14,
+              title: "Retry files",
+              woken: false,
+              bot: "Chief",
+              attachments: { saved: 1, failures: [] },
+            },
+          },
+    );
+    const world = stagedWorld(fetchFn);
+    world.title.value = "Retry files";
+    pasteFiles(world, [textFile("retry.txt")]);
+    submit(world);
+    await waitFor(() => world.error.textContent.includes("not reachable"), "lost reply error");
+    expect(stagedRows(world)).toHaveLength(1);
+
+    // Unchanged retry: same key, same staged file, no warning.
+    submit(world);
+    await waitFor(() => world.error.textContent.includes("not reachable"), "second lost reply");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.form?.fields.idempotencyKey).toBe(calls[0]?.form?.fields.idempotencyKey);
+    expect(calls[1]?.form?.files.map((file) => file.name)).toEqual(["retry.txt"]);
+
+    // Editing the staged set after the lost replies warns first and sends nothing.
+    const remove = world.attachRoot?.querySelectorAll(".pending-remove")[0];
+    if (!remove) throw new Error("no remove button");
+    fire(remove, "click");
+    pasteFiles(world, [textFile("other.txt")]);
+    submit(world);
+    await waitFor(
+      () => world.error.textContent.includes("could not be confirmed"),
+      "edited staged set warning",
+    );
+    await Bun.sleep(30);
+    expect(calls).toHaveLength(2);
+
+    submit(world);
+    await waitFor(() => world.saved.length === 1, "saved notice");
+    expect(calls).toHaveLength(3);
+    expect(calls[2]?.form?.fields.idempotencyKey).not.toBe(calls[0]?.form?.fields.idempotencyKey);
+    expect(calls[2]?.form?.files.map((file) => file.name)).toEqual(["other.txt"]);
+  });
+});
+
+function blockIndexes(blocks: string[][], pred: (block: string[]) => boolean): number[] {
+  return blocks.map((block, index) => (pred(block) ? index : -1)).filter((index) => index >= 0);
+}
+
+describe("new card form attaching files against the real server with stubbed CLI and wake", () => {
+  async function stagedBoard() {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-attach-"));
+    const seen: unknown[] = [];
+    const { cli, argsFile } = await writeFakeOrca(dir);
+    const stub = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const body = await req.json().catch(() => null);
+        seen.push(body);
+        appendFileSync(argsFile, `wake ${JSON.stringify(body)}\n---\n`);
+        return new Response(null, { status: 200 });
+      },
+    });
+    stoppers.push({ stop: () => stub.stop(true) });
+    const wakeFile = join(dir, "wake-url");
+    await writeFile(wakeFile, `http://127.0.0.1:${stub.port}/fake-wake\n`);
+    const board = await startBoard({ ORCA_CLI: cli, ORCA_BOARD_WAKE_URL_FILE: wakeFile });
+    return { dir, seen, argsFile, stub, board };
+  }
+
+  const isAdd = (block: string[]) => block.includes("item") && block.includes("add");
+  const isComment = (block: string[]) => block.includes("item") && block.includes("comment");
+  const isWake = (block: string[]) => block.some((line) => line.startsWith("wake "));
+
+  test("files are stored on the new Atlas item before the single Atlas wake", async () => {
+    const { dir, seen, argsFile, stub, board } = await stagedBoard();
+    try {
+      const fetchFn = (async (url: string, init?: RequestInit) =>
+        realFetch(`http://127.0.0.1:${board.port}${String(url)}`, init)) as typeof fetch;
+      const world = stagedWorld(fetchFn);
+      world.bot.value = "atlas";
+      fire(world.bot, "input");
+      world.title.value = "Atlas files card";
+      pasteFiles(world, [imageFile("shot.png"), textFile("notes.txt")]);
+      submit(world);
+      await waitFor(() => world.saved.length === 1, "saved notice");
+      expect(world.saved).toEqual(["Saved for Atlas. Atlas has been woken."]);
+
+      const blocks = argBlocks(await readFile(argsFile, "utf8"));
+      const adds = blockIndexes(blocks, isAdd);
+      const comments = blockIndexes(blocks, isComment);
+      const wakes = blockIndexes(blocks, isWake);
+      expect(adds).toHaveLength(1);
+      expect(comments).toHaveLength(2);
+      expect(wakes).toHaveLength(1);
+      expect(blocks[adds[0] as number]).toContain("bot:Atlas");
+      for (const index of comments) {
+        expect(blocks[index]).toContain("itm_fake");
+        expect(adds[0] as number).toBeLessThan(index);
+        expect(index).toBeLessThan(wakes[0] as number);
+      }
+      expect(seen).toEqual([{ bot: "Atlas", number: 777, title: "Atlas files card" }]);
+    } finally {
+      stub.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("one failed file still saves the card, attaches the rest, and wakes exactly once", async () => {
+    const { dir, seen, argsFile, stub, board } = await stagedBoard();
+    try {
+      const fetchFn = (async (url: string, init?: RequestInit) =>
+        realFetch(`http://127.0.0.1:${board.port}${String(url)}`, init)) as typeof fetch;
+      const world = stagedWorld(fetchFn);
+      world.title.value = "Partial files card";
+      pasteFiles(world, [textFile("good.txt"), imageFile("bad.png")]);
+      submit(world);
+      await waitFor(() => world.saved.length === 1, "saved notice");
+
+      expect(world.saved).toEqual([
+        "Saved for Chief. Chief has been woken. " +
+          "Couldn’t attach bad.png: Could not attach the file. Try again. " +
+          "The card was still saved, and Chief was woken once with the files that did attach.",
+      ]);
+      const blocks = argBlocks(await readFile(argsFile, "utf8"));
+      expect(blockIndexes(blocks, isAdd)).toHaveLength(1);
+      const comments = blockIndexes(blocks, isComment);
+      expect(comments).toHaveLength(2);
+      const wakes = blockIndexes(blocks, isWake);
+      expect(wakes).toHaveLength(1);
+      expect(Math.max(...comments)).toBeLessThan(wakes[0] as number);
+      expect(seen).toEqual([{ bot: "Chief", number: 777, title: "Partial files card" }]);
+    } finally {
+      stub.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an unchanged retry after a lost reply makes no second item, attaches, or wake", async () => {
+    const { dir, seen, argsFile, stub, board } = await stagedBoard();
+    try {
+      let loseReply = true;
+      const fetchFn = (async (url: string, init?: RequestInit) => {
+        const response = await realFetch(`http://127.0.0.1:${board.port}${String(url)}`, init);
+        if (loseReply) {
+          loseReply = false;
+          throw new TypeError("reply lost");
+        }
+        return response;
+      }) as typeof fetch;
+      const world = stagedWorld(fetchFn);
+      world.title.value = "Retry files card";
+      pasteFiles(world, [textFile("retry.txt"), imageFile("retry.png")]);
+      submit(world);
+      await waitFor(() => world.error.textContent.includes("not reachable"), "lost reply error");
+      // The server finished the whole save, attaches and wake included, before the reply.
+      expect(seen).toEqual([{ bot: "Chief", number: 777, title: "Retry files card" }]);
+      const beforeBlocks = argBlocks(await readFile(argsFile, "utf8"));
+      expect(blockIndexes(beforeBlocks, isAdd)).toHaveLength(1);
+      expect(blockIndexes(beforeBlocks, isComment)).toHaveLength(2);
+      expect(blockIndexes(beforeBlocks, isWake)).toHaveLength(1);
+
+      submit(world);
+      await waitFor(() => world.saved.length === 1, "saved notice");
+      expect(world.saved).toEqual(["Saved for Chief. Chief has been woken."]);
+
+      const afterBlocks = argBlocks(await readFile(argsFile, "utf8"));
+      expect(blockIndexes(afterBlocks, isAdd)).toHaveLength(1);
+      expect(blockIndexes(afterBlocks, isComment)).toHaveLength(2);
+      expect(blockIndexes(afterBlocks, isWake)).toHaveLength(1);
+      expect(seen).toEqual([{ bot: "Chief", number: 777, title: "Retry files card" }]);
     } finally {
       stub.stop(true);
       await rm(dir, { recursive: true, force: true });

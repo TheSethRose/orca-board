@@ -33,7 +33,19 @@ export interface NewCardInput {
  * already have happened.
  */
 export type NewCardResponse =
-  | { ok: true; number: number; title: string; woken: boolean; bot: string }
+  | {
+      ok: true;
+      number: number;
+      title: string;
+      woken: boolean;
+      bot: string;
+      /**
+       * Present only when the save carried files: how many landed on the new item and
+       * which named files failed. The card saved either way, and the wake (when one
+       * fired) went out once, after every file had been attempted.
+       */
+      attachments?: { saved: number; failures: { filename: string; error: string }[] };
+    }
   | { ok: false; error: string; code?: "uncertain" };
 
 export class NewCardValidationError extends Error {}
@@ -297,6 +309,38 @@ export function parseCreatedNumber(stdout: string, secrets: readonly string[] = 
   return number;
 }
 
+/** The created item uid shape, the same one detail replies validate (see isValidUid in detail.ts). */
+const CREATED_UID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/**
+ * The created item's uid from the same item-add reply parseCreatedNumber reads, or null
+ * when the reply carries none in a known place (`result.item.uid`, a string `id`, then
+ * the same at the result level). Best effort only: callers read the number first, so a
+ * reply the number parse already accepted as a success may still yield no uid, and a
+ * save with no files never needs one.
+ */
+export function parseCreatedUid(stdout: string): string | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!isObject(data) || data.ok !== true || !isObject(data.result)) return null;
+  const result = data.result;
+  const item = isObject(result.item) ? result.item : null;
+  for (const candidate of [item?.uid, item?.id, result.uid, result.id]) {
+    if (typeof candidate === "string" && CREATED_UID.test(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** One created item: its number for the wake, and its uid when the reply carried one. */
+export interface CreatedItem {
+  number: number;
+  uid: string | null;
+}
+
 /**
  * Parses the stdout of `orca bot chats --bot <name> --json` and returns the owner home
  * chat's id. The reply is sorted by activity and can carry teammate homes, so when any
@@ -393,7 +437,10 @@ export async function listKnownBots(run: Runner, input: NewCardInput): Promise<s
  * the recipient bot, with `--for` naming that same bot, is the shape Chief saves have always
  * used. It needs no call as Chief, so a card for another bot never involves Chief at all.
  */
-export async function createItemForBot(run: Runner, input: NewCardInput): Promise<number> {
+export async function createItemForBotWithUid(
+  run: Runner,
+  input: NewCardInput,
+): Promise<CreatedItem> {
   const bot = input.bot;
   const lookupSecrets = logSecrets(input);
   const chatsMessage = `The Orca CLI could not find ${bot}'s home chat.`;
@@ -430,7 +477,12 @@ export async function createItemForBot(run: Runner, input: NewCardInput): Promis
       exitCode: code,
     });
   }
-  return parseCreatedNumber(stdout, secrets);
+  return { number: parseCreatedNumber(stdout, secrets), uid: parseCreatedUid(stdout) };
+}
+
+/** Creates an item for the input's bot and returns its number; see createItemForBotWithUid. */
+export async function createItemForBot(run: Runner, input: NewCardInput): Promise<number> {
+  return (await createItemForBotWithUid(run, input)).number;
 }
 
 /** Creates Chief's item with the default done-means, as saves did before a bot could be chosen. */

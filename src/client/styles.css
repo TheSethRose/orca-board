@@ -1848,12 +1848,18 @@ button {
 
 .new-card-dialog[data-slot="dialog-content"] {
   width: min(32rem, calc(100vw - 2 * var(--space-4)));
+  /* One bounded row for the form, as on phone widths: staged files can make the form
+     taller than the dialog, and it scrolls inside instead of spilling past the edge. */
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .new-card-form {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .field {
@@ -2216,6 +2222,50 @@ button {
 
 .drop-overlay[hidden] {
   display: none;
+}
+
+/* Files staged on a new card before it is saved: the same thumbnail and file rows as
+   saved attachments in the details, each with its own remove button beside it. */
+#new-card-attach {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.new-card-pending {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+  margin-top: var(--space-2);
+}
+
+.new-card-pending:empty {
+  display: none;
+}
+
+.pending-attachment {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pending-attachment .attachment-file {
+  flex: 1 1 auto;
+}
+
+.pending-attachment .attachment-image-name {
+  flex: 1 1 auto;
+}
+
+.pending-attachment .attachment-file-size {
+  flex: none;
+}
+
+.pending-remove {
+  flex: none;
 }
 
 .image-view {
