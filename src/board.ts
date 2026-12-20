@@ -22,6 +22,14 @@ export interface Item {
   /** When the item stops being snoozed, or null when the list reply carries no snooze. No snooze means unsnoozed. */
   snoozedUntil: number | null;
   changedAt: number;
+  /**
+   * Genuine last activity from the list reply (`lastActivityAt`, then `updatedAt`), or
+   * null when the reply carries neither. Kept apart from `changedAt`, whose
+   * creation-time fallback only fills the time a card shows: a card made long ago is
+   * not thereby shown to have been active since. Absent only on items built without
+   * a load, which carry no genuine activity evidence at all.
+   */
+  lastActivityAt?: number | null;
   /** The newest event's id, present only when the list reply carries one. */
   lastEventId?: string | null;
   /** The newest event by someone other than the owner, present only when the list reply carries one. */
@@ -36,6 +44,12 @@ export interface Item {
    * is absent when the reply carries none, so older shapes keep reading as stateless.
    */
   pr: { number: number; url: string; state?: string | null } | null;
+  /**
+   * Every pull request linked on the item, in reply order, present only when the
+   * reply carries at least one. `pr` above stays the first of these for the card link;
+   * checks that ask whether any linked PR is still open must read this list, not `pr`.
+   */
+  prs?: { number: number; url: string; state?: string | null }[];
   /** The bot's pending questions on a Needs-you item, each kept separate, or none. */
   questions: PendingQuestion[];
   /** The item's active wait (note, start time, linked automations), or null when the list reply carries none. */
@@ -654,16 +668,18 @@ function toStatus(value: unknown): Status | null {
   }
 }
 
-function toPr(links: unknown): Item["pr"] {
-  if (!Array.isArray(links)) return null;
+/** Every pull request a reply's links carry, in reply order. Unusable rows are skipped. */
+function toPrs(links: unknown): { number: number; url: string; state?: string | null }[] {
+  if (!Array.isArray(links)) return [];
+  const prs: { number: number; url: string; state?: string | null }[] = [];
   for (const link of links) {
     if (!isObject(link) || link.kind !== "pr" || !isObject(link.pr)) continue;
     const url = str(link.pr.url);
     if (!url || !/^https?:\/\//.test(url)) continue;
     const state = str(link.pr.state);
-    return { number: num(link.pr.number) ?? 0, url, ...(state ? { state } : {}) };
+    prs.push({ number: num(link.pr.number) ?? 0, url, ...(state ? { state } : {}) });
   }
-  return null;
+  return prs;
 }
 
 /** Normalizes one raw CLI item, or returns null when it lacks an id or a known status. */
@@ -689,6 +705,7 @@ export function normalizeItem(raw: unknown): Item | null {
   }
   const assigneeIsSelf =
     isObject(raw.assignee) && raw.assignee.kind === "bot" && str(raw.assignee.name) === owner;
+  const prs = toPrs(raw.links);
   return {
     id,
     number: itemNumber(raw.number),
@@ -702,13 +719,17 @@ export function normalizeItem(raw: unknown): Item | null {
     snoozedUntil: validTime(raw.snoozedUntil),
     changedAt:
       validTime(raw.lastActivityAt) ?? validTime(raw.updatedAt) ?? validTime(raw.createdAt) ?? 0,
+    // Genuine activity stops before the creation fallback: null means the reply
+    // carries no activity time at all, however old the card is.
+    lastActivityAt: validTime(raw.lastActivityAt) ?? validTime(raw.updatedAt),
     // Event ids ride along only when the list reply carries them, so items from
     // replies without them keep no keys at all.
     ...(str(raw.lastEventId) ? { lastEventId: str(raw.lastEventId) } : {}),
     ...(str(raw.othersLastEventId) ? { othersLastEventId: str(raw.othersLastEventId) } : {}),
     createdAt: validTime(raw.createdAt) ?? 0,
     closedAt: validTime(raw.closedAt),
-    pr: toPr(raw.links),
+    pr: prs[0] ?? null,
+    ...(prs.length ? { prs } : {}),
     questions: parsePendingQuestions(raw.question),
     wait: parseWait(raw.wait, raw.links),
     workers: summarizeWorkers(raw.links, { owner, assigneeIsSelf, status }),

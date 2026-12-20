@@ -45,6 +45,9 @@ export function readFixture(text: string, now: number): ReadResult {
     items: items.map((item) => ({
       ...item,
       changedAt: item.changedAt + shift,
+      // Genuine activity shifts with the card like every other time; null (or a
+      // shape built without a load) stays as it was, so no evidence is invented.
+      lastActivityAt: item.lastActivityAt ? item.lastActivityAt + shift : item.lastActivityAt,
       // 0 means the fixture carried no creation time; shifting it would invent one.
       createdAt: item.createdAt === 0 ? 0 : item.createdAt + shift,
       closedAt: item.closedAt === null ? null : item.closedAt + shift,

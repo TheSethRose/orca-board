@@ -34,13 +34,15 @@ export function parseStaleDaysInput(value: string): number | null {
 }
 
 /**
- * One stale card and the evidence that qualifies it. `lastActivityAt` is the card's own
- * last change time (`changedAt`, from the list reply's last activity, update, or
- * creation time, in that order). `snoozeReturnAt` is a snooze return time that is
+ * One stale card and the evidence that qualifies it. `lastActivityAt` is the card's
+ * genuine last activity time from the load (0 when the load carried none and only a
+ * snooze return qualifies the card). It is never the creation fallback behind
+ * `changedAt`: a card whose only time is its creation time has no genuine activity
+ * evidence (see staleEntries). `snoozeReturnAt` is a snooze return time that is
  * already past, or null. `snoozeReturnUsed` is true when that past return is later
- * than the last change, so it is the later of the two that lastMovementAt carries:
- * a card snoozed until two days ago has only been due back for two days, however old
- * its last change is.
+ * than the genuine activity, so it is the later of the two that lastMovementAt
+ * carries: a card snoozed until two days ago has only been due back for two days,
+ * however old its last activity is.
  */
 export interface StaleEntry {
   item: Item;
@@ -53,9 +55,9 @@ export interface StaleEntry {
 type PrRef = { state?: string | null } | null | undefined;
 
 /**
- * Whether a linked pull request keeps its card out of the stale list. The list reply
+ * Whether one linked pull request keeps its card out of the stale list. The list reply
  * carries the PR state word (`open` in the fixture; the detail reader shows the same
- * word), so a merged or closed PR proves the work finished and never excludes. An
+ * word), so a merged or closed PR proves that PR finished and never excludes. An
  * open or draft PR excludes, and so does a linked PR whose state the load did not
  * carry or did not name in a known way: without proof it finished, the card stays
  * reachable through its PR instead of surfacing here.
@@ -66,9 +68,17 @@ function prExcludes(pr: PrRef): boolean {
   return state !== "merged" && state !== "closed";
 }
 
-/** Whether any pull request linked to the card, directly or through a worker, excludes it. */
+/**
+ * Whether any pull request linked to the card excludes it. Every linked PR counts,
+ * in either order: later entries in the load's PR list and PRs linked through
+ * workers are judged the same as the card's first PR, so a finished first PR can
+ * never hide a still-open later one. Only when every linked PR is merged or closed
+ * (or there are none) does this pass, and a linked PR with no state carried counts
+ * as not finished wherever it sits in the list.
+ */
 function hasExcludingPr(item: Item): boolean {
-  if (prExcludes(item.pr)) return true;
+  const linked = item.prs ?? (item.pr ? [item.pr] : []);
+  if (linked.some((pr) => prExcludes(pr))) return true;
   return (item.workers ?? []).some((worker) => prExcludes(worker.pr));
 }
 
@@ -82,10 +92,15 @@ function hasLiveWorker(item: Item): boolean {
  * `days` days at `now`, most stale first.
  *
  * Movement is judged from the fields the board load already carries. The last movement
- * is the later of the card's last change time and a snooze return already past (see
- * StaleEntry); a card with neither a usable change time nor a past return gives no
- * evidence of age and never qualifies. A day count of 0 (or any non-positive or
- * non-finite value) disables the view: no card qualifies, whatever the items say.
+ * is the later of the card's genuine last activity (`lastActivityAt` on the loaded
+ * item) and a snooze return already past (see StaleEntry). A card with no genuine
+ * activity evidence never qualifies on age alone: that counts cards whose only time
+ * is their creation time (the load's `changedAt` falls back to creation for display,
+ * and that fallback is never stale evidence here), and cards built without a load
+ * carry no such field at all. A past snooze return is genuine evidence of its own,
+ * so a creation-only card can still qualify through a return already past. A day
+ * count of 0 (or any non-positive or non-finite value) disables the view: no card
+ * qualifies, whatever the items say.
  *
  * Any one of these excludes a card outright, however old it is: a worker still
  * running, an active wait (in the board's own waitState reading, so a wait with no
@@ -116,14 +131,19 @@ export function staleEntries(
     if (hasExcludingPr(item)) continue;
     const snoozeReturnAt =
       item.snoozedUntil !== null && item.snoozedUntil <= now ? item.snoozedUntil : null;
-    const lastMovementAt = Math.max(item.changedAt || 0, snoozeReturnAt ?? 0);
+    // Genuine activity only. An absent field (built without a load) and a null field
+    // (the reply carried no activity time) both read as no evidence here, never as
+    // the creation fallback behind changedAt.
+    const genuine = item.lastActivityAt ?? null;
+    const activityAt = genuine !== null && genuine > 0 ? genuine : 0;
+    const lastMovementAt = Math.max(activityAt, snoozeReturnAt ?? 0);
     if (lastMovementAt <= 0) continue;
     if (now - lastMovementAt <= cutoffMs) continue;
     entries.push({
       item,
-      lastActivityAt: item.changedAt,
+      lastActivityAt: activityAt,
       snoozeReturnAt,
-      snoozeReturnUsed: snoozeReturnAt !== null && snoozeReturnAt > item.changedAt,
+      snoozeReturnUsed: snoozeReturnAt !== null && snoozeReturnAt > activityAt,
       lastMovementAt,
     });
   }

@@ -1,0 +1,777 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+/**
+ * End-to-end UI proof for the stale view lifecycle, through the real client
+ * entry. Like the search wiring test, the driver runs in a child Bun process
+ * so booting the real entry cannot bind shared modules to this harness for
+ * later files. In the child, the driver gives the real entry a small fake
+ * DOM, stubbed reads routed by URL, and a fixed clock, then drives the real
+ * header buttons: the Stale count and days box, opening a row and returning
+ * to the list, switching between Stale and Decisions in both orders, a
+ * refresh while the stale list is open, and closing back to a board with its
+ * filter, scroll, and focus restored. Removing the stale header wiring from
+ * the client entry fails this test.
+ */
+const driverSource = `
+import { mock } from "bun:test";
+
+type Listener = (event: never) => void;
+
+class FakeElement {
+  tagName: string;
+  parentNode: FakeElement | null = null;
+  children: FakeElement[] = [];
+  dataset: Record<string, string> = {};
+  style: Record<string, string> & { setProperty: (name: string, value: string) => void } =
+    Object.assign({ setProperty: (_name: string, _value: string) => {} }, {} as Record<
+      string,
+      string
+    >);
+  hidden = false;
+  open = false;
+  disabled = false;
+  value: unknown = "";
+  title = "";
+  innerHTML = "";
+  scrollLeft = 0;
+  scrollTop = 0;
+  scrollHeight = 0;
+  focusOptions: unknown = undefined;
+  api: { open: () => void; close: () => void } | undefined = undefined;
+  private text = "";
+  private classes = new Set<string>();
+  private attributes = new Map<string, string>();
+  private listeners = new Map<string, Listener[]>();
+
+  constructor(
+    tag: string,
+    private doc: FakeDocument,
+  ) {
+    this.tagName = tag.toUpperCase();
+  }
+
+  get className(): string {
+    return [...this.classes].join(" ");
+  }
+
+  set className(value: string) {
+    this.classes = new Set(value.split(/\\s+/).filter(Boolean));
+  }
+
+  get classList() {
+    const classes = this.classes;
+    return {
+      add: (...names: string[]) => {
+        for (const name of names) classes.add(name);
+      },
+      remove: (...names: string[]) => {
+        for (const name of names) classes.delete(name);
+      },
+      contains: (name: string) => classes.has(name),
+      toggle: (name: string, force?: boolean) => {
+        const on = force ?? !classes.has(name);
+        if (on) classes.add(name);
+        else classes.delete(name);
+        return on;
+      },
+    };
+  }
+
+  private get elementChildren(): FakeElement[] {
+    return this.children.filter((child) => child.tagName !== "#TEXT");
+  }
+
+  get firstElementChild(): FakeElement | null {
+    return this.elementChildren[0] ?? null;
+  }
+
+  get lastElementChild(): FakeElement | null {
+    return this.elementChildren[this.elementChildren.length - 1] ?? null;
+  }
+
+  get nextElementSibling(): FakeElement | null {
+    if (!this.parentNode) return null;
+    const siblings = this.parentNode.elementChildren;
+    return siblings[siblings.indexOf(this) + 1] ?? null;
+  }
+
+  get textContent(): string {
+    return this.text + this.children.map((child) => child.textContent).join("");
+  }
+
+  set textContent(value: string) {
+    this.detachChildren();
+    this.text = value;
+  }
+
+  private detachChildren() {
+    for (const child of this.children) {
+      child.parentNode = null;
+      this.doc.clearFocusWithin(child);
+    }
+    this.children = [];
+  }
+
+  append(...items: (FakeElement | string)[]) {
+    for (const item of items) {
+      if (typeof item === "string") {
+        const node = this.doc.createElement("#text");
+        node.text = item;
+        node.parentNode = this;
+        this.children.push(node);
+      } else {
+        item.remove();
+        item.parentNode = this;
+        this.children.push(item);
+      }
+    }
+  }
+
+  prepend(item: FakeElement) {
+    item.remove();
+    item.parentNode = this;
+    this.children.unshift(item);
+  }
+
+  insertBefore(item: FakeElement, ref: FakeElement | null) {
+    item.remove();
+    item.parentNode = this;
+    if (ref === null) this.children.push(item);
+    else {
+      const at = this.children.indexOf(ref);
+      if (at === -1) this.children.push(item);
+      else this.children.splice(at, 0, item);
+    }
+  }
+
+  after(item: FakeElement) {
+    if (!this.parentNode) return;
+    item.remove();
+    const siblings = this.parentNode.children;
+    siblings.splice(siblings.indexOf(this) + 1, 0, item);
+    item.parentNode = this.parentNode;
+  }
+
+  replaceChildren(...items: (FakeElement | string)[]) {
+    this.detachChildren();
+    this.text = "";
+    this.append(...items);
+  }
+
+  remove() {
+    if (!this.parentNode) return;
+    const parent = this.parentNode;
+    this.parentNode = null;
+    parent.children = parent.children.filter((child) => child !== this);
+    this.doc.clearFocusWithin(this);
+  }
+
+  contains(node: FakeElement | null): boolean {
+    let current: FakeElement | null = node;
+    while (current) {
+      if (current === this) return true;
+      current = current.parentNode;
+    }
+    return false;
+  }
+
+  setAttribute(name: string, value: string) {
+    this.attributes.set(name, value);
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  removeAttribute(name: string) {
+    this.attributes.delete(name);
+  }
+
+  hasAttribute(name: string): boolean {
+    return this.attributes.has(name);
+  }
+
+  toggleAttribute(name: string, force?: boolean): boolean {
+    const on = force ?? !this.attributes.has(name);
+    if (on) this.attributes.set(name, "");
+    else this.attributes.delete(name);
+    return on;
+  }
+
+  addEventListener(type: string, listener: Listener) {
+    const list = this.listeners.get(type) ?? [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+
+  dispatchEvent(event: { type: string; [key: string]: unknown }): boolean {
+    for (const listener of [...(this.listeners.get(event.type) ?? [])]) {
+      (listener as (e: unknown) => void)(event);
+    }
+    return true;
+  }
+
+  focus(options?: unknown) {
+    this.focusOptions = options;
+    this.doc.activeElement = this;
+  }
+
+  blur() {
+    if (this.doc.activeElement === this) this.doc.activeElement = null;
+  }
+
+  getBoundingClientRect() {
+    return { left: 0, top: 0, right: 120, bottom: 32, width: 120, height: 32, x: 0, y: 0 };
+  }
+
+  setPointerCapture() {}
+  releasePointerCapture() {}
+
+  matches(selector: string): boolean {
+    const trimmed = selector.trim();
+    if (trimmed.includes(",")) return trimmed.split(",").some((part) => this.matches(part));
+    const childParts = trimmed.split(">").map((part) => part.trim());
+    if (childParts.length === 2) {
+      return (
+        this.matches(childPart(childParts, 1)) &&
+        (this.parentNode?.matches(childPart(childParts, 0)) ?? false)
+      );
+    }
+    const parts = trimmed.split(/\\s+/);
+    if (parts.length > 1) {
+      if (!this.matches(parts[parts.length - 1] as string)) return false;
+      let wanted = parts.length - 2;
+      let current = this.parentNode;
+      while (wanted >= 0 && current) {
+        if (current.matches(parts[wanted] as string)) wanted--;
+        current = current.parentNode;
+      }
+      return wanted < 0;
+    }
+    return this.matchesCompound(trimmed);
+  }
+
+  private matchesCompound(compound: string): boolean {
+    const match = /^([a-zA-Z][\\w-]*)?((?:\\.[\\w-]+|\\[[^\\]]+\\])*)$/.exec(compound);
+    if (!match) return false;
+    if (match[1] && this.tagName !== match[1].toUpperCase()) return false;
+    for (const part of match[2]?.match(/\\.[\\w-]+|\\[[^\\]]+\\]/g) ?? []) {
+      if (part.startsWith(".")) {
+        if (!this.classes.has(part.slice(1))) return false;
+      } else {
+        const attr = /^\\[([\\w-]+)(?:="([^"]*)")?\\]$/.exec(part);
+        if (!attr) return false;
+        const name = attr[1] as string;
+        const bare = name.startsWith("data-") ? name.slice(5) : name;
+        const camel = bare.replace(/-([a-z])/g, (_dash, ch: string) => ch.toUpperCase());
+        const actual = this.attributes.get(name) ?? this.dataset[camel];
+        if (actual === undefined) return false;
+        if (attr[2] !== undefined && actual !== attr[2]) return false;
+      }
+    }
+    return true;
+  }
+
+  querySelector(selector: string): FakeElement | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  querySelectorAll(selector: string): FakeElement[] {
+    const out: FakeElement[] = [];
+    const walk = (node: FakeElement) => {
+      for (const child of node.children) {
+        if (child.matches(selector)) out.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return out;
+  }
+
+  closest(selector: string): FakeElement | null {
+    let current: FakeElement | null = this;
+    while (current) {
+      if (current.matches(selector)) return current;
+      current = current.parentNode;
+    }
+    return null;
+  }
+}
+
+function childPart(parts: string[], index: number): string {
+  return parts[index] as string;
+}
+
+class FakeDocument {
+  activeElement: FakeElement | null = null;
+  body: FakeElement;
+  private byId = new Map<string, FakeElement>();
+  private listeners = new Map<string, Listener[]>();
+
+  constructor() {
+    this.body = new FakeElement("body", this);
+  }
+
+  createElement(tag: string): FakeElement {
+    return new FakeElement(tag, this);
+  }
+
+  register(id: string, element: FakeElement): FakeElement {
+    this.byId.set(id, element);
+    this.body.append(element);
+    return element;
+  }
+
+  getElementById(id: string): FakeElement | null {
+    const existing = this.byId.get(id);
+    if (existing) return existing;
+    return this.register(id, this.createElement("div"));
+  }
+
+  addEventListener(type: string, listener: Listener) {
+    const list = this.listeners.get(type) ?? [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+
+  dispatchEvent(event: { type: string; [key: string]: unknown }): boolean {
+    for (const listener of [...(this.listeners.get(event.type) ?? [])]) {
+      (listener as (e: unknown) => void)(event);
+    }
+    return true;
+  }
+
+  querySelector(selector: string): FakeElement | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  querySelectorAll(selector: string): FakeElement[] {
+    return this.body.querySelectorAll(selector);
+  }
+
+  clearFocusWithin(root: FakeElement) {
+    if (this.activeElement !== null && root.contains(this.activeElement)) {
+      this.activeElement = null;
+    }
+  }
+}
+
+const globals = globalThis as unknown as Record<string, unknown>;
+const T0 = 1800000000000;
+const DAY = 86400000;
+const storage = new Map<string, string>([
+  ["orca-board:column-settings", JSON.stringify({ order: [], hidden: ["waiting"], hiddenBots: [] })],
+]);
+const fetchLog: string[] = [];
+const historyUrls: string[] = [];
+const scheduled: { callback: () => void }[] = [];
+
+const doc = new FakeDocument();
+const filterEl = doc.register("bot-filter", doc.createElement("ui-toggle-group"));
+const allToggle = doc.createElement("ui-toggle");
+allToggle.setAttribute("value", "*");
+filterEl.append(allToggle);
+const detailEl = doc.getElementById("detail") as FakeElement;
+detailEl.api = {
+  open: () => {
+    detailEl.open = true;
+  },
+  close: () => {
+    detailEl.open = false;
+  },
+};
+doc.getElementById("search-panel");
+(doc.getElementById("search-panel") as FakeElement).hidden = true;
+(doc.getElementById("stale-view") as FakeElement).hidden = true;
+(doc.getElementById("decisions-view") as FakeElement).hidden = true;
+
+function makeItem(over: Record<string, unknown>) {
+  return {
+    id: "itm",
+    number: null,
+    title: "Card",
+    status: "planned",
+    owner: "atlas",
+    assignee: null,
+    assigneeKind: null,
+    doneMeans: null,
+    description: null,
+    snoozedUntil: null,
+    changedAt: T0 - 3600000,
+    lastActivityAt: null,
+    createdAt: T0 - DAY,
+    closedAt: null,
+    pr: null,
+    questions: [],
+    wait: null,
+    ...over,
+  };
+}
+
+const runningWorker = {
+    dispatchId: "ctx_live",
+    agent: "opencode",
+    title: "Live work",
+    state: "running",
+    stateLabel: "Running",
+    note: "Still running",
+    noteAt: T0 - 20 * DAY,
+    reportSubject: null,
+    reportBody: null,
+    reason: null,
+    startedAt: T0 - 20 * DAY,
+    settledAt: null,
+    pr: null,
+  };
+
+let itemsPayload = {
+  ok: true,
+  fetchedAt: T0,
+  items: [
+    makeItem({
+      id: "itm_stale",
+      number: 202,
+      title: "Forgotten login work",
+      status: "in_progress",
+      changedAt: T0 - 12 * DAY,
+      lastActivityAt: T0 - 12 * DAY,
+      createdAt: T0 - 20 * DAY,
+    }),
+    makeItem({
+      id: "itm_created",
+      number: 203,
+      title: "Made long ago, never touched since",
+      status: "planned",
+      owner: "nova",
+      changedAt: T0 - 30 * DAY,
+      createdAt: T0 - 30 * DAY,
+      lastActivityAt: null,
+    }),
+    makeItem({
+      id: "itm_live",
+      number: 204,
+      title: "Live worker old card",
+      status: "in_progress",
+      changedAt: T0 - 20 * DAY,
+      lastActivityAt: T0 - 20 * DAY,
+      createdAt: T0 - 22 * DAY,
+      workers: [runningWorker],
+    }),
+    makeItem({
+      id: "itm_needs",
+      number: 205,
+      title: "Needs you decision",
+      status: "needs_you",
+      owner: "nova",
+      changedAt: T0 - 20 * DAY,
+      lastActivityAt: T0 - 20 * DAY,
+      createdAt: T0 - 21 * DAY,
+    }),
+  ],
+};
+
+const detailPayload = {
+  ok: true,
+  item: {
+    id: "itm_stale",
+    title: "Forgotten login work",
+    status: "in_progress",
+    statusLabel: "In progress",
+    number: 202,
+    owner: "atlas",
+    assignee: null,
+    changedAt: T0 - 12 * DAY,
+    closeNote: null,
+    doneMeans: "Login returns to the page you came from.",
+    description: null,
+    dependencies: {
+      prerequisites: [],
+      unsatisfied: [],
+      blockedBy: null,
+      blockedLabel: null,
+      loop: false,
+      invalid: false,
+      snoozed: false,
+      readyNext: false,
+    },
+    questions: [],
+    wait: null,
+    workers: null,
+    version: 1,
+    prs: [],
+    links: [],
+    history: [
+      {
+        id: "e1",
+        kind: "created",
+        author: "atlas",
+        authorKind: "bot",
+        at: T0 - 20 * DAY,
+        text: "Created in Planned.",
+      },
+    ],
+  },
+};
+
+function bodyFor(url: string) {
+  if (url === "/api/items") return itemsPayload;
+  if (url === "/api/items/itm_stale") return detailPayload;
+  if (url === "/api/messages") return { ok: true, messages: [], fetchedAt: T0 };
+  throw new Error("unexpected read " + url);
+}
+
+globals.document = doc;
+globals.window = {
+  innerWidth: 1280,
+  innerHeight: 900,
+  scrollY: 55,
+  scrollTo: (_x: number, y: number) => {
+    (globals.window as { scrollY: number }).scrollY = y;
+  },
+  scrollBy: () => {},
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  getSelection: () => ({ toString: () => "" }),
+};
+globals.localStorage = {
+  getItem: (key: string) => storage.get(key) ?? null,
+  setItem: (key: string, value: string) => {
+    storage.set(key, value);
+  },
+  removeItem: (key: string) => {
+    storage.delete(key);
+  },
+};
+globals.location = { search: "", pathname: "/", hash: "" };
+globals.history = {
+  replaceState: (_state: unknown, _title: string, url: string) => {
+    historyUrls.push(url);
+  },
+};
+globals.customElements = {
+  whenDefined: async () => {},
+  define: () => {},
+  get: () => undefined,
+};
+globals.HTMLElement = class HTMLElement {};
+globals.HTMLButtonElement = class HTMLButtonElement {};
+globals.HTMLInputElement = class HTMLInputElement {};
+globals.HTMLSelectElement = class HTMLSelectElement {};
+globals.HTMLTextAreaElement = class HTMLTextAreaElement {};
+globals.HTMLFormElement = class HTMLFormElement {};
+globals.CSS = { escape: (value: string) => value };
+globals.fetch = async (url: string) => {
+  fetchLog.push(url);
+  return { ok: true, status: 200, json: async () => bodyFor(url) };
+};
+globals.setTimeout = (callback: () => void) => {
+  scheduled.push({ callback });
+  return scheduled.length;
+};
+globals.clearTimeout = () => {};
+globals.setInterval = (callback: () => void) => {
+  scheduled.push({ callback });
+  return scheduled.length;
+};
+globals.clearInterval = () => {};
+globals.requestAnimationFrame = () => 0;
+globals.getComputedStyle = () => ({ lineHeight: "21.75px", fontSize: "15px" });
+Date.now = () => T0;
+
+mock.module("@ui-sdk/web/avatar", () => ({}));
+mock.module("@ui-sdk/web/collapsible", () => ({}));
+mock.module("@ui-sdk/web/dialog", () => ({}));
+mock.module("@ui-sdk/web/toggle", () => ({}));
+
+function check(label: string, actual: unknown, expected: unknown) {
+  if (actual !== expected) {
+    throw new Error(label + ": expected " + JSON.stringify(expected) + " got " + JSON.stringify(actual));
+  }
+}
+
+async function flush() {
+  for (let i = 0; i < 60; i++) await Promise.resolve();
+}
+
+const byId = (id: string) => doc.getElementById(id) as FakeElement;
+const click = { type: "click", preventDefault() {}, stopPropagation() {} };
+
+function section(key: string): FakeElement {
+  const found = byId("board").querySelector('section[data-key="' + key + '"]');
+  if (!found) throw new Error("no section for " + key);
+  return found;
+}
+
+function sectionKeys(): string[] {
+  return byId("board")
+    .querySelectorAll("section.column")
+    .map((node) => node.dataset.key ?? "");
+}
+
+const countOf = (key: string) => section(key).dataset.count ?? "";
+
+try {
+  await import("__MAIN_PATH__");
+  await flush();
+  check("boot first read", fetchLog[0], "/api/items");
+  check("stale count at boot", byId("stale-count").textContent, "1");
+  check("decisions count at boot", byId("decisions-count").textContent, "1");
+  check("stale hidden at boot", byId("stale-view").hidden, true);
+  console.log("STEP boot stale=1 decisions=1");
+
+  const board = byId("board");
+  const firstCard = board.querySelector(".card");
+  const firstCardId = firstCard?.dataset.id ?? "";
+  const firstCardButton = firstCard?.querySelector(".card-open");
+  if (!firstCardButton) throw new Error("no card button on the board at boot");
+  firstCardButton.focus();
+  board.scrollLeft = 137;
+  board.scrollTop = 42;
+
+  byId("stale-open").dispatchEvent(click);
+  await flush();
+  check("stale open", byId("stale-view").hidden, false);
+  check("board hidden under stale", board.hidden, true);
+  check("decisions still hidden", byId("decisions-view").hidden, true);
+  check("days box at boot setting", byId("stale-days").value, "7");
+  const staleText = byId("stale-list").textContent;
+  if (!staleText.includes("Forgotten login work")) throw new Error("stale list missing the genuine-activity card: " + staleText);
+  if (!staleText.includes("Last activity 12d ago")) throw new Error("stale row missing last activity age: " + staleText);
+  if (staleText.includes("Live worker old card")) throw new Error("live worker card in stale list: " + staleText);
+  if (staleText.includes("Made long ago")) throw new Error("creation-only card in stale list: " + staleText);
+  if (staleText.includes("Needs you decision")) throw new Error("needs you card in stale list: " + staleText);
+  console.log("STEP stale-open genuine-only");
+
+  const staleRowButtons = byId("stale-list").querySelectorAll(".stale-open");
+  check("stale rows", staleRowButtons.length, 1);
+  (staleRowButtons[0] as FakeElement).dispatchEvent(click);
+  await flush();
+  if (!fetchLog.includes("/api/items/itm_stale")) throw new Error("opening the row made no detail read: " + fetchLog.join(","));
+  check("detail open", detailEl.open, true);
+  check("detail title", byId("detail-title").textContent, "Forgotten login work");
+  console.log("STEP row-opens-details");
+
+  detailEl.open = false;
+  detailEl.dispatchEvent({ type: "openchangecomplete", detail: { value: false } });
+  await flush();
+  check("back in stale list", byId("stale-view").hidden, false);
+  check("board still hidden after detail", board.hidden, true);
+  check("focus back on stale row", (doc.activeElement as FakeElement | null)?.dataset?.id, "itm_stale");
+  console.log("STEP detail-return-to-list");
+
+  const daysInput = byId("stale-days");
+  daysInput.value = "14";
+  daysInput.dispatchEvent({ type: "change" });
+  await flush();
+  check("days persisted 14", storage.get("orca-board:stale-days"), "14");
+  check("stale count at 14 days", byId("stale-count").textContent, "0");
+  if (!byId("stale-list").textContent.includes("Nothing is stale")) throw new Error("14-day list should say nothing is stale: " + byId("stale-list").textContent);
+  daysInput.value = "0";
+  daysInput.dispatchEvent({ type: "change" });
+  await flush();
+  check("days persisted 0", storage.get("orca-board:stale-days"), "0");
+  if (!byId("stale-list").textContent.includes("Stale view is off")) throw new Error("0-day list should say the view is off: " + byId("stale-list").textContent);
+  daysInput.value = "7";
+  daysInput.dispatchEvent({ type: "change" });
+  await flush();
+  check("stale count back at 7", byId("stale-count").textContent, "1");
+  console.log("STEP days-persist-disable-enable");
+
+  byId("decisions-open").dispatchEvent(click);
+  await flush();
+  check("decisions open after switch", byId("decisions-view").hidden, false);
+  check("stale closed by switch", byId("stale-view").hidden, true);
+  check("board still hidden under decisions", board.hidden, true);
+  console.log("STEP stale-to-decisions");
+
+  byId("decisions-close").dispatchEvent(click);
+  await flush();
+  check("decisions closed", byId("decisions-view").hidden, true);
+  check("board back after decisions close", board.hidden, false);
+  check("stale not orphaned after decisions close", byId("stale-view").hidden, true);
+  check("board scrollLeft restored", board.scrollLeft, 137);
+  check("board scrollTop restored", board.scrollTop, 42);
+  check("window scroll restored", (globals.window as { scrollY: number }).scrollY, 55);
+  check("focus back on opening card", (doc.activeElement as FakeElement | null)?.closest(".card")?.dataset.id, firstCardId);
+  console.log("STEP decisions-close-restores-board");
+
+  byId("decisions-open").dispatchEvent(click);
+  await flush();
+  byId("stale-open").dispatchEvent(click);
+  await flush();
+  check("stale open after switch", byId("stale-view").hidden, false);
+  check("decisions closed by switch", byId("decisions-view").hidden, true);
+  check("board hidden under stale again", board.hidden, true);
+  console.log("STEP decisions-to-stale");
+
+  byId("stale-close").dispatchEvent(click);
+  await flush();
+  check("stale closed", byId("stale-view").hidden, true);
+  check("board back after stale close", board.hidden, false);
+  check("decisions not orphaned after stale close", byId("decisions-view").hidden, true);
+  check("board scrollLeft restored again", board.scrollLeft, 137);
+  check("board scrollTop restored again", board.scrollTop, 42);
+  check("window scroll restored again", (globals.window as { scrollY: number }).scrollY, 55);
+  check("focus back on opening card again", (doc.activeElement as FakeElement | null)?.closest(".card")?.dataset.id, firstCardId);
+  console.log("STEP stale-close-restores-board");
+
+  byId("stale-open").dispatchEvent(click);
+  await flush();
+  check("stale row before refresh", byId("stale-list").querySelectorAll(".stale-open").length, 1);
+  itemsPayload = {
+    ok: true,
+    fetchedAt: T0,
+    items: (itemsPayload.items as Array<Record<string, unknown>>).map((entry) =>
+      entry.id === "itm_stale" ? { ...entry, workers: [runningWorker] } : entry,
+    ),
+  };
+  byId("board-refresh").dispatchEvent(click);
+  await flush();
+  await flush();
+  check("stale count after refresh", byId("stale-count").textContent, "0");
+  if (byId("stale-list").textContent.includes("Forgotten login work")) throw new Error("refreshed live-worker card still in stale list: " + byId("stale-list").textContent);
+  console.log("STEP refresh-recomputes-open-list");
+  console.log("DONE");
+
+} catch (error) {
+  console.error(error instanceof Error ? error.stack : String(error));
+  process.exitCode = 1;
+}
+`;
+describe("stale view through the real client entry", () => {
+  test("stale lifecycle through the real header buttons keeps the board intact on every close", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "stale-wiring-"));
+    try {
+      const driver = join(dir, "driver.ts");
+      const mainPath = join(import.meta.dir, "../src/client/main.ts");
+      await writeFile(driver, driverSource.replace("__MAIN_PATH__", mainPath));
+      const proc = Bun.spawn([process.execPath, driver], {
+        cwd: join(import.meta.dir, ".."),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]);
+      expect(code, stderr || stdout).toBe(0);
+      expect(stdout).toContain("STEP boot stale=1 decisions=1");
+      expect(stdout).toContain("STEP stale-open genuine-only");
+      expect(stdout).toContain("STEP row-opens-details");
+      expect(stdout).toContain("STEP detail-return-to-list");
+      expect(stdout).toContain("STEP days-persist-disable-enable");
+      expect(stdout).toContain("STEP stale-to-decisions");
+      expect(stdout).toContain("STEP decisions-close-restores-board");
+      expect(stdout).toContain("STEP decisions-to-stale");
+      expect(stdout).toContain("STEP stale-close-restores-board");
+      expect(stdout).toContain("STEP refresh-recomputes-open-list");
+      expect(stdout).toContain("DONE");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});

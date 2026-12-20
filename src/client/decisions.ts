@@ -30,6 +30,13 @@ export interface DecisionsConfig {
    * closing can never overwrite settings saved in the meantime.
    */
   setControlsDisabled: (disabled: boolean) => void;
+  /**
+   * Runs when this view is about to open, before the board state is captured, so the
+   * caller can close any other overlay view first. Closing the other view restores
+   * the board through the same path, and this view then captures that restored
+   * state, so the two views can never be open together or orphaned underneath.
+   */
+  onOpen?: () => void;
 }
 
 /**
@@ -43,7 +50,7 @@ export interface DecisionsConfig {
  * missing piece returns a no-op handle, and update failures are caught, so
  * nothing here can break the board's own rendering or refresh.
  */
-export function initDecisions(config: DecisionsConfig): { update: () => void } {
+export function initDecisions(config: DecisionsConfig): { update: () => void; close: () => void } {
   const openButtonEl = document.getElementById("decisions-open") as HTMLButtonElement | null;
   const countEl = document.getElementById("decisions-count") as HTMLElement | null;
   const viewEl = document.getElementById("decisions-view") as HTMLElement | null;
@@ -51,7 +58,7 @@ export function initDecisions(config: DecisionsConfig): { update: () => void } {
   const closeEl = document.getElementById("decisions-close") as HTMLButtonElement | null;
   const detailEl = document.getElementById("detail") as DialogEl | null;
   if (!openButtonEl || !countEl || !viewEl || !listEl || !closeEl) {
-    return { update: () => {} };
+    return { update: () => {}, close: () => {} };
   }
   closeEl.innerHTML = CLOSE_ICON;
 
@@ -181,6 +188,10 @@ export function initDecisions(config: DecisionsConfig): { update: () => void } {
 
   function openView() {
     if (open || !viewEl) return;
+    // Another overlay view may be open: the caller closes it first, which puts
+    // the board back, and only then is the state below captured. Capturing
+    // first would save the hidden board's scrolled-to-top position instead.
+    config.onOpen?.();
     saved = snapshotBoardState(config.captureState());
     open = true;
     config.setControlsDisabled(true);
@@ -229,6 +240,8 @@ export function initDecisions(config: DecisionsConfig): { update: () => void } {
   });
 
   return {
+    /** Closes the view through the same restore path as its close button. No-op when it is not open. */
+    close: closeView,
     /** Refreshes the header count, and the open list when the view is showing. Any failure stays inside this view. */
     update: () => {
       try {

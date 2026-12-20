@@ -1544,6 +1544,9 @@ try {
     getItems: () => items,
     boardEl,
     openItem: (item) => openDetailReadOnly(readOnlyDetail(item, items)),
+    // The overlay views are mutually exclusive: opening Decisions closes Stale
+    // first, through its own restore path, before Decisions captures the board.
+    onOpen: () => staleView?.close(),
     ...boardViewControls(),
   });
 } catch (error) {
@@ -1577,6 +1580,9 @@ try {
       staleDays = days;
       writeLocal(STALE_DAYS_KEY, String(days));
     },
+    // Opening Stale closes Decisions first, through its own restore path,
+    // before Stale captures the board.
+    onOpen: () => decisionsView?.close(),
     ...boardViewControls(),
   });
 } catch (error) {

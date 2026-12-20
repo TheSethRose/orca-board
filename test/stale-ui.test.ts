@@ -25,26 +25,33 @@ const worker = (overrides: Partial<WorkerSummary> = {}): WorkerSummary => ({
   ...overrides,
 });
 
-const item = (overrides: Partial<Item> = {}): Item => ({
-  id: "itm_old",
-  number: 7,
-  title: "Forgotten work",
-  status: "in_progress",
-  owner: "atlas",
-  assignee: null,
-  assigneeKind: null,
-  doneMeans: null,
-  description: null,
-  snoozedUntil: null,
-  changedAt: NOW - 30 * DAY,
-  createdAt: NOW - 40 * DAY,
-  closedAt: null,
-  pr: null,
-  questions: [],
-  wait: null,
-  workers: null,
-  ...overrides,
-});
+const item = (overrides: Partial<Item> = {}): Item => {
+  const card: Item = {
+    id: "itm_old",
+    number: 7,
+    title: "Forgotten work",
+    status: "in_progress",
+    owner: "atlas",
+    assignee: null,
+    assigneeKind: null,
+    doneMeans: null,
+    description: null,
+    snoozedUntil: null,
+    changedAt: NOW - 30 * DAY,
+    createdAt: NOW - 40 * DAY,
+    closedAt: null,
+    pr: null,
+    questions: [],
+    wait: null,
+    workers: null,
+    ...overrides,
+  };
+  // Genuine activity mirrors the change time unless a test says otherwise.
+  if (!("lastActivityAt" in overrides)) {
+    card.lastActivityAt = card.changedAt === 0 ? null : card.changedAt;
+  }
+  return card;
+};
 
 const staleCard = item({ id: "itm_stale", title: "Forgotten work" });
 const snoozedBackCard = item({
@@ -118,33 +125,43 @@ interface Harness {
   disabledCalls: boolean[];
   storage: Map<string, string>;
   days: () => number;
+  /** Order of onOpen and capture calls, so a test can prove onOpen runs first. */
+  events: string[];
+  view: ReturnType<typeof initStale>;
 }
 
 function wire(world: World, items: Item[], storage: Map<string, string>): Harness {
-  const harness: Harness = {
-    opened: [],
-    applied: [],
-    disabledCalls: [],
+  const harness = {
+    opened: [] as Item[],
+    applied: [] as BoardViewSnapshot[],
+    disabledCalls: [] as boolean[],
     storage,
     days: () => parseStaleDays(storage.get(STALE_DAYS_KEY) ?? null),
-  };
+    events: [] as string[],
+    view: undefined as unknown as ReturnType<typeof initStale>,
+  } satisfies Harness;
   const view = initStale({
     getItems: () => items,
     boardEl: world.board as unknown as HTMLElement,
     openItem: (entry) => harness.opened.push(entry),
-    captureState: () => ({
-      bots: ["atlas"],
-      columnSettings: { order: [], hidden: ["done"], hiddenBots: [] },
-      boardScrollLeft: 12,
-      boardScrollTop: 34,
-      windowScrollY: 56,
-      focusedCardId: null,
-    }),
+    onOpen: () => harness.events.push("onOpen"),
+    captureState: () => {
+      harness.events.push("capture");
+      return {
+        bots: ["atlas"],
+        columnSettings: { order: [], hidden: ["done"], hiddenBots: [] },
+        boardScrollLeft: 12,
+        boardScrollTop: 34,
+        windowScrollY: 56,
+        focusedCardId: null,
+      };
+    },
     applyState: (state) => harness.applied.push(state),
     setControlsDisabled: (disabled) => harness.disabledCalls.push(disabled),
     getDays: harness.days,
     setDays: (days) => storage.set(STALE_DAYS_KEY, String(days)),
   });
+  harness.view = view;
   // The board's render calls update on every load; the harness does the same.
   view.update();
   return harness;
@@ -262,6 +279,45 @@ describe("stale view switched off", () => {
     expect(storage.get(STALE_DAYS_KEY)).toBe("7");
     expect(rowIds(world)).toEqual(["itm_stale", "itm_returned"]);
     expect(world.count.textContent).toBe("2");
+  });
+});
+
+describe("stale view creation-only rule and overlay handoff", () => {
+  test("a creation-only old card shows nowhere: no count, no row", () => {
+    const world = makeWorld();
+    const creationOnly = item({
+      id: "itm_created",
+      title: "Made long ago, never touched since",
+      changedAt: NOW - 30 * DAY,
+      createdAt: NOW - 30 * DAY,
+      lastActivityAt: null,
+    });
+    wire(world, [creationOnly, staleCard], new Map());
+    expect(world.count.textContent).toBe("1");
+    click(world.openButton);
+    expect(rowIds(world)).toEqual(["itm_stale"]);
+    expect(world.list.textContent).not.toContain("Made long ago");
+  });
+
+  test("onOpen runs before the board state is captured, so another view closes first", () => {
+    const world = makeWorld();
+    const harness = wire(world, allItems(), new Map());
+    click(world.openButton);
+    expect(harness.events).toEqual(["onOpen", "capture"]);
+  });
+
+  test("the close handle closes through the restore path and is a no-op when closed", () => {
+    const world = makeWorld();
+    const harness = wire(world, allItems(), new Map());
+    harness.view.close();
+    expect(harness.applied).toEqual([]);
+    click(world.openButton);
+    harness.view.close();
+    expect(world.view.hidden).toBe(true);
+    expect(world.board.hidden).toBe(false);
+    expect(harness.disabledCalls).toEqual([true, false]);
+    expect(harness.applied).toHaveLength(1);
+    expect(harness.applied[0]?.windowScrollY).toBe(56);
   });
 });
 

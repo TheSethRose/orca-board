@@ -27,27 +27,36 @@ const worker = (overrides: Partial<WorkerSummary> = {}): WorkerSummary => ({
   ...overrides,
 });
 
-const item = (overrides: Partial<Item> = {}): Item => ({
-  id: "itm_old",
-  number: 1,
-  title: "Old open work",
-  status: "in_progress",
-  owner: "atlas",
-  assignee: null,
-  assigneeKind: null,
-  doneMeans: null,
-  description: null,
-  snoozedUntil: null,
-  // 30 days before `now`; stale at the default 7-day cut-off unless excluded.
-  changedAt: now - 30 * DAY,
-  createdAt: now - 40 * DAY,
-  closedAt: null,
-  pr: null,
-  questions: [],
-  wait: null,
-  workers: null,
-  ...overrides,
-});
+const item = (overrides: Partial<Item> = {}): Item => {
+  const card: Item = {
+    id: "itm_old",
+    number: 1,
+    title: "Old open work",
+    status: "in_progress",
+    owner: "atlas",
+    assignee: null,
+    assigneeKind: null,
+    doneMeans: null,
+    description: null,
+    snoozedUntil: null,
+    // 30 days before `now`; stale at the default 7-day cut-off unless excluded.
+    changedAt: now - 30 * DAY,
+    createdAt: now - 40 * DAY,
+    closedAt: null,
+    pr: null,
+    questions: [],
+    wait: null,
+    workers: null,
+    ...overrides,
+  };
+  // Unless a test says otherwise, the genuine activity time mirrors the change
+  // time, the way a real load carries both. Creation-only tests pass
+  // lastActivityAt: null explicitly.
+  if (!("lastActivityAt" in overrides)) {
+    card.lastActivityAt = card.changedAt === 0 ? null : card.changedAt;
+  }
+  return card;
+};
 
 const activeWait: WaitSummary = {
   text: "Waiting on the deploy",
@@ -257,6 +266,90 @@ describe("stale order", () => {
   });
 });
 
+describe("genuine activity apart from the creation fallback", () => {
+  const pageItem = (fields: Record<string, unknown>) =>
+    parsePage(
+      JSON.stringify({
+        ok: true,
+        result: {
+          items: [
+            {
+              uid: "itm_genuine",
+              number: 1,
+              owner: { name: "atlas" },
+              title: "Activity shapes",
+              status: "in_progress",
+              ...fields,
+            },
+          ],
+        },
+      }),
+    ).items[0];
+
+  test("a creation-only old item is not stale on age alone, though its card time still falls back to creation", () => {
+    const card = pageItem({ createdAt: now - 30 * DAY });
+    expect(card?.changedAt).toBe(now - 30 * DAY);
+    expect(card?.lastActivityAt).toBeNull();
+    expect(card && staleEntries([card], { now, days: 7 })).toEqual([]);
+  });
+
+  test("a past snooze return is genuine evidence for a creation-only card", () => {
+    const card = pageItem({ createdAt: now - 30 * DAY, snoozedUntil: now - 10 * DAY });
+    const entries = card ? staleEntries([card], { now, days: 7 }) : [];
+    expect(ids(entries)).toEqual(["itm_genuine"]);
+    expect(entries[0]?.lastActivityAt).toBe(0);
+    expect(entries[0]?.snoozeReturnUsed).toBe(true);
+    expect(entries[0]?.lastMovementAt).toBe(now - 10 * DAY);
+  });
+
+  test("genuine activity is used even when creation differs from it", () => {
+    const oldActivity = pageItem({ createdAt: now - 2 * DAY, lastActivityAt: now - 20 * DAY });
+    expect(ids(oldActivity ? staleEntries([oldActivity], { now, days: 7 }) : [])).toEqual([
+      "itm_genuine",
+    ]);
+  });
+
+  test("fallback fields cannot resurrect stale after recent genuine activity", () => {
+    const recentActivity = pageItem({
+      createdAt: now - 40 * DAY,
+      updatedAt: now - 30 * DAY,
+      lastActivityAt: now - 2 * DAY,
+    });
+    expect(recentActivity?.lastActivityAt).toBe(now - 2 * DAY);
+    expect(recentActivity && staleEntries([recentActivity], { now, days: 7 })).toEqual([]);
+  });
+
+  test("updatedAt is genuine activity when lastActivityAt is absent or unusable", () => {
+    const recentUpdate = pageItem({
+      createdAt: now - 40 * DAY,
+      lastActivityAt: "not a time",
+      updatedAt: now - 2 * DAY,
+    });
+    expect(recentUpdate?.lastActivityAt).toBe(now - 2 * DAY);
+    expect(recentUpdate && staleEntries([recentUpdate], { now, days: 7 })).toEqual([]);
+
+    const oldUpdate = pageItem({ createdAt: now - 40 * DAY, updatedAt: now - 20 * DAY });
+    expect(oldUpdate?.lastActivityAt).toBe(now - 20 * DAY);
+    expect(ids(oldUpdate ? staleEntries([oldUpdate], { now, days: 7 }) : [])).toEqual([
+      "itm_genuine",
+    ]);
+  });
+
+  test("an item built without a load carries no genuine activity evidence", () => {
+    const card = { ...item({ changedAt: now - 30 * DAY }), lastActivityAt: undefined };
+    expect(staleEntries([card], { now, days: 7 })).toEqual([]);
+  });
+
+  test("a creation-only card built by hand is excluded until real activity exists", () => {
+    const card = item({
+      changedAt: now - 30 * DAY,
+      createdAt: now - 30 * DAY,
+      lastActivityAt: null,
+    });
+    expect(staleEntries([card], { now, days: 7 })).toEqual([]);
+  });
+});
+
 describe("pull request state in the board load", () => {
   const pageWithPrState = (state: unknown) =>
     parsePage(
@@ -310,5 +403,70 @@ describe("pull request state in the board load", () => {
     const merged = pageWithPrState("merged");
     expect(draft && staleEntries([draft], { now, days: 7 })).toEqual([]);
     expect(merged && ids(staleEntries([merged], { now, days: 7 }))).toEqual(["itm_pr"]);
+  });
+
+  const pageWithPrStates = (states: (string | undefined)[]) =>
+    parsePage(
+      JSON.stringify({
+        ok: true,
+        result: {
+          items: [
+            {
+              uid: "itm_prs",
+              number: 2,
+              owner: { name: "atlas" },
+              title: "Work with several PRs",
+              status: "in_progress",
+              lastActivityAt: now - 30 * DAY,
+              links: states.map((state, index) => ({
+                kind: "pr",
+                ref: `pr:acme/web#${12 + index}`,
+                pr: {
+                  number: 12 + index,
+                  url: `https://github.com/acme/web/pull/${12 + index}`,
+                  ...(state === undefined ? {} : { state }),
+                },
+              })),
+            },
+          ],
+        },
+      }),
+    ).items[0];
+
+  test("every linked PR is kept, in reply order, with the first still the card PR", () => {
+    const card = pageWithPrStates(["closed", "open"]);
+    expect(card?.pr?.state).toBe("closed");
+    expect(card?.prs?.map((pr) => pr.state)).toEqual(["closed", "open"]);
+  });
+
+  test("a closed first PR does not hide a later open PR", () => {
+    const card = pageWithPrStates(["closed", "open"]);
+    expect(card && staleEntries([card], { now, days: 7 })).toEqual([]);
+  });
+
+  test("an open first PR still excludes when a later PR is closed", () => {
+    const card = pageWithPrStates(["open", "closed"]);
+    expect(card && staleEntries([card], { now, days: 7 })).toEqual([]);
+  });
+
+  test("a draft later PR excludes beside a merged first PR", () => {
+    const card = pageWithPrStates(["merged", "draft"]);
+    expect(card && staleEntries([card], { now, days: 7 })).toEqual([]);
+  });
+
+  test("all merged or closed PRs together leave the card eligible", () => {
+    const card = pageWithPrStates(["merged", "closed"]);
+    expect(ids(card ? staleEntries([card], { now, days: 7 }) : [])).toEqual(["itm_prs"]);
+  });
+
+  test("a linked PR with no state carried excludes when it is the only PR evidence", () => {
+    const card = pageWithPrStates([undefined]);
+    expect(card?.prs).toEqual([{ number: 12, url: "https://github.com/acme/web/pull/12" }]);
+    expect(card && staleEntries([card], { now, days: 7 })).toEqual([]);
+  });
+
+  test("a no-state PR beside a closed PR still excludes", () => {
+    const card = pageWithPrStates(["closed", undefined]);
+    expect(card && staleEntries([card], { now, days: 7 })).toEqual([]);
   });
 });

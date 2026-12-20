@@ -32,6 +32,13 @@ export interface StaleConfig {
   getDays: () => number;
   /** Stores a new day count chosen in the view. Persistence is the caller's job. */
   setDays: (days: number) => void;
+  /**
+   * Runs when this view is about to open, before the board state is captured, so the
+   * caller can close any other overlay view first. Closing the other view restores
+   * the board through the same path, and this view then captures that restored
+   * state, so the two views can never be open together or orphaned underneath.
+   */
+  onOpen?: () => void;
 }
 
 /**
@@ -46,7 +53,7 @@ export interface StaleConfig {
  * returns a no-op handle, and update failures are caught, so nothing here can break
  * the board's own rendering or refresh.
  */
-export function initStale(config: StaleConfig): { update: () => void } {
+export function initStale(config: StaleConfig): { update: () => void; close: () => void } {
   const openButtonEl = document.getElementById("stale-open") as HTMLButtonElement | null;
   const countEl = document.getElementById("stale-count") as HTMLElement | null;
   const viewEl = document.getElementById("stale-view") as HTMLElement | null;
@@ -55,7 +62,7 @@ export function initStale(config: StaleConfig): { update: () => void } {
   const daysEl = document.getElementById("stale-days") as HTMLInputElement | null;
   const detailEl = document.getElementById("detail") as DialogEl | null;
   if (!openButtonEl || !countEl || !viewEl || !listEl || !closeEl || !daysEl) {
-    return { update: () => {} };
+    return { update: () => {}, close: () => {} };
   }
   closeEl.innerHTML = CLOSE_ICON;
 
@@ -93,9 +100,14 @@ export function initStale(config: StaleConfig): { update: () => void } {
         statusDisplayLabel(item.status),
       ]),
     );
-    const activity = document.createElement("time");
-    setTime(activity, entry.lastActivityAt);
-    meta.append("Last activity ", activity);
+    if (entry.lastActivityAt > 0) {
+      const activity = document.createElement("time");
+      setTime(activity, entry.lastActivityAt);
+      meta.append("Last activity ", activity);
+    } else {
+      // Qualified through a past snooze return alone: say so instead of a time.
+      meta.append("Last activity unknown");
+    }
     if (entry.snoozeReturnUsed && entry.snoozeReturnAt !== null) {
       meta.append(
         el("span", { className: "stale-return" }, [
@@ -169,6 +181,10 @@ export function initStale(config: StaleConfig): { update: () => void } {
 
   function openView() {
     if (open || !viewEl) return;
+    // Another overlay view may be open: the caller closes it first, which puts
+    // the board back, and only then is the state below captured. Capturing
+    // first would save the hidden board's scrolled-to-top position instead.
+    config.onOpen?.();
     saved = snapshotBoardState(config.captureState());
     open = true;
     config.setControlsDisabled(true);
@@ -230,6 +246,8 @@ export function initStale(config: StaleConfig): { update: () => void } {
   });
 
   return {
+    /** Closes the view through the same restore path as its close button. No-op when it is not open. */
+    close: closeView,
     /** Refreshes the header count, and the open list when the view is showing. Any failure stays inside this view. */
     update: () => {
       try {
