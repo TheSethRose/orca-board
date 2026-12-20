@@ -17,6 +17,7 @@ import {
   moveColumnKey,
   parseColumnOrder,
   parseDoneClear,
+  setBotHidden,
   setColumnHidden,
 } from "../board";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
@@ -45,6 +46,9 @@ const filterEl = document.getElementById("bot-filter") as HTMLElement & { value:
 const columnsButtonEl = document.getElementById("columns-open") as HTMLButtonElement;
 const columnsPanelEl = document.getElementById("columns-panel") as HTMLElement;
 const columnsListEl = document.getElementById("columns-list") as HTMLElement;
+const hideBotsButtonEl = document.getElementById("hide-bots-open") as HTMLButtonElement;
+const hideBotsPanelEl = document.getElementById("hide-bots-panel") as HTMLElement;
+const hideBotsListEl = document.getElementById("hide-bots-list") as HTMLElement;
 
 let items: Item[] = [];
 let loadedAt: number | null = null;
@@ -52,6 +56,8 @@ let failedAt: number | null = null;
 let bots = initialBots(location.search, readLocal(BOTS_KEY));
 /** The bots the chips show as chosen: `bots` minus names no item has. Empty means All. */
 let shownBots = bots;
+/** Every bot that owned a visible item at the last render, for the Hide bots picker. */
+let knownBots: string[] = [];
 
 /** The stored Clear state, or null when Done was never cleared (or storage is invalid). */
 let doneClear: DoneClearState | null = parseDoneClear(readLocal(DONE_CLEARED_KEY), Date.now());
@@ -321,6 +327,7 @@ function renderColumns() {
   const spot = focusSpot();
   const before = document.activeElement;
   const board = buildBoard(items, { now: Date.now(), bots, doneClear, columnSettings });
+  knownBots = board.bots;
   renderChips(board.bots, board.selected);
   const sections: HTMLElement[] = [];
   for (const column of board.columns) {
@@ -571,6 +578,7 @@ function closeColumnsPicker(returnFocus: boolean) {
 }
 
 function openColumnsPicker() {
+  closeHideBotsPicker(false);
   renderColumnsPicker();
   const rect = columnsButtonEl.getBoundingClientRect();
   columnsPanelEl.style.top = `${rect.bottom + 8}px`;
@@ -590,11 +598,62 @@ columnsPanelEl.addEventListener("keydown", (event) => {
   closeColumnsPicker(true);
 });
 
-document.addEventListener("pointerdown", (event) => {
-  if (columnsPanelEl.hidden) return;
-  const target = event.target as HTMLElement;
-  if (target.closest("#columns-panel") || target.closest("#columns-open")) return;
+/** Rebuilds the Hide bots picker list from every known bot, checked means hidden. */
+function renderHideBotsPicker() {
+  hideBotsListEl.replaceChildren(
+    ...knownBots.map((name) => {
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = columnSettings.hiddenBots.includes(name);
+      input.addEventListener("change", () => {
+        saveColumnSettings(setBotHidden(columnSettings, name, input.checked));
+      });
+      return el("label", { className: "column-choice" }, [input, el("span", {}, [name])]);
+    }),
+  );
+}
+
+function closeHideBotsPicker(returnFocus: boolean) {
+  if (hideBotsPanelEl.hidden) return;
+  hideBotsPanelEl.hidden = true;
+  if (returnFocus) hideBotsButtonEl.focus();
+}
+
+function openHideBotsPicker() {
   closeColumnsPicker(false);
+  renderHideBotsPicker();
+  const rect = hideBotsButtonEl.getBoundingClientRect();
+  hideBotsPanelEl.style.top = `${rect.bottom + 8}px`;
+  hideBotsPanelEl.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
+  hideBotsPanelEl.hidden = false;
+  hideBotsListEl.querySelector<HTMLInputElement>('input[type="checkbox"]')?.focus();
+}
+
+hideBotsButtonEl.addEventListener("click", () => {
+  if (hideBotsPanelEl.hidden) openHideBotsPicker();
+  else closeHideBotsPicker(true);
+});
+
+hideBotsPanelEl.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  closeHideBotsPicker(true);
+});
+
+document.addEventListener("pointerdown", (event) => {
+  const target = event.target as HTMLElement;
+  if (
+    !columnsPanelEl.hidden &&
+    !target.closest("#columns-panel") &&
+    !target.closest("#columns-open")
+  )
+    closeColumnsPicker(false);
+  if (
+    !hideBotsPanelEl.hidden &&
+    !target.closest("#hide-bots-panel") &&
+    !target.closest("#hide-bots-open")
+  )
+    closeHideBotsPicker(false);
 });
 
 function clearDropIndicator() {

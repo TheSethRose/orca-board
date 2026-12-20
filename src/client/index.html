@@ -15,12 +15,17 @@
         <ui-toggle value="*"><button type="button" class="chip">All</button></ui-toggle>
       </ui-toggle-group>
       <button type="button" class="button-secondary" id="columns-open">Columns</button>
+      <button type="button" class="button-secondary" id="hide-bots-open">Hide bots</button>
       <button type="button" class="new-card-button" id="new-card-open">New card</button>
       <p class="updated" id="updated" aria-live="off"></p>
     </header>
     <div class="columns-panel" id="columns-panel" hidden>
       <h2 class="columns-panel-title">Columns</h2>
       <div class="columns-list" id="columns-list"></div>
+    </div>
+    <div class="columns-panel" id="hide-bots-panel" hidden>
+      <h2 class="columns-panel-title">Hide bots</h2>
+      <div class="columns-list" id="hide-bots-list"></div>
     </div>
     <div class="alert" id="alert" role="alert" hidden></div>
     <p class="notice" id="notice" role="status" hidden></p>

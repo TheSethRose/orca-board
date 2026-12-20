@@ -298,10 +298,11 @@ export function moveColumnKey(keys: readonly string[], key: string, insertIndex:
   return without;
 }
 
-/** The one saved column settings value: the arranged order (hidden columns included) and the hidden columns. */
+/** The one saved settings value: the arranged column order (hidden columns included), the hidden columns, and the hidden bots. */
 export interface ColumnSettings {
   order: string[];
   hidden: string[];
+  hiddenBots: string[];
 }
 
 /** The usable ids in a stored list field: non-empty strings only, first place kept for repeats. */
@@ -331,7 +332,11 @@ export function parseColumnSettings(value: string | null): ColumnSettings | null
     return null;
   }
   if (!isObject(data)) return null;
-  return { order: cleanIdList(data.order), hidden: cleanIdList(data.hidden) };
+  return {
+    order: cleanIdList(data.order),
+    hidden: cleanIdList(data.hidden),
+    hiddenBots: cleanIdList(data.hiddenBots),
+  };
 }
 
 /**
@@ -343,9 +348,12 @@ export function initialColumnSettings(
   stored: string | null,
   legacyStored: string | null,
 ): ColumnSettings {
-  if (stored !== null) return parseColumnSettings(stored) ?? { order: [], hidden: [] };
+  if (stored !== null)
+    return parseColumnSettings(stored) ?? { order: [], hidden: [], hiddenBots: [] };
   const legacy = parseColumnOrder(legacyStored);
-  return legacy ? { order: legacy, hidden: [] } : { order: [], hidden: [] };
+  return legacy
+    ? { order: legacy, hidden: [], hiddenBots: [] }
+    : { order: [], hidden: [], hiddenBots: [] };
 }
 
 /**
@@ -366,11 +374,37 @@ export function setColumnHidden(
   key: string,
   hidden: boolean,
 ): ColumnSettings {
-  const base = settings ?? { order: [], hidden: [] };
+  const base = settings ?? { order: [], hidden: [], hiddenBots: [] };
   const ids = new Set(base.hidden);
   if (hidden) ids.add(key);
   else ids.delete(key);
-  return { order: [...base.order], hidden: [...ids] };
+  return { order: [...base.order], hidden: [...ids], hiddenBots: [...base.hiddenBots] };
+}
+
+/**
+ * The settings with one bot hidden or shown. Names with no current bot stay in the list,
+ * so a bot that is away for now keeps its choice when it comes back.
+ */
+export function setBotHidden(
+  settings: ColumnSettings | null,
+  name: string,
+  hidden: boolean,
+): ColumnSettings {
+  const base = settings ?? { order: [], hidden: [], hiddenBots: [] };
+  const names = new Set(base.hiddenBots);
+  if (hidden) names.add(name);
+  else names.delete(name);
+  return { order: [...base.order], hidden: [...base.hidden], hiddenBots: [...names] };
+}
+
+/** The items whose owning bot is not hidden. Names with no current bot simply match nothing. */
+export function excludeHiddenBots<T extends { owner: string }>(
+  items: readonly T[],
+  settings: ColumnSettings | null,
+): T[] {
+  if (!settings?.hiddenBots.length) return [...items];
+  const hidden = new Set(settings.hiddenBots);
+  return items.filter((item) => !hidden.has(item.owner));
 }
 
 export const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -491,7 +525,11 @@ export function buildBoard(
   });
   const bots = [...new Set(visible.map((item) => item.owner))].sort((a, b) => a.localeCompare(b));
   const selected = bots.filter((name) => options.bots?.includes(name));
-  const shown = selected.length ? visible.filter((item) => selected.includes(item.owner)) : visible;
+  const picked = selected.length
+    ? visible.filter((item) => selected.includes(item.owner))
+    : visible;
+  // The pick-to-show choice applies first; hidden bots are then taken out even when picked.
+  const shown = excludeHiddenBots(picked, options.columnSettings ?? null);
   const byKey = new Map<ColumnKey, Column>(
     COLUMNS.map(({ key, title }) => [
       key,

@@ -2,11 +2,14 @@ import { describe, expect, test } from "bun:test";
 import {
   buildBoard,
   COLUMNS,
+  excludeHiddenBots,
+  type Item,
   initialColumnSettings,
   moveColumnKey,
   orderedColumnKeys,
   parseColumnOrder,
   parseColumnSettings,
+  setBotHidden,
   setColumnHidden,
   visibleColumnKeys,
 } from "../src/board";
@@ -187,24 +190,27 @@ describe("parseColumnSettings", () => {
     expect(parseColumnSettings('{"order":["done"],"hidden":["waiting"]}')).toEqual({
       order: ["done"],
       hidden: ["waiting"],
+      hiddenBots: [],
     });
   });
 
   test("reads missing fields as empty lists", () => {
-    expect(parseColumnSettings("{}")).toEqual({ order: [], hidden: [] });
+    expect(parseColumnSettings("{}")).toEqual({ order: [], hidden: [], hiddenBots: [] });
     expect(parseColumnSettings('{"hidden":["done"]}')).toEqual({
       order: [],
       hidden: ["done"],
+      hiddenBots: [],
     });
   });
 
   test("keeps valid entries and drops unusable ones, field by field", () => {
     expect(
       parseColumnSettings('{"order":["done",7,null,"planned","done"," "],"hidden":"waiting"}'),
-    ).toEqual({ order: ["done", "planned"], hidden: [] });
+    ).toEqual({ order: ["done", "planned"], hidden: [], hiddenBots: [] });
     expect(parseColumnSettings('{"order":"done","hidden":["waiting",7,"waiting"]}')).toEqual({
       order: [],
       hidden: ["waiting"],
+      hiddenBots: [],
     });
   });
 
@@ -222,14 +228,19 @@ describe("parseColumnSettings", () => {
 
 describe("initialColumnSettings", () => {
   test("with nothing stored gives defaults", () => {
-    expect(initialColumnSettings(null, null)).toEqual({ order: [], hidden: [] });
-    expect(initialColumnSettings(null, "not json")).toEqual({ order: [], hidden: [] });
+    expect(initialColumnSettings(null, null)).toEqual({ order: [], hidden: [], hiddenBots: [] });
+    expect(initialColumnSettings(null, "not json")).toEqual({
+      order: [],
+      hidden: [],
+      hiddenBots: [],
+    });
   });
 
   test("folds an older order-only value into the shared shape", () => {
     expect(initialColumnSettings(null, '["planned","needs_you"]')).toEqual({
       order: ["planned", "needs_you"],
       hidden: [],
+      hiddenBots: [],
     });
   });
 
@@ -238,6 +249,7 @@ describe("initialColumnSettings", () => {
       {
         order: ["done"],
         hidden: ["waiting"],
+        hiddenBots: [],
       },
     );
   });
@@ -246,13 +258,14 @@ describe("initialColumnSettings", () => {
     expect(initialColumnSettings("not json", '["planned"]')).toEqual({
       order: [],
       hidden: [],
+      hiddenBots: [],
     });
   });
 });
 
 describe("visibleColumnKeys and setColumnHidden", () => {
   test("applies the saved order among the visible columns and excludes hidden ones", () => {
-    const settings = { order: ["done", "needs_you"], hidden: ["needs_you"] };
+    const settings = { order: ["done", "needs_you"], hidden: ["needs_you"], hiddenBots: [] };
     expect(visibleColumnKeys(DEFAULT_KEYS, settings)).toEqual([
       "done",
       "in_progress",
@@ -262,7 +275,7 @@ describe("visibleColumnKeys and setColumnHidden", () => {
   });
 
   test("a hidden column keeps its saved place when shown again", () => {
-    const hiddenDone = { order: ["done", "needs_you"], hidden: ["done"] };
+    const hiddenDone = { order: ["done", "needs_you"], hidden: ["done"], hiddenBots: [] };
     expect(visibleColumnKeys(DEFAULT_KEYS, hiddenDone)).toEqual([
       "needs_you",
       "in_progress",
@@ -281,7 +294,7 @@ describe("visibleColumnKeys and setColumnHidden", () => {
 
   test("a new column not in the saved order is visible at the end", () => {
     const defaults = [...DEFAULT_KEYS, "review"];
-    const settings = { order: ["done"], hidden: ["done"] };
+    const settings = { order: ["done"], hidden: ["done"], hiddenBots: [] };
     expect(visibleColumnKeys(defaults, settings)).toEqual([
       "needs_you",
       "in_progress",
@@ -303,22 +316,24 @@ describe("visibleColumnKeys and setColumnHidden", () => {
     const settings = {
       order: [...DEFAULT_KEYS],
       hidden: [...DEFAULT_KEYS],
+      hiddenBots: [],
     };
     expect(visibleColumnKeys(DEFAULT_KEYS, settings)).toEqual([]);
   });
 
   test("hiding twice keeps one entry, showing a shown column changes nothing", () => {
     const once = setColumnHidden(null, "done", true);
-    expect(once).toEqual({ order: [], hidden: ["done"] });
+    expect(once).toEqual({ order: [], hidden: ["done"], hiddenBots: [] });
     expect(setColumnHidden(once, "done", true)).toEqual(once);
     expect(setColumnHidden(once, "waiting", false)).toEqual(once);
   });
 
   test("hiding does not change the saved order", () => {
-    const settings = { order: ["done", "needs_you"], hidden: [] as string[] };
+    const settings = { order: ["done", "needs_you"], hidden: [] as string[], hiddenBots: [] };
     expect(setColumnHidden(settings, "planned", true)).toEqual({
       order: ["done", "needs_you"],
       hidden: ["planned"],
+      hiddenBots: [],
     });
   });
 
@@ -335,7 +350,7 @@ describe("buildBoard with saved column settings", () => {
   test("shows the columns in the saved order", () => {
     const board = buildBoard([], {
       now,
-      columnSettings: { order: ["done", "needs_you"], hidden: [] },
+      columnSettings: { order: ["done", "needs_you"], hidden: [], hiddenBots: [] },
     });
     expect(titles(board)).toEqual(["Done", "Needs you", "In progress", "Waiting", "Planned"]);
   });
@@ -343,7 +358,7 @@ describe("buildBoard with saved column settings", () => {
   test("a saved id with no column is ignored and the rest still apply", () => {
     const board = buildBoard([], {
       now,
-      columnSettings: { order: ["ghost", "planned"], hidden: [] },
+      columnSettings: { order: ["ghost", "planned"], hidden: [], hiddenBots: [] },
     });
     expect(titles(board)).toEqual(["Planned", "Needs you", "In progress", "Waiting", "Done"]);
   });
@@ -351,7 +366,11 @@ describe("buildBoard with saved column settings", () => {
   test("hidden columns are not rendered and the rest keep their saved order", () => {
     const board = buildBoard([], {
       now,
-      columnSettings: { order: ["done", "needs_you"], hidden: ["needs_you", "done"] },
+      columnSettings: {
+        order: ["done", "needs_you"],
+        hidden: ["needs_you", "done"],
+        hiddenBots: [],
+      },
     });
     expect(titles(board)).toEqual(["In progress", "Waiting", "Planned"]);
   });
@@ -362,5 +381,126 @@ describe("buildBoard with saved column settings", () => {
       columnSettings: parseColumnSettings('{"order":"done","hidden":7}'),
     });
     expect(titles(board)).toEqual(["Needs you", "In progress", "Waiting", "Planned", "Done"]);
+  });
+});
+
+describe("hidden bots in the shared settings", () => {
+  const now = 100 * 86_400_000;
+  const botItem = (id: string, owner: string, status: Item["status"] = "in_progress"): Item => ({
+    id,
+    number: null,
+    title: id,
+    status,
+    owner,
+    assignee: null,
+    doneMeans: null,
+    changedAt: now,
+    closedAt: null,
+    pr: null,
+    question: null,
+  });
+  const botItems = [
+    botItem("a", "atlas"),
+    botItem("e", "ember"),
+    botItem("n", "nova", "waiting"),
+    botItem("q", "quill"),
+  ];
+  const ownersShown = (board: ReturnType<typeof buildBoard>) =>
+    [...new Set(board.columns.flatMap((column) => column.items.map((item) => item.owner)))].sort();
+
+  test("reads hidden bots, drops unusable entries and repeats, keeps unknown names", () => {
+    expect(parseColumnSettings('{"hiddenBots":["ember","nova","ember",7,"ghost"," "]}')).toEqual({
+      order: [],
+      hidden: [],
+      hiddenBots: ["ember", "nova", "ghost"],
+    });
+    expect(parseColumnSettings('{"hiddenBots":"ember"}')).toEqual({
+      order: [],
+      hidden: [],
+      hiddenBots: [],
+    });
+    expect(parseColumnSettings('{"order":["done"]}')).toEqual({
+      order: ["done"],
+      hidden: [],
+      hiddenBots: [],
+    });
+  });
+
+  test("an older settings value with no hidden bots reads as none hidden", () => {
+    expect(parseColumnSettings('{"order":["done"],"hidden":["waiting"]}')).toEqual({
+      order: ["done"],
+      hidden: ["waiting"],
+      hiddenBots: [],
+    });
+    expect(initialColumnSettings(null, '["planned"]')).toEqual({
+      order: ["planned"],
+      hidden: [],
+      hiddenBots: [],
+    });
+  });
+
+  test("hiding and showing a bot toggles only its entry and keeps unknown names", () => {
+    const base = { order: ["done"], hidden: ["waiting"], hiddenBots: ["ghost"] };
+    const hiddenEmber = setBotHidden(base, "ember", true);
+    expect(hiddenEmber).toEqual({
+      order: ["done"],
+      hidden: ["waiting"],
+      hiddenBots: ["ghost", "ember"],
+    });
+    expect(setBotHidden(hiddenEmber, "ember", true)).toEqual(hiddenEmber);
+    expect(setBotHidden(hiddenEmber, "ember", false)).toEqual(base);
+    // The picker state comes straight from this list.
+    expect(hiddenEmber.hiddenBots.includes("ember")).toBe(true);
+    expect(base.hiddenBots.includes("ember")).toBe(false);
+  });
+
+  test("a selected and hidden bot stays hidden, and the selection itself is unchanged", () => {
+    const board = buildBoard(botItems, {
+      now,
+      bots: ["ember", "nova"],
+      columnSettings: setBotHidden(null, "ember", true),
+    });
+    expect(board.selected).toEqual(["ember", "nova"]);
+    expect(board.bots).toEqual(["atlas", "ember", "nova", "quill"]);
+    expect(ownersShown(board)).toEqual(["nova"]);
+  });
+
+  test("with no selection every bot shows except the hidden ones", () => {
+    const board = buildBoard(botItems, {
+      now,
+      columnSettings: { order: [], hidden: [], hiddenBots: ["ember", "nova"] },
+    });
+    expect(ownersShown(board)).toEqual(["atlas", "quill"]);
+  });
+
+  test("a selection with nothing hidden still works as before", () => {
+    const board = buildBoard(botItems, {
+      now,
+      bots: ["nova"],
+      columnSettings: { order: [], hidden: [], hiddenBots: [] },
+    });
+    expect(ownersShown(board)).toEqual(["nova"]);
+  });
+
+  test("a hidden name with no current bot matches nothing and stays stored", () => {
+    const settings = { order: [], hidden: [], hiddenBots: ["ghost"] };
+    expect(excludeHiddenBots(botItems, settings).map((item) => item.id)).toEqual([
+      "a",
+      "e",
+      "n",
+      "q",
+    ]);
+    expect(settings.hiddenBots).toEqual(["ghost"]);
+    const board = buildBoard(botItems, { now, columnSettings: settings });
+    expect(ownersShown(board)).toEqual(["atlas", "ember", "nova", "quill"]);
+  });
+
+  test("hidden bots come out of every column, counts included", () => {
+    const board = buildBoard(botItems, {
+      now,
+      columnSettings: { order: [], hidden: [], hiddenBots: ["ember"] },
+    });
+    const counts = Object.fromEntries(board.columns.map((c) => [c.key, c.items.length]));
+    expect(counts).toEqual({ needs_you: 0, in_progress: 2, waiting: 1, planned: 0, done: 0 });
   });
 });
