@@ -376,6 +376,14 @@ button {
     border-radius: 999px;
   }
 
+  /* Desktop search box is exactly the 32px control height: border-box puts the
+     1px borders and 5px block padding inside it, leaving 20px for the 13px
+     text line (13 x 1.45 = 18.85px), so nothing clips. */
+  .search-input {
+    height: 32px;
+    padding-block: 5px;
+  }
+
   .updated {
     font-size: var(--text-caption);
   }
@@ -2484,6 +2492,7 @@ button {
     order: 3;
     flex: 1 1 100%;
     min-width: 0;
+    max-width: none;
     margin-right: 0;
   }
 
@@ -2567,6 +2576,17 @@ button {
   .view-group,
   .view-menu {
     display: contents;
+  }
+
+  /* The hidden attribute must not hide the phone row: the menu items render
+     inline in the controls row exactly as they did before the View menu. */
+  .view-menu[hidden] {
+    display: contents;
+  }
+
+  /* No Messages badge on phones; the button keeps its item 75 width. */
+  .messages-count {
+    display: none;
   }
 
   .bar-controls .view-menu-item {

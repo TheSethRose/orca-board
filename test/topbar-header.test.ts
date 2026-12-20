@@ -328,15 +328,31 @@ describe("view menu behavior", () => {
     expect(doc.activeElement).toBe(button);
   });
 
-  test("an outside press closes without stealing focus", () => {
+  test("a press on blank space closes and returns focus to the View button", () => {
     const { button, menu, items } = setup();
-    const second = items[1] as FakeElement;
     button.dispatchEvent(clickEvent());
-    second.focus();
+    (items[1] as FakeElement).focus();
     const outside = mk("div");
     doc.dispatchEvent({ type: "pointerdown", target: outside });
     expect(menu.hidden).toBe(true);
-    expect(doc.activeElement).toBe(second);
+    // The browser drops focus to the body on the press itself; the menu puts
+    // it back on the View button when the press completes.
+    doc.dispatchEvent({ type: "pointerup", target: outside });
+    expect(doc.activeElement).toBe(button);
+  });
+
+  test("a press on another control closes without stealing its focus", () => {
+    const { button, menu } = setup();
+    const other = mk("button");
+    button.dispatchEvent(clickEvent());
+    other.focus();
+    // Native presses focus the landed control themselves; the menu close
+    // must leave that focus where the press put it, press-up included.
+    doc.dispatchEvent({ type: "pointerdown", target: other });
+    doc.dispatchEvent({ type: "pointerup", target: other });
+    expect(menu.hidden).toBe(true);
+    expect(doc.activeElement).toBe(other);
+    expect(doc.activeElement).not.toBe(button);
   });
 
   test("picking an item closes the menu and leaves focus in the picker", () => {

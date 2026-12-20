@@ -1592,7 +1592,8 @@ function setViewControlsDisabled(disabled: boolean) {
   }
   columnsButtonEl.disabled = disabled;
   hideBotsButtonEl.disabled = disabled;
-  if (viewButtonEl) viewButtonEl.disabled = disabled;
+  // The View button stays enabled while a peer overlay is open, so opening it
+  // closes the peer through the shared hook instead of forcing close-first.
   if (disabled) {
     for (const picker of pickers) picker.close(false);
     viewMenu?.close(false);

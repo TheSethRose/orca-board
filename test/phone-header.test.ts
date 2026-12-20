@@ -82,9 +82,19 @@ describe("phone header markup", () => {
 });
 
 describe("phone header rows at the 760px breakpoint", () => {
-  test("search is usable full width on the first screen", () => {
+  test("search is usable full width on the first screen, with no desktop width cap", () => {
     expect(ruleBody(phoneCss, ".bar-top .search")).toContain("flex: 1 1 100%");
     expect(ruleBody(phoneCss, ".bar-top .search")).toContain("min-width: 0");
+    expect(ruleBody(phoneCss, ".bar-top .search")).toContain("max-width: none");
+  });
+
+  test("the View menu items render inline in the phone controls row", () => {
+    // The hidden attribute must not win over the phone layout, or Columns,
+    // Hide bots and Snoozed would have no rendered box on phones.
+    expect(ruleBody(phoneCss, ".view-menu[hidden]")).toContain("display: contents");
+    expect(ruleBody(phoneCss, ".bar-controls .view-menu-item")).toContain("flex: none");
+    // The Messages count badge stays off phones so the button keeps its width.
+    expect(ruleBody(phoneCss, ".messages-count")).toContain("display: none");
   });
 
   test("controls form one sideways-scrolling row with no wrapping", () => {

@@ -53,17 +53,32 @@ export function createViewMenu(config: {
     event.preventDefault();
     viewMenu.close(true);
   });
+  // A press outside on blank space drops focus to the body by default, so the
+  // View button takes it back on the matching press-up, after that default
+  // has run. A press on another usable control keeps its own focus instead.
+  let focusViewOnUp = false;
   document.addEventListener(
     "pointerdown",
     (event) => {
       if (config.menu.hidden) return;
       const target = event.target as Node;
-      if (!config.menu.contains(target) && !config.button.contains(target)) {
-        viewMenu.close(false);
-      }
+      if (config.menu.contains(target) || config.button.contains(target)) return;
+      viewMenu.close(false);
+      const origin = target as HTMLElement;
+      const control = ["button", "a", "input", "select", "textarea"].reduce<HTMLElement | null>(
+        (found, tag) => found ?? origin.closest?.(tag) ?? null,
+        null,
+      );
+      const usable = control !== null && !(control as HTMLButtonElement).disabled;
+      focusViewOnUp = !usable && !origin.closest?.("[tabindex]");
     },
     true,
   );
+  document.addEventListener("pointerup", () => {
+    if (!focusViewOnUp) return;
+    focusViewOnUp = false;
+    config.button.focus();
+  });
 
   return viewMenu;
 }
