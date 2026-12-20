@@ -42,6 +42,7 @@ import {
   type HistoryPagingInfo,
   initialHistoryUrl,
   mergeOlderEntries,
+  mergeRefreshedEntries,
   olderHistoryUrl,
   pagingInfoOf,
   scrollTopForAnchor,
@@ -408,7 +409,7 @@ async function refreshWorkersWhenLanded(id: string): Promise<void> {
       item = null;
     }
     if (current !== id || item === null) return;
-    const existing = bodyEl.querySelector(".workers-section");
+    const existing = bodyEl().querySelector(".workers-section");
     const rebuilt = workersSection(item);
     if (existing && rebuilt) {
       const active = document.activeElement as HTMLElement | null;
@@ -421,7 +422,7 @@ async function refreshWorkersWhenLanded(id: string): Promise<void> {
         next?.focus({ preventScroll: true });
       }
     } else if (rebuilt && !existing) {
-      bodyEl.append(rebuilt);
+      bodyEl().append(rebuilt);
     } else if (!rebuilt) {
       existing?.remove();
     }
@@ -1101,7 +1102,6 @@ async function loadOlderHistory(itemId: string) {
     paging.hasMore = info?.hasMore === true;
     paging.nextCursor = info?.hasMore ? info.nextCursor : null;
     measureComments();
-    restoreScrollAnchor(section, anchor);
     if (!paging.hasMore || !paging.nextCursor || (!added.length && paging.nextCursor === cursor)) {
       paging.hasMore = false;
       paging.nextCursor = null;
@@ -1110,6 +1110,10 @@ async function loadOlderHistory(itemId: string) {
       paintLoadOlderAffordance(affordance, "ready");
       if (hadFocus) affordance.button.focus({ preventScroll: true });
     }
+    // Restore only after the affordance settles: removing it above the rows
+    // shifts every row up, so restoring first would leave the anchor one
+    // control-height away from where the reader was.
+    restoreScrollAnchor(section, anchor);
   } catch {
     if (current !== itemId || historyPaging !== paging) return;
     paging.loading = false;
@@ -1138,18 +1142,28 @@ function historySection(item: ItemDetail, paging?: HistoryPagingInfo | null): HT
 
 /**
  * Re-reads the open item and swaps only its History section, so new attachments appear
- * without a reload and without touching the answer box or its draft. The board behind
- * refreshes through the same callback an answer uses.
+ * without a reload and without touching the answer box or its draft. Older pages already
+ * loaded stay loaded behind the refreshed newest page, with their cursor and the reading
+ * position kept. The board behind refreshes through the same callback an answer uses.
  */
 async function refreshHistory(id: string, onAnswered?: () => void) {
+  const pagingBefore =
+    historyPaging && historyPaging.itemId === id
+      ? { hasMore: historyPaging.hasMore, nextCursor: historyPaging.nextCursor }
+      : null;
+  const sectionBefore = bodyEl().querySelector<HTMLElement>(".history-section");
+  const anchor = sectionBefore ? captureScrollAnchor(sectionBefore) : null;
   try {
     const response = await fetch(initialHistoryUrl(id), { cache: "no-store" });
     const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
     if (current !== id || !body?.ok) return;
-    const pagingInfo = pagingInfoOf(body.hasMore, body.nextCursor);
-    setHistoryPaging(body.item.id, pagingInfo);
-    loadedHistory = [...body.item.history];
-    const rebuilt = historySection(body.item, pagingInfo);
+    // The refresh only adds newer events, so the cursor into older pages is
+    // still the right one: older rows already loaded stay behind it.
+    const info = pagingBefore ?? pagingInfoOf(body.hasMore, body.nextCursor);
+    const merged = mergeRefreshedEntries(loadedHistory, body.item.history);
+    loadedHistory = merged;
+    setHistoryPaging(body.item.id, info);
+    const rebuilt = historySection({ ...body.item, history: merged }, info);
     const existing = bodyEl().querySelector(".history-section");
     if (existing && rebuilt) existing.replaceWith(rebuilt);
     else if (rebuilt) bodyEl().append(rebuilt);
@@ -1157,6 +1171,7 @@ async function refreshHistory(id: string, onAnswered?: () => void) {
     // The rebuilt history carries fresh comment rows: clamp long ones like a full load.
     measureComments();
     wireCommentResize();
+    restoreScrollAnchor(bodyEl(), anchor);
     titleEl().textContent = body.item.title;
     // Still viewing this item: the refreshed history is seen, so it clears the card's dot.
     recordViewedDetail(body.item);

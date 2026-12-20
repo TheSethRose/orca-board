@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import {
   initialHistoryUrl,
   mergeOlderEntries,
+  mergeRefreshedEntries,
   olderHistoryUrl,
   pagingInfoOf,
   scrollTopForAnchor,
@@ -56,6 +57,9 @@ globals.getComputedStyle = () => ({ lineHeight: "21px", fontSize: "15px" });
 globals.HTMLElement = class {};
 
 const ROW_H = 50;
+// The Load older control sits above the rows: while it is in the section it
+// pushes every row down by this much, and removing it lifts them back up.
+const AFFORDANCE_H = 40;
 function fakeRect(this: FakeElement) {
   const scrollTop = bodyEl.scrollTop || 0;
   if (this === body) {
@@ -65,7 +69,8 @@ function fakeRect(this: FakeElement) {
     ? this.parentNode.children.filter((child) => child.tagName === "LI")
     : [];
   const index = siblings.indexOf(this);
-  const top = (index < 0 ? 0 : index * ROW_H) - scrollTop;
+  let top = (index < 0 ? 0 : index * ROW_H) - scrollTop;
+  if (index >= 0 && body.querySelector(".history-load-older")) top += AFFORDANCE_H;
   return { top, bottom: top + ROW_H, left: 0, right: 0, width: 0, height: ROW_H };
 }
 (FakeElement.prototype as unknown as Record<string, unknown>).getBoundingClientRect = fakeRect;
@@ -162,6 +167,10 @@ function click(element: FakeElement) {
   element.dispatchEvent({ type: "click", preventDefault() {}, stopPropagation() {} });
 }
 
+/** An element property (href, src) as the builder set it, for route assertions. */
+const prop = (element: FakeElement, name: string): string =>
+  String((element as unknown as Record<string, unknown>)[name] ?? "");
+
 describe("history paging helpers", () => {
   test("pagingInfoOf reads paging fields and leaves full-history replies alone", () => {
     expect(pagingInfoOf(true, "hist-32")).toEqual({ hasMore: true, nextCursor: "hist-32" });
@@ -199,6 +208,29 @@ describe("history paging helpers", () => {
     expect(merged.map((e) => e.id)).toEqual(["hist-1", "hist-2", "hist-3", "hist-4", "hist-5"]);
   });
 
+  test("mergeRefreshedEntries keeps older loaded pages and takes refreshed copies", () => {
+    const entry = (id: string, text = id): HistoryEntry => ({
+      id,
+      kind: "comment",
+      author: "atlas",
+      authorKind: "bot",
+      at: 0,
+      text,
+    });
+    const merged = mergeRefreshedEntries(
+      [entry("hist-1"), entry("hist-2"), entry("hist-3"), entry("hist-4")],
+      [entry("hist-3", "fresh"), entry("hist-4"), entry("hist-5")],
+    );
+    expect(merged.map((candidate) => candidate.id)).toEqual([
+      "hist-1",
+      "hist-2",
+      "hist-3",
+      "hist-4",
+      "hist-5",
+    ]);
+    expect(merged[2]?.text).toBe("fresh");
+  });
+
   test("scrollTopForAnchor moves the scroll position by the anchor shift", () => {
     expect(scrollTopForAnchor(210, 1000, 1000)).toBe(210);
     expect(scrollTopForAnchor(210, 1000, 1500)).toBe(710);
@@ -233,6 +265,27 @@ describe("load older in the open details", () => {
     expect(findByClass(body, "history-load-older")).toBeNull();
     const oldestRow = body.querySelectorAll(".event").at(-1);
     expect(oldestRow?.dataset.eventId).toBe("hist-1");
+
+    // The oldest comment arrived through the clicks above: its cleaned text,
+    // both attachment names and both routes render in the joined tree.
+    const hist2Row = body
+      .querySelectorAll(".event")
+      .find((row) => row.dataset.eventId === "hist-2") as FakeElement;
+    expect(hist2Row).toBeDefined();
+    const eventText = findByClass(hist2Row, "event-text") as FakeElement;
+    expect(prop(eventText, "innerHTML")).toContain("Notes from the first pass.");
+    expect(prop(eventText, "innerHTML")).not.toContain("agent-session-attachments");
+    expect(hist2Row.textContent).not.toContain("/Users/fixture");
+    expect(findByClass(hist2Row, "attachment-image-name")?.textContent).toBe(
+      "early-screenshot.png",
+    );
+    const thumb = findByClass(hist2Row, "attachment-thumb-img") as FakeElement;
+    expect(prop(thumb, "src")).toBe("/api/items/itm_hist51/attachments/hist-2__0");
+    expect(prop(thumb, "alt")).toBe("early-screenshot.png");
+    const fileRow = findByClass(hist2Row, "attachment-file") as FakeElement;
+    expect(prop(fileRow, "href")).toBe("/api/items/itm_hist51/attachments/hist-2__1");
+    expect(fileRow.getAttribute("download")).toBe("early-notes.txt");
+    expect(findByClass(hist2Row, "attachment-file-name")?.textContent).toBe("early-notes.txt");
   });
 
   test("the scroll anchor stays on the same event after a page lands", async () => {
@@ -258,6 +311,119 @@ describe("load older in the open details", () => {
     expect(bodyEl.scrollTop).toBe(210);
     expect(rectTop(anchorRow)).toBe(anchorTopBefore);
     expect(doc.activeElement).toBe(button);
+  });
+
+  test("the anchor stays put on the final click, when the control above the rows goes away", async () => {
+    handler = pagedRouter();
+    openHist51();
+    await until(() => rowIds().length === 20);
+
+    click(loadOlderButton() as FakeElement);
+    await until(() => rowIds().length === 40);
+
+    bodyEl.scrollTop = 210;
+    const rectTop = (element: FakeElement) =>
+      (
+        element as FakeElement & { getBoundingClientRect: () => { top: number } }
+      ).getBoundingClientRect().top;
+    const anchorRow = body.querySelectorAll(".event")[4] as FakeElement;
+    expect(anchorRow.dataset.eventId).toBe("hist-47");
+    const anchorTopBefore = rectTop(anchorRow);
+    expect(loadOlderButton()).not.toBeNull();
+
+    click(loadOlderButton() as FakeElement);
+    await until(() => rowIds().length === 51);
+    await until(() => loadOlderButton() === null);
+
+    expect(rowIds()).toEqual(newestFirst(51, 1));
+    // The control's height left with it: the restore accounts for the removal,
+    // so the anchored row keeps the same viewport offset at a lower scroll top.
+    expect(rectTop(anchorRow)).toBe(anchorTopBefore);
+    expect(bodyEl.scrollTop).toBe(210 - AFFORDANCE_H);
+  });
+
+  test("an upload keeps loaded older pages, the cursor and the reading position", async () => {
+    const uploadEntry: HistoryEntry = {
+      id: "hist-upload",
+      kind: "comment",
+      author: "atlas",
+      authorKind: "bot",
+      at: (fullItem.history.at(-1)?.at ?? 0) + 60_000,
+      text: "Uploaded note.txt",
+      attachments: [
+        { id: "hist-upload__0", kind: "file", name: "note.txt", type: "text/plain", bytes: 5 },
+      ],
+    };
+    const augmented = { ...fullItem, history: [...fullItem.history, uploadEntry] };
+    const augBody = (before: string | null) => {
+      const page = pageHistory(augmented.history, { before, limit: 20 });
+      return {
+        ok: true,
+        item: { ...augmented, history: page.entries },
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor,
+      };
+    };
+    // Pages serve the original item until the upload lands; from then on the
+    // server history includes the upload event, as a real read would return.
+    let uploaded = false;
+    handler = (url) => {
+      if (url.includes("/api/messages")) return reply({ ok: true, messages: [], fetchedAt: 0 });
+      if (url.includes("/attachments")) {
+        uploaded = true;
+        return reply(
+          {
+            ok: true,
+            eventId: "hist-upload",
+            attachmentId: "hist-upload__0",
+            filename: "note.txt",
+            type: "text/plain",
+            size: 5,
+          },
+          201,
+        );
+      }
+      const before = new URL(url, "http://board.test").searchParams.get("before");
+      return reply(uploaded ? augBody(before) : pagedBody(before));
+    };
+    openHist51();
+    await until(() => rowIds().length === 20);
+
+    click(loadOlderButton() as FakeElement);
+    await until(() => rowIds().length === 40);
+
+    bodyEl.scrollTop = 210;
+    const rectTop = (element: FakeElement) =>
+      (
+        element as FakeElement & { getBoundingClientRect: () => { top: number } }
+      ).getBoundingClientRect().top;
+    const rowById = (id: string) =>
+      body.querySelectorAll(".event").find((row) => row.dataset.eventId === id) as FakeElement;
+    const anchorTopBefore = rectTop(rowById("hist-47"));
+
+    const input = findByClass(body, "attach-input") as FakeElement & { files?: unknown };
+    expect(input).not.toBeNull();
+    input.files = [new File(["hello"], "note.txt", { type: "text/plain" })];
+    input.dispatchEvent({ type: "change", preventDefault() {}, stopPropagation() {} });
+    await until(() => rowIds().includes("hist-upload"));
+
+    // Older pages and their cursor survive the post-upload refresh, deduped,
+    // with the reading position kept and the new attachment on its event.
+    expect(rowIds()).toEqual(["hist-upload", ...newestFirst(51, 12)]);
+    expect(new Set(rowIds()).size).toBe(41);
+    expect(loadOlderButton()?.textContent).toBe("Load older");
+    expect(rectTop(rowById("hist-47"))).toBe(anchorTopBefore);
+    const uploadRow = rowById("hist-upload");
+    expect(findByClass(uploadRow, "attachment-file-name")?.textContent).toBe("note.txt");
+    expect(prop(findByClass(uploadRow, "attachment-file") as FakeElement, "href")).toBe(
+      "/api/items/itm_hist51/attachments/hist-upload__0",
+    );
+
+    // The preserved cursor still pages to the oldest event.
+    click(loadOlderButton() as FakeElement);
+    await until(() => rowIds().length === 52);
+    expect(rowIds()).toEqual(["hist-upload", ...newestFirst(51, 1)]);
+    expect(loadOlderButton()).toBeNull();
   });
 
   test("a failed page fetch keeps history and scroll, and the same affordance retries", async () => {

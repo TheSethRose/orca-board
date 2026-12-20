@@ -67,6 +67,21 @@ export function mergeOlderEntries(
 }
 
 /**
+ * Merges a refreshed newest page into already-loaded history, as after an
+ * upload. The refreshed page holds the newest events, oldest first; loaded
+ * entries it does not name keep their older place ahead of it, so pages
+ * loaded before the refresh stay loaded, and entries it names take the
+ * refreshed copy, so no event shows twice.
+ */
+export function mergeRefreshedEntries(
+  existing: readonly HistoryEntry[],
+  refreshed: readonly HistoryEntry[],
+): HistoryEntry[] {
+  const refreshedIds = new Set(refreshed.map((entry) => entry.id));
+  return [...existing.filter((entry) => !refreshedIds.has(entry.id)), ...refreshed];
+}
+
+/**
  * The scroll position that puts the anchor event back where it sat before an
  * insertion: the old scroll position moves by however far the insertion moved the
  * anchor within the scrolled content. An insertion below the anchor moves nothing;
