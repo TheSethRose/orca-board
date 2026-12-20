@@ -611,6 +611,56 @@ button {
   display: none;
 }
 
+.planned-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.planned-group + .planned-group {
+  margin-top: var(--space-3);
+}
+
+.planned-group-title {
+  margin: 0;
+  padding: 0 var(--space-1);
+  font-size: var(--text-caption);
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.planned-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--control-height);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-control);
+  font-size: var(--text-caption);
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-align: left;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.planned-chevron {
+  color: var(--ink-soft);
+  transition: rotate 180ms var(--ease-out);
+}
+
+.planned-group-toggle[aria-expanded="true"] .planned-chevron {
+  rotate: 180deg;
+}
+
+.planned-blocked-cards[hidden] {
+  display: none;
+}
+
 .empty {
   display: flex;
   flex-direction: column;
@@ -777,9 +827,27 @@ button {
 }
 
 .card-blocked {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   margin: 0;
   color: var(--ink-soft);
   font-size: var(--text-meta);
+}
+
+/* Blocked Planned cards sit back through surface and border only: the column colour
+   inside the stronger border, with the title in the soft ink that still passes 4.5:1. */
+.card.is-blocked {
+  background: var(--column);
+  border-color: var(--line-strong);
+}
+
+.card.is-blocked .card-title {
+  color: var(--ink-soft);
+}
+
+.lock-icon {
+  flex: none;
 }
 
 .card-foot {
@@ -1400,7 +1468,8 @@ button {
     animation: none;
   }
 
-  .column-chevron {
+  .column-chevron,
+  .planned-chevron {
     transition: none;
   }
 }

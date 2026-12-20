@@ -21,10 +21,14 @@ import {
   moveColumnKey,
   parseColumnOrder,
   parseDoneClear,
+  partitionPlanned,
+  plannedBlocked,
   type ResolvedDependency,
   setBotHidden,
   setColumnHidden,
+  setPlannedBlockedOpen,
   statusDisplayLabel,
+  waitingOnLabels,
 } from "../board";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
@@ -37,6 +41,7 @@ import {
   CHEVRON_DOWN_ICON,
   EYE_OFF_ICON,
   GRIP_ICON,
+  LOCK_ICON,
   PR_ICON,
   STATUS_ICONS,
 } from "./icons";
@@ -132,14 +137,17 @@ const signature = (item: Item, dependencies?: DependencyState) =>
     item.assignee,
     item.pr,
     item.question,
-    // Dependency state decides the blocked label and the Ready-next slot, so any change
-    // to it must count as a card change and force a re-render with a fresh label.
+    // Dependency state decides the group, the blocked appearance and the waiting-on
+    // line, so any change to it must count as a card change and force a re-render:
+    // a promotion or demotion moves the card between groups with a fresh look.
     item.status === "planned"
       ? [
           dependencies?.blockedLabel ?? null,
           dependencies?.loop ?? false,
           dependencies?.invalid ?? false,
           dependencies?.readyNext ?? false,
+          plannedBlocked(dependencies),
+          waitingOnLabels(dependencies),
         ]
       : null,
     // Answer feedback survives redraws, so it is part of what the card shows.
@@ -168,9 +176,13 @@ function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
   setTime(time, item.changedAt);
   meta.append(time);
 
+  const blocked = item.status === "planned" && plannedBlocked(dependencies);
   const card = el(
     "article",
-    { className: "card", dataset: { id: item.id, sig: signature(item, dependencies) } },
+    {
+      className: blocked ? "card is-blocked" : "card",
+      dataset: { id: item.id, sig: signature(item, dependencies) },
+    },
     [
       el("h3", { className: "card-title" }, [
         el("button", { type: "button", className: "card-open", ariaHasPopup: "dialog" }, [
@@ -180,8 +192,13 @@ function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
       meta,
     ],
   );
-  if (item.status === "planned" && dependencies?.blockedLabel) {
-    card.append(el("p", { className: "card-blocked" }, [dependencies.blockedLabel]));
+  if (blocked) {
+    card.append(
+      el("p", { className: "card-blocked" }, [
+        icon(LOCK_ICON, "lock-icon", "sm"),
+        el("span", {}, [`Waiting on: ${waitingOnLabels(dependencies).join(", ")}`]),
+      ]),
+    );
   }
   if (answerFeedback(item.id) || (item.status === "needs_you" && item.question)) {
     card.append(
@@ -281,7 +298,7 @@ function renderHideButton(key: ColumnKey, title: string): HTMLElement {
   return button;
 }
 
-/** Builds a column. Done gets a heading button that collapses its cards, and a Clear button. */
+/** Builds a column. Planned splits into Ready and Blocked groups; Done gets a heading button that collapses its cards, and a Clear button. */
 function renderSection(key: ColumnKey, title: string): HTMLElement {
   const empty = el("div", { className: "empty" }, [
     icon(STATUS_ICONS[key], "empty-icon", "lg"),
@@ -296,6 +313,47 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
     ]),
   ];
   const cards = el("div", { className: "cards" });
+  if (key === "planned") {
+    const blockedOpen = columnSettings.plannedBlockedOpen === true;
+    const blockedList = el("div", {
+      className: "cards planned-blocked-cards",
+      id: "planned-blocked-cards",
+    });
+    blockedList.hidden = !blockedOpen;
+    const blockedToggle = el(
+      "button",
+      {
+        type: "button",
+        className: "planned-group-toggle",
+        ariaExpanded: String(blockedOpen),
+      },
+      [
+        "Blocked ",
+        el("span", { className: "planned-blocked-count" }, ["0"]),
+        icon(CHEVRON_DOWN_ICON, "planned-chevron", "sm"),
+      ],
+    );
+    blockedToggle.setAttribute("aria-controls", "planned-blocked-cards");
+    blockedToggle.addEventListener("click", () => {
+      const open = blockedList.hidden;
+      blockedList.hidden = !open;
+      blockedToggle.setAttribute("aria-expanded", String(open));
+      saveColumnSettings(setPlannedBlockedOpen(columnSettings, open));
+    });
+    return el("section", { className: "column", dataset: { key } }, [
+      el("h2", { className: "column-head", tabIndex: -1 }, [
+        renderDragHandle(key, title),
+        ...headParts,
+        renderHideButton(key, title),
+      ]),
+      el("div", { className: "planned-group" }, [
+        el("h3", { className: "planned-group-title" }, ["Ready"]),
+        el("div", { className: "cards planned-ready-cards" }),
+      ]),
+      el("div", { className: "planned-group" }, [blockedToggle, blockedList]),
+      empty,
+    ]);
+  }
   if (key !== "done") {
     return el("section", { className: "column", dataset: { key } }, [
       el("h2", { className: "column-head", tabIndex: -1 }, [
@@ -371,29 +429,52 @@ function renderColumns() {
     (section.querySelector(".count-value") as HTMLElement).textContent = String(
       column.items.length,
     );
-    const list = section.querySelector(".cards") as HTMLElement;
+    // Card nodes are reused across a column's lists (both Planned groups included), so
+    // a card whose signature is unchanged keeps its node when a refresh promotes or
+    // demotes it between groups instead of being rebuilt in the other list.
     const existing = new Map<string, HTMLElement>();
-    for (const card of list.querySelectorAll<HTMLElement>(":scope > .card")) {
+    for (const card of section.querySelectorAll<HTMLElement>(".cards > .card")) {
       existing.set(card.dataset.id ?? "", card);
     }
-    const next = column.items.map((item) => {
-      const dependencies = board.dependencies.get(item.id);
-      const old = existing.get(item.id);
-      if (old && old.dataset.sig === signature(item, dependencies)) {
-        const time = old.querySelector<HTMLElement>("time");
-        if (time && time.dataset.ts !== String(validTime(item.changedAt) ?? "")) {
-          setTime(time, item.changedAt);
+    const fillList = (list: HTMLElement, listItems: Item[]): number => {
+      const next = listItems.map((item) => {
+        const dependencies = board.dependencies.get(item.id);
+        const old = existing.get(item.id);
+        if (old && old.dataset.sig === signature(item, dependencies)) {
+          const time = old.querySelector<HTMLElement>("time");
+          if (time && time.dataset.ts !== String(validTime(item.changedAt) ?? "")) {
+            setTime(time, item.changedAt);
+          }
+          return old;
         }
-        return old;
-      }
-      return renderCard(item, dependencies);
-    });
-    // Reuse unchanged nodes so focus and open panels survive a refresh.
-    next.forEach((node, i) => {
-      if (list.children[i] !== node) list.insertBefore(node, list.children[i] ?? null);
-    });
-    while (list.children.length > next.length) list.lastElementChild?.remove();
-    (section.querySelector(".empty") as HTMLElement).hidden = next.length > 0;
+        return renderCard(item, dependencies);
+      });
+      // Reuse unchanged nodes so focus and open panels survive a refresh.
+      next.forEach((node, i) => {
+        if (list.children[i] !== node) list.insertBefore(node, list.children[i] ?? null);
+      });
+      while (list.children.length > next.length) list.lastElementChild?.remove();
+      return next.length;
+    };
+    let renderedCount: number;
+    if (column.key === "planned") {
+      const groups = partitionPlanned(column.items, board.dependencies);
+      renderedCount =
+        fillList(section.querySelector(".planned-ready-cards") as HTMLElement, groups.ready) +
+        fillList(section.querySelector(".planned-blocked-cards") as HTMLElement, groups.blocked);
+      (section.querySelector(".planned-blocked-count") as HTMLElement).textContent = String(
+        groups.blocked.length,
+      );
+      const blockedOpen = columnSettings.plannedBlockedOpen === true;
+      (section.querySelector(".planned-blocked-cards") as HTMLElement).hidden = !blockedOpen;
+      (section.querySelector(".planned-group-toggle") as HTMLElement).setAttribute(
+        "aria-expanded",
+        String(blockedOpen),
+      );
+    } else {
+      renderedCount = fillList(section.querySelector(".cards") as HTMLElement, column.items);
+    }
+    (section.querySelector(".empty") as HTMLElement).hidden = renderedCount > 0;
     sections.push(section);
   }
   // Take hidden columns out of the DOM, then put the sections in board order, moving
