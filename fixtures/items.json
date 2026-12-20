@@ -191,7 +191,8 @@
           "updatedAt": 1799964000000,
           "lastActivityAt": 1799964000000,
           "createdAt": 1799654400000,
-          "closedAt": 1799964000000
+          "closedAt": 1799964000000,
+          "closeNote": "Merged and verified in production."
         },
         {
           "uid": "itm_105",
@@ -213,7 +214,8 @@
           "updatedAt": 1799913600000,
           "lastActivityAt": 1799913600000,
           "createdAt": 1799827200000,
-          "closedAt": 1799913600000
+          "closedAt": 1799913600000,
+          "closeNote": "Replaced by the new flag cleanup."
         },
         {
           "uid": "itm_106",
@@ -235,7 +237,8 @@
           "updatedAt": 1798963200000,
           "lastActivityAt": 1798963200000,
           "createdAt": 1798876800000,
-          "closedAt": 1798963200000
+          "closedAt": 1798963200000,
+          "closeNote": "Shipped to production."
         }
       ]
     }
@@ -816,7 +819,8 @@
           "updatedAt": 1799928000000,
           "lastActivityAt": 1799928000000,
           "createdAt": 1799841600000,
-          "closedAt": 1799928000000
+          "closedAt": 1799928000000,
+          "closeNote": "Removed after the rollout finished."
         }
       ]
     }
@@ -863,7 +867,8 @@
           "updatedAt": 1799992800000,
           "lastActivityAt": 1799992800000,
           "createdAt": 1799906400000,
-          "closedAt": 1799992800000
+          "closedAt": 1799992800000,
+          "closeNote": "Fixed and verified in production."
         },
         {
           "uid": "itm_402",
@@ -961,7 +966,8 @@
           "updatedAt": 1799980000000,
           "lastActivityAt": 1799980000000,
           "createdAt": 1799890000000,
-          "closedAt": 1799980000000
+          "closedAt": 1799980000000,
+          "closeNote": "Analytics counting is live."
         },
         {
           "uid": "itm_eng_40",

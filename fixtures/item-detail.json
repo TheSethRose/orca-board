@@ -1203,5 +1203,124 @@
         }
       ]
     }
+  },
+  "itm_106": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_106",
+        "number": 106,
+        "owner": {
+          "botId": "bot_atlas",
+          "name": "atlas"
+        },
+        "assignee": {
+          "kind": "bot",
+          "botId": "bot_atlas",
+          "name": "atlas"
+        },
+        "title": "Migrate old analytics",
+        "description": null,
+        "doneMeans": "Old events are in the new store.",
+        "status": "done",
+        "closeNote": "Shipped to production.",
+        "links": [],
+        "lastActivityAt": 1798963200000,
+        "createdAt": 1798876800000,
+        "updatedAt": 1798963200000,
+        "closedAt": 1798963200000
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "chatId": "fake-chat-1"
+          },
+          "data": {
+            "title": "Migrate old analytics",
+            "status": "planned",
+            "doneMeans": "Old events are in the new store."
+          },
+          "at": 1798876800000
+        },
+        {
+          "id": "e2",
+          "kind": "status",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "chatId": "fake-chat-1"
+          },
+          "data": {
+            "from": "in_progress",
+            "to": "done",
+            "note": "Shipped to production."
+          },
+          "at": 1798963200000
+        }
+      ]
+    }
+  },
+  "itm_105": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_105",
+        "number": 105,
+        "owner": {
+          "botId": "bot_atlas",
+          "name": "atlas"
+        },
+        "assignee": {
+          "kind": "bot",
+          "botId": "bot_atlas",
+          "name": "atlas"
+        },
+        "title": "Rename the beta flag",
+        "description": null,
+        "doneMeans": null,
+        "status": "canceled",
+        "closeNote": "Replaced by the new flag cleanup.",
+        "links": [],
+        "lastActivityAt": 1799913600000,
+        "createdAt": 1799827200000,
+        "updatedAt": 1799913600000,
+        "closedAt": 1799913600000
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "chatId": "fake-chat-1"
+          },
+          "data": {
+            "title": "Rename the beta flag",
+            "status": "planned"
+          },
+          "at": 1799827200000
+        },
+        {
+          "id": "e2",
+          "kind": "status",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "chatId": "fake-chat-1"
+          },
+          "data": {
+            "from": "in_progress",
+            "to": "canceled",
+            "note": "Replaced by the new flag cleanup."
+          },
+          "at": 1799913600000
+        }
+      ]
+    }
   }
 }
