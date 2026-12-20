@@ -536,10 +536,22 @@ describe("parseDoneClear", () => {
     expect(stored?.ids).toContain(crossed.id);
     expect(stored).toBe(state);
     expect(state).toEqual({ at: now, ids: ["crossed", "fresh-shown"] });
-    // Later activity cannot bring it back: close time cleared, change time recent.
-    const touched = { ...crossed, closedAt: null, changedAt: now - 1_000 };
-    const board = buildBoard([touched], { now, doneClear: stored });
+    // Later activity cannot bring it back: one second after the click, the close time
+    // is cleared and the change time moves. Evaluated at that later moment, the time
+    // cutoff (at `now`) and the 24-hour rule both let this card show, so only the
+    // stored id can keep it hidden.
+    const touched = { ...crossed, closedAt: null, changedAt: now + 1_000 };
+    const board = buildBoard([touched], { now: now + 1_000, doneClear: stored });
     expect(board.columns.find((c) => c.key === "done")?.items).toEqual([]);
+    // Control: same card, same moment, same clear time but no stored ids. It shows,
+    // which proves the assertion above needs the captured id.
+    const control = buildBoard([touched], {
+      now: now + 1_000,
+      doneClear: { at: now, ids: [] },
+    });
+    expect(control.columns.find((c) => c.key === "done")?.items.map((i) => i.id)).toEqual([
+      "crossed",
+    ]);
   });
 
   test("accepts a clear time within a minute in the future", () => {
