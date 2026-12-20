@@ -72,21 +72,21 @@
           },
           {
             "kind": "automation",
-            "ref": "automation:fake-2",
+            "ref": "fake-2",
             "name": "Daily copy check",
             "active": true,
             "wakesAt": 1800050000000
           },
           {
             "kind": "automation",
-            "ref": "automation:fake-missing",
+            "ref": "fake-missing",
             "name": "Weekly inbox sweep",
             "active": true,
             "wakesAt": 1800400000000
           },
           {
             "kind": "automation",
-            "ref": "automation:fake-quiet",
+            "ref": "fake-quiet",
             "name": "Monthly tidy",
             "active": true,
             "wakesAt": 1800500000000

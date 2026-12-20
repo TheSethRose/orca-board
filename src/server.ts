@@ -962,6 +962,12 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
         const { status, body } = await automationReply(id);
         return Response.json(body, { status, headers });
       },
+      // Bun would otherwise dispatch HEAD to the GET handler and run the CLI calls.
+      // Headers only here: a HEAD must stay cheap and make no CLI calls.
+      HEAD: async (req: BunRequest<string>) => {
+        if (!isLoopbackHost(req)) return forbidden();
+        return new Response(null, { headers: { "cache-control": "no-store" } });
+      },
     },
     "/api/items/:uid/answers": {
       POST: async (req: BunRequest<string>) => {

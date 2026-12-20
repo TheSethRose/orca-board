@@ -25,7 +25,8 @@
             "startedAt": 1799990000000,
             "createdAt": 1799989999000,
             "scheduledFor": 1799989800000,
-            "error": "The check could not read the draft page."
+            "error": "Error: nothing to run at /fake/agent/path (fake launch text)",
+            "errorCode": "agentNeverStarted"
           },
           {
             "id": "run-fake-2",

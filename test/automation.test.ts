@@ -37,7 +37,8 @@ const failedRun = {
   startedAt: 1799990000000,
   createdAt: 1799989999000,
   scheduledFor: 1799989800000,
-  error: "The check could not read the draft page.",
+  error: "Error: launch exploded at /srv/private/agent (raw exception text)",
+  errorCode: "agentNeverStarted",
 };
 
 const okRun = {
@@ -94,15 +95,31 @@ describe("fetchAutomationDetail", () => {
       lastRunAt: 1799990000000,
     });
     expect(detail.runs).toEqual([
-      { status: "failed", at: 1799990000000, error: "The check could not read the draft page." },
+      { status: "failed", at: 1799990000000, error: "The run could not start." },
       { status: "completed", at: 1799903600000, error: null },
     ]);
+    expect(detail.runs[0]?.error).not.toContain("exploded");
+    expect(detail.runs[0]?.error).not.toContain("/srv/private");
   });
 
   test("a not-found show never asks for runs", async () => {
     const { run, calls } = stubRunner({ show: notFoundStdout, showCode: 1 });
     await expect(fetchAutomationDetail(run, "atm_404")).rejects.toThrow(AutomationNotFoundError);
     expect(calls).toEqual([["automations", "show", "--id", "atm_404", "--json"]]);
+  });
+
+  test("a socket-style not-found message is a generic failure, not a missing automation", async () => {
+    const socket = JSON.stringify({
+      ok: false,
+      error: { code: "runtime_error", message: "connect ENOENT /tmp/orca.sock: socket not found" },
+    });
+    const { run } = stubRunner({ show: socket, showCode: 1 });
+    const error = await fetchAutomationDetail(run, "atm_1").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AutomationFetchError);
+    expect((error as AutomationFetchError).stage).toBe("show");
+    expect((error as Error).message).not.toContain("socket");
+    expect(() => parseAutomationShow(socket)).toThrow(ParseError);
+    expect(() => parseAutomationShow(socket)).not.toThrow(AutomationNotFoundError);
   });
 
   test("an existing automation with no runs reads as an empty list", async () => {
@@ -187,9 +204,42 @@ describe("parseAutomationShow schedules", () => {
     expect(scheduleOf({ rrule: null, on: null })).toBeNull();
   });
 
-  test("keeps an unrecognized rrule as the raw string", () => {
-    expect(scheduleOf({ rrule: "FREQ=YEARLY;BYWEEKNO=20" })).toBe("Yearly");
-    expect(scheduleOf({ rrule: "FREQ=SECONDLY" })).toBe("FREQ=SECONDLY");
+  test("labels unrecognized rules generically, not as plain recurring schedules", () => {
+    expect(scheduleOf({ rrule: "FREQ=YEARLY;BYWEEKNO=20" })).toBe("Custom schedule");
+    expect(scheduleOf({ rrule: "FREQ=SECONDLY" })).toBe("Custom schedule");
+  });
+
+  test("a by-month-day part on a daily rule is not labelled plain daily", () => {
+    expect(scheduleOf({ rrule: "FREQ=DAILY;BYMONTHDAY=15;BYHOUR=9;BYMINUTE=30" })).toBe(
+      "Custom schedule",
+    );
+    expect(scheduleOf({ rrule: "FREQ=WEEKLY;BYMONTHDAY=15;BYDAY=MO" })).toBe("Custom schedule");
+    expect(scheduleOf({ rrule: "FREQ=MONTHLY;BYDAY=MO" })).toBe("Custom schedule");
+  });
+
+  test("an end count beyond one occurrence is custom, not plain recurring", () => {
+    expect(scheduleOf({ rrule: "FREQ=DAILY;COUNT=3;BYHOUR=9" })).toBe("Custom schedule");
+    expect(scheduleOf({ rrule: "FREQ=WEEKLY;UNTIL=20271231T000000Z;BYDAY=MO" })).toBe(
+      "Custom schedule",
+    );
+  });
+
+  test("a one-time COUNT=1 rule reads with its single date and time", () => {
+    expect(
+      scheduleOf({ rrule: "FREQ=DAILY;COUNT=1", dtstart: 1799990000000, timezone: "UTC" }),
+    ).toBe("Once on Jan 15, 2027 at 5:13");
+  });
+
+  test("a once wait reads with its deadline date and time", () => {
+    expect(scheduleOf({ rrule: null, once: { by: 1799990000000 }, timezone: "UTC" })).toBe(
+      "Once on Jan 15, 2027 at 5:13",
+    );
+  });
+
+  test("a start-time-only schedule reads as one-time, not recurring", () => {
+    expect(scheduleOf({ rrule: null, on: null, dtstart: 1799990000000, timezone: "UTC" })).toBe(
+      "Once on Jan 15, 2027 at 5:13",
+    );
   });
 
   test("reads a paused state", () => {
@@ -213,9 +263,47 @@ describe("parseAutomationRuns", () => {
       ]),
     );
     expect(runs).toEqual([
-      { status: "failed", at: 1000, error: "It stopped early." },
+      { status: "failed", at: 1000, error: "The run failed." },
       { status: "completed", at: 500, error: null },
     ]);
+  });
+
+  test("a known error code surfaces only its fixed summary, never the raw text", () => {
+    const runs = parseAutomationRuns(
+      runsStdout([
+        {
+          status: "failed",
+          startedAt: 1000,
+          error: "Error: spawn /srv/private/agent ENOENT\n at launch (x.js:1:1)",
+          errorCode: "agentNeverStarted",
+        },
+      ]),
+    );
+    expect(runs[0]?.error).toBe("The run could not start.");
+    expect(runs[0]?.error).not.toContain("spawn");
+    expect(runs[0]?.error).not.toContain("/srv/private");
+  });
+
+  test("an unknown error code surfaces only the generic fallback", () => {
+    const runs = parseAutomationRuns(
+      runsStdout([
+        {
+          status: "failed",
+          startedAt: 1000,
+          error: "raw boom with /srv/private/path",
+          errorCode: "somethingNew",
+        },
+      ]),
+    );
+    expect(runs[0]?.error).toBe("The run failed.");
+    expect(runs[0]?.error).not.toContain("raw boom");
+  });
+
+  test("error text with no code surfaces only the generic fallback", () => {
+    const runs = parseAutomationRuns(
+      runsStdout([{ status: "failed", startedAt: 1000, error: "raw boom" }]),
+    );
+    expect(runs[0]?.error).toBe("The run failed.");
   });
 
   test("a not-found runs reply throws AutomationNotFoundError", () => {
@@ -237,8 +325,9 @@ describe("readAutomationFixture", () => {
     expect(failed.runs[0]).toEqual({
       status: "failed",
       at: 1799990000000,
-      error: "The check could not read the draft page.",
+      error: "The run could not start.",
     });
+    expect(failed.runs[0]?.error).not.toContain("fake launch text");
     const quiet = readAutomationFixture(text, "fake-quiet");
     expect(quiet.automation.schedule).toBe("Monthly on day 1 at 7:00");
     expect(quiet.runs).toEqual([]);

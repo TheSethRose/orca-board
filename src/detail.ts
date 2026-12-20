@@ -110,10 +110,15 @@ function toPr(raw: unknown): DetailPr | null {
   return { number: num(raw.number) ?? 0, url, state: str(raw.state), title: str(raw.title) };
 }
 
-/** The automation id a link carries: an explicit id field, else the `automation:<id>` ref. */
+/**
+ * The automation id a link carries: an explicit id field, else the ref. Real item links put
+ * the bare automation id in `ref`; the older `automation:<id>` form is accepted too. Either
+ * way the id must pass the same uid check before it can reach the CLI.
+ */
 function automationIdOf(link: Raw): string | null {
   const ref = str(link.ref);
-  const fromRef = ref?.startsWith("automation:") ? ref.slice("automation:".length) : null;
+  const fromRef =
+    ref === null ? null : ref.startsWith("automation:") ? ref.slice("automation:".length) : ref;
   const id = str(link.automationId) ?? str(link.id) ?? fromRef;
   return id && isValidUid(id) ? id : null;
 }
@@ -409,8 +414,12 @@ function automationResult(stdout: string, fallback: string): Raw {
   if (!isObject(data)) throw new ParseError("The Orca CLI returned an unexpected shape.");
   if (data.ok === false) {
     const error = isObject(data.error) ? data.error : {};
-    const message = str(error.message);
-    if (error.code === "not_found" || (message && /not found/i.test(message))) {
+    // The installed CLI answers a missing automation with exactly this reply: code
+    // "runtime_error" and message "Automation not found." (seen from
+    // `orca automations show --id 00000000-0000-4000-8000-000000000000 --json`, exit 1).
+    // Matched exactly, never by substring, so an unrelated failure that merely mentions
+    // "not found" (a socket error, say) stays a generic failure, not a missing automation.
+    if (error.code === "runtime_error" && error.message === "Automation not found.") {
       throw new AutomationNotFoundError("That automation is no longer available.");
     }
     throw new ParseError(fallback);
@@ -476,42 +485,97 @@ function cronSchedule(rrule: string): string | null {
   return null;
 }
 
-/** Plain words for an RRULE (or cron) string; anything unrecognized comes back as the raw string. */
-function rruleSchedule(rrule: string): string {
+const CUSTOM_SCHEDULE = "Custom schedule";
+
+/** One-time schedule words for a single run time: "Once on Jan 15, 2027 at 9:30". */
+function onceSchedule(at: number, timezone: string | null): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone ?? "UTC",
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(new Date(at));
+    const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+    const hour = String(Number(get("hour")));
+    return `Once on ${get("month")} ${get("day")}, ${get("year")} at ${hour}:${get("minute")}`;
+  } catch {
+    const date = new Date(at);
+    return `Once on ${date.toISOString().slice(0, 10)} at ${clock(date.getUTCHours(), date.getUTCMinutes())}`;
+  }
+}
+
+/**
+ * Plain words for an RRULE (or cron) string. A one-time rule (COUNT=1) reads with its single
+ * date and time. Any recurrence constraint this phrasing does not account for (an end count
+ * or date, a restricted month or day part the label would silently drop, an ordinal weekday)
+ * reads as a generic custom schedule instead of a plain Daily or Weekly it is not.
+ */
+function rruleSchedule(rrule: string, raw: Raw): string {
   if (rrule.trim().split(/\s+/).length === 5) {
-    const cron = cronSchedule(rrule);
-    if (cron) return cron;
+    return cronSchedule(rrule) ?? CUSTOM_SCHEDULE;
   }
   const parts = new Map<string, string>();
   for (const piece of rrule.split(";")) {
     const eq = piece.indexOf("=");
     if (eq > 0) parts.set(piece.slice(0, eq).trim().toUpperCase(), piece.slice(eq + 1).trim());
   }
+  if (parts.get("COUNT") === "1") {
+    const at = validTime(raw.dtstart) ?? validTime(raw.nextRunAt);
+    return at === null ? "Runs once" : onceSchedule(at, str(raw.timezone));
+  }
+  for (const key of parts.keys()) {
+    if (key === "COUNT" || key === "UNTIL") return CUSTOM_SCHEDULE;
+    if (!["FREQ", "INTERVAL", "BYHOUR", "BYMINUTE", "BYDAY", "BYMONTHDAY"].includes(key))
+      return CUSTOM_SCHEDULE;
+  }
   const freq = parts.get("FREQ")?.toUpperCase();
   const interval = intList(parts.get("INTERVAL"))?.[0] ?? 1;
   const times = timesAt(intList(parts.get("BYHOUR")), intList(parts.get("BYMINUTE")));
+  const dayTokens = (parts.get("BYDAY") ?? "")
+    .split(",")
+    .map((token) => token.trim().toUpperCase())
+    .filter(Boolean);
+  if (dayTokens.some((token) => /^[-+0-9]/.test(token))) return CUSTOM_SCHEDULE;
   switch (freq) {
     case "YEARLY":
-      return `Yearly${times}`;
+      return parts.has("BYDAY") || parts.has("BYMONTHDAY")
+        ? CUSTOM_SCHEDULE
+        : `${every(interval, "Yearly", "years")}${times}`;
     case "MONTHLY": {
+      if (parts.has("BYDAY")) return CUSTOM_SCHEDULE;
       const days = intList(parts.get("BYMONTHDAY"));
-      return `Monthly${days ? ` on day ${days.join(", ")}` : ""}${times}`;
+      return `${every(interval, "Monthly", "months")}${days ? ` on day ${days.join(", ")}` : ""}${times}`;
     }
     case "WEEKLY": {
-      const days = (parts.get("BYDAY") ?? "")
-        .split(",")
-        .map((day) => WEEKDAYS[day.replace(/^[-+0-9]+/, "").toUpperCase() ?? ""] ?? "")
-        .filter(Boolean);
-      return `${every(interval, "Weekly", "weeks")}${days.length ? ` on ${days.join(", ")}` : ""}${times}`;
+      if (parts.has("BYMONTHDAY")) return CUSTOM_SCHEDULE;
+      const words = dayTokens.map((token) => WEEKDAYS[token] ?? "");
+      if (words.some((word) => word === "")) return CUSTOM_SCHEDULE;
+      return `${every(interval, "Weekly", "weeks")}${words.length ? ` on ${words.join(", ")}` : ""}${times}`;
     }
     case "DAILY":
-      return `${every(interval, "Daily", "days")}${times}`;
+      return parts.has("BYDAY") || parts.has("BYMONTHDAY")
+        ? CUSTOM_SCHEDULE
+        : `${every(interval, "Daily", "days")}${times}`;
     case "HOURLY":
-      return every(interval, "Hourly", "hours");
+      return parts.has("BYHOUR") ||
+        parts.has("BYMINUTE") ||
+        parts.has("BYDAY") ||
+        parts.has("BYMONTHDAY")
+        ? CUSTOM_SCHEDULE
+        : every(interval, "Hourly", "hours");
     case "MINUTELY":
-      return every(interval, "Every minute", "minutes");
+      return parts.has("BYHOUR") ||
+        parts.has("BYMINUTE") ||
+        parts.has("BYDAY") ||
+        parts.has("BYMONTHDAY")
+        ? CUSTOM_SCHEDULE
+        : every(interval, "Every minute", "minutes");
     default:
-      return rrule;
+      return CUSTOM_SCHEDULE;
   }
 }
 
@@ -526,9 +590,22 @@ function triggerSchedule(raw: unknown): string | null {
 }
 
 function scheduleOf(raw: Raw): string | null {
+  const triggers = triggerSchedule(raw.on);
+  const once = isObject(raw.once) ? raw.once : null;
+  if (once) {
+    const by = validTime(once.by);
+    if (by !== null) {
+      const when = onceSchedule(by, str(raw.timezone));
+      return triggers ? `Runs once on an event or ${when.replace(/^Once on /, "")}` : when;
+    }
+    return triggers ? triggers.replace(/^Runs on /, "Runs once on ") : "Runs once";
+  }
   const rrule = str(raw.rrule);
-  if (rrule) return rruleSchedule(rrule);
-  return triggerSchedule(raw.on);
+  if (rrule) return rruleSchedule(rrule, raw);
+  if (triggers) return triggers;
+  // No recurrence and no trigger, only a start time: a one-time deadline schedule.
+  const start = validTime(raw.dtstart);
+  return start === null ? null : onceSchedule(start, str(raw.timezone));
 }
 
 /**
@@ -553,8 +630,81 @@ export function parseAutomationShow(stdout: string): AutomationInfo {
 }
 
 /**
+ * Fixed one-sentence summaries for the run error codes Orca records. Orca can persist raw
+ * launch exception text in a run's error, so the client only ever sees one of these fixed
+ * sentences, chosen by code; the raw message, stack, and paths never pass through.
+ */
+const RUN_ERROR_SUMMARIES: Record<string, string> = {
+  agentNeverStarted: "The run could not start.",
+  agentDidNotStartSlept: "The run could not start.",
+  newWorkspaceDidNotStart: "The run could not start.",
+  chatDidNotTakeRun: "The run could not start.",
+  terminalDidNotStart: "The run could not start.",
+  agentCommandMissing: "The run could not start its tool.",
+  agentInterrupted: "The run was interrupted.",
+  agentInterruptedOpenChat: "The run was interrupted.",
+  watchTimedOut: "The run did not finish in time.",
+  agentNoResultWithin6h: "The run did not finish in time.",
+  precheckDidNotExit: "The precheck did not finish.",
+  noDispatchHost: "The run had nowhere to run.",
+  noRunnableHost: "The run had nowhere to run.",
+  targetMissing: "The run had nowhere to run.",
+  targetUnavailable: "The run had nowhere to run.",
+  targetReplaced: "The run had nowhere to run.",
+  workspaceHostAmbiguous: "The run had nowhere to run.",
+  legacyTwinHosts: "The run had nowhere to run.",
+  unevaluableSchedule: "Orca could not read the schedule.",
+  missedGraceWindow: "The run was too late to start.",
+  automationChanged: "The automation changed before the run started.",
+  destinationChanged: "The automation changed before the run started.",
+  projectSetupMissing: "The run setup was not ready.",
+  projectSetupNotReady: "The run setup was not ready.",
+  targetSetupMismatch: "The run setup was not ready.",
+  repoUnavailable: "The run setup was not ready.",
+  repoDetached: "The run setup was not ready.",
+  projectPathChanged: "The run setup was not ready.",
+  wslMoveInProgress: "The run was skipped while its project moves.",
+  wslMoveOwnedByHost: "The run was skipped while its project moves.",
+  wslDistroStopped: "The run was skipped while its project moves.",
+  wslBridgeOffline: "The run was skipped while its project moves.",
+  botsOff: "The run was skipped because its bot was unavailable.",
+  botsOffByTeam: "The run was skipped because its bot was unavailable.",
+  botMissing: "The run was skipped because its bot was unavailable.",
+  botFolderMissing: "The run was skipped because its bot was unavailable.",
+  botPaused: "The run was skipped because its bot was unavailable.",
+  earlierRunQueued: "An earlier run was still waiting, so this one was skipped.",
+  sessionBusy: "The session was busy.",
+  runCancelled: "The run was cancelled.",
+  agentNoCompletion: "The run did not finish.",
+  agentDidNotComplete: "The run did not finish.",
+  agentResultNotRecorded: "The run did not finish.",
+  agentStoppedReporting: "The run did not finish.",
+  agentUnconfirmedAfterRestart: "The run did not finish.",
+  agentDidNotReceiveQueuedPrompt: "The run did not finish.",
+  agentCouldNotConfirmPromptOpenChatRunningItAgain: "The run did not finish.",
+  agentCouldNotConfirmPromptOpenChat: "The run did not finish.",
+  agentCouldNotConfirmPromptOpenRun: "The run did not finish.",
+  hooksReviewBlocked: "The run waits for a hooks review.",
+  remoteSchedulingUnavailable: "The run cannot start on a remote server yet.",
+  managedHostServer: "The run needs a migration before it can start.",
+};
+
+const GENERIC_RUN_ERROR = "The run failed.";
+
+/** The fixed failure summary for one run, or null when it carries no error. Raw CLI error text never survives. */
+function runErrorOf(raw: Raw): string | null {
+  const code = str(raw.errorCode) ?? (isObject(raw.error) ? str(raw.error.code) : null);
+  const hasError =
+    code !== null ||
+    (typeof raw.error === "string" && raw.error.trim() !== "") ||
+    isObject(raw.error);
+  if (!hasError) return null;
+  return (code && RUN_ERROR_SUMMARIES[code]) || GENERIC_RUN_ERROR;
+}
+
+/**
  * Parses the stdout of `orca automations runs --id <id> --limit 5 --json`, newest first as sent.
- * Throws like parseAutomationShow.
+ * Throws like parseAutomationShow. A run's `error` is always one of the fixed summaries above.
  */
 export function parseAutomationRuns(stdout: string): AutomationRun[] {
   const result = automationResult(stdout, "The Orca CLI could not list the automation runs.");
@@ -562,12 +712,6 @@ export function parseAutomationRuns(stdout: string): AutomationRun[] {
     throw new ParseError("The Orca CLI returned a reply without runs.");
   return result.runs.flatMap((raw) => {
     if (!isObject(raw)) return [];
-    const error =
-      typeof raw.error === "string"
-        ? str(raw.error)
-        : isObject(raw.error)
-          ? str(raw.error.message)
-          : null;
     return [
       {
         status: str(raw.status)?.toLowerCase() ?? "unknown",
@@ -576,7 +720,7 @@ export function parseAutomationRuns(stdout: string): AutomationRun[] {
           validTime(raw.createdAt) ??
           validTime(raw.scheduledFor) ??
           validTime(raw.dispatchedAt),
-        error,
+        error: runErrorOf(raw),
       },
     ];
   });

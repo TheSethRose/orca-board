@@ -175,7 +175,8 @@ describe("parseItemDetail with partial data", () => {
             { kind: "pr", pr: { number: 1, url: "javascript:alert(1)" } },
             { kind: "note", ref: "note:1", url: "file:///etc/passwd" },
             { kind: "automation", ref: "automation:atm_42", name: "Nightly check", active: false },
-            { kind: "automation", ref: "not-an-automation-ref", name: "Quiet one" },
+            { kind: "automation", ref: "atm_99", name: "Bare ref check", active: true },
+            { kind: "automation", ref: "not an automation ref", name: "Quiet one" },
           ],
         },
         [
@@ -200,8 +201,21 @@ describe("parseItemDetail with partial data", () => {
         url: null,
         automationId: "atm_42",
       },
+      {
+        kind: "automation",
+        label: "Bare ref check",
+        state: "active",
+        url: null,
+        automationId: "atm_99",
+      },
       { kind: "automation", label: "Quiet one", state: null, url: null, automationId: null },
     ]);
+
+    // The rows the details modal can expand are exactly the automation links whose id parsed.
+    const loadable = item.links.filter(
+      (entry) => entry.kind === "automation" && entry.automationId !== null,
+    );
+    expect(loadable.map((entry) => entry.automationId)).toEqual(["atm_42", "atm_99"]);
     expect(item.history.map((h) => [h.kind, h.author, h.text])).toEqual([
       ["other", "Bot", "snoozed"],
       ["edited", "You", "Edited done means"],
