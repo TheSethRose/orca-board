@@ -1778,8 +1778,9 @@ const UPLOAD_BODY_SLACK_BYTES = 1024 * 1024;
  * bounds it; this save sends every file in one body, so the body needs its own bound
  * before parsing, all read under a streamed cap. A larger body is refused unread with
  * the total limit named, before any card is created. The form mirrors this total at
- * staging time (NEW_CARD_STAGED_BYTES_LIMIT in src/client/new-card.ts caps the staged
- * file bytes at the ten-file budget inside it), so form saves never reach the refusal.
+ * staging time (NEW_CARD_BODY_LIMIT_BYTES in src/client/new-card.ts budgets each
+ * staged file bytes plus its multipart framing, with a reserve for the text
+ * fields), so form saves never reach the refusal.
  */
 const NEW_CARD_UPLOAD_MAX_BYTES = MAX_ATTACHMENT_BYTES * 10 + UPLOAD_BODY_SLACK_BYTES;
 

@@ -12,14 +12,94 @@ type Dialog = HTMLElement & {
 export const NEW_CARD_DEFAULT_BOT = "Chief";
 
 /**
- * The most staged file bytes the form accepts in total: ten max-size files, at the
- * 10 MB per-file limit attachments already have. This mirrors the file-bytes budget
- * inside the server's save request-body cap (NEW_CARD_UPLOAD_MAX_BYTES in
- * src/server.ts), whose extra 1 MiB is multipart framing slack, so a save staged
- * within this limit fits the body the server reads. A file that would take the
- * staged total past it is not staged; the form names it instead.
+ * The server's request-body cap for one multipart save, mirrored here so staging
+ * can budget against it: ten 10 MiB files plus 1 MiB of framing slack
+ * (NEW_CARD_UPLOAD_MAX_BYTES in src/server.ts). Staged cost below counts each
+ * file bytes plus its multipart framing, plus a reserve for the non-file fields
+ * as sent, and admits a file only while the cumulative cost stays within this
+ * cap, so a submitted body always fits the body the server reads. A file that
+ * would pass the budget is not staged; the form names it instead.
  */
-export const NEW_CARD_STAGED_BYTES_LIMIT = 10 * 10 * 1024 * 1024;
+export const NEW_CARD_BODY_LIMIT_BYTES = 105_906_176;
+
+/**
+ * Bytes allowed for one multipart boundary token. The Fetch spec caps it at 70
+ * characters and browsers emit fixed-length WebKit-style boundaries under that;
+ * budgeting the maximum keeps the staging arithmetic an upper bound on the
+ * framing any browser actually emits for a part.
+ */
+const BOUNDARY_ALLOWANCE_BYTES = 70;
+
+/** The UTF-8 byte length of a string, as it lands in a serialized multipart body. */
+function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+/**
+ * The byte length of one file name as emitted in a part header: the name in
+ * UTF-8, with a quote or line-break character escaped to its three-byte percent
+ * form, exactly as multipart serialization escapes it.
+ */
+function escapedFilenameBytes(name: string): number {
+  let bytes = 0;
+  for (const char of name) {
+    bytes += char === '"' || char === "\r" || char === "\n" ? 3 : utf8Bytes(char);
+  }
+  return bytes;
+}
+
+/**
+ * What one staged file costs the request body: its bytes, plus the framing its
+ * part adds around them (boundary line, disposition header with the escaped
+ * file name, content-type header with a charset-parameter allowance, the blank
+ * line, and the trailing line break). The boundary is budgeted at the maximum
+ * length above, so this never undercounts a real serialization.
+ */
+export function stagedFileCost(file: File): number {
+  const delimiter = 2 + BOUNDARY_ALLOWANCE_BYTES + 2;
+  const disposition = utf8Bytes('Content-Disposition: form-data; name="file"; filename="');
+  const contentType = utf8Bytes(`Content-Type: ${file.type || "application/octet-stream"}`);
+  const framing =
+    delimiter +
+    disposition +
+    escapedFilenameBytes(file.name) +
+    1 +
+    2 +
+    contentType +
+    15 +
+    2 +
+    2 +
+    2;
+  return file.size + framing;
+}
+
+/** The framing one text field adds around a value of the given byte length. */
+function textFieldFraming(name: string, valueBytes: number): number {
+  const delimiter = 2 + BOUNDARY_ALLOWANCE_BYTES + 2;
+  const header = utf8Bytes(`Content-Disposition: form-data; name="${name}"`);
+  return delimiter + header + 2 + 2 + valueBytes + 2;
+}
+
+/**
+ * The total framing the non-file fields add to one serialized save body, from
+ * their value byte lengths: the four text fields as the submit sends them
+ * (title, details, done-means, save key) plus the closing boundary line, each
+ * boundary budgeted at the maximum length above.
+ */
+export function textFieldsFramingBytes(
+  titleBytes: number,
+  detailsBytes: number,
+  keyBytes: number,
+): number {
+  const closing = 2 + BOUNDARY_ALLOWANCE_BYTES + 2 + 2;
+  return (
+    textFieldFraming("title", titleBytes) +
+    textFieldFraming("details", detailsBytes) +
+    textFieldFraming("doneMeans", 0) +
+    textFieldFraming("idempotencyKey", keyBytes) +
+    closing
+  );
+}
 
 /** The form's elements, by their index.html ids. */
 export interface NewCardElements {
@@ -165,9 +245,10 @@ function makeSaveKey(): string {
  * content identity (a digest of each file's bytes), so replacing a file with
  * different bytes, adding one, or removing one after a lost reply warns and saves
  * under a fresh key just like editing the text, while re-staging the identical
- * bytes retries under the same key. Staged bytes are capped in total at
- * NEW_CARD_STAGED_BYTES_LIMIT; a file that would pass the cap is not staged and
- * is named in the form instead. A retry of the unchanged draft replays the
+ * bytes retries under the same key. Staging budgets each file bytes plus its
+ * multipart framing against NEW_CARD_BODY_LIMIT_BYTES, with a reserve for the
+ * text fields as sent; a file that would pass the budget is not staged and is
+ * named in the form instead. A retry of the unchanged draft replays the
  * server's stored outcome, file failures included, without uploading again.
  */
 export function createNewCard(deps: NewCardDeps) {
@@ -271,20 +352,39 @@ export function createNewCard(deps: NewCardDeps) {
   }
 
   /**
-   * Stages each file in order while the staged total stays within
-   * NEW_CARD_STAGED_BYTES_LIMIT. A file that would pass the limit is not staged and
-   * is named in the form instead; later files in the batch can still stage when
-   * they fit. A single file over the per-file limit still stages here and is
-   * refused by name at save time, as a details upload is refused by its server.
+   * What the non-file fields will add to the submitted body, reserved against the
+   * body cap before any file cost: the four text fields as the submit sends them
+   * (title and details at their current lengths, done-means empty, the save key
+   * at its pending length or a fresh UUID length) plus the closing boundary.
+   * Title and details are read live, so the reserve matches the values a submit
+   * made right after staging would send.
+   */
+  function nonFileFramingBytes(): number {
+    return textFieldsFramingBytes(
+      utf8Bytes(deps.title.value.trim()),
+      utf8Bytes(deps.details.value),
+      pendingKey?.length ?? 36,
+    );
+  }
+
+  /**
+   * Stages each file in order while its cost (bytes plus multipart framing, see
+   * stagedFileCost) fits the body budget left after the non-file reserve. A file
+   * that would pass the budget is not staged and is named in the form instead;
+   * later files in the batch can still stage when they fit. A single file over
+   * the per-file limit still stages here and is refused by name at save time, as
+   * a details upload is refused by its server.
    */
   function addPending(files: Iterable<File>) {
     if (saving) return;
-    let total = pendingFiles.reduce((sum, pending) => sum + pending.file.size, 0);
+    const reserve = nonFileFramingBytes();
+    let cost = pendingFiles.reduce((sum, pending) => sum + stagedFileCost(pending.file), 0);
     for (const file of files) {
       const name = file.name || "attachment";
-      if (total + file.size <= NEW_CARD_STAGED_BYTES_LIMIT) {
+      const fileCost = stagedFileCost(file);
+      if (cost + fileCost + reserve <= NEW_CARD_BODY_LIMIT_BYTES) {
         pendingFiles.push({ file, url: previewUrl(file), digest: contentDigest(file) });
-        total += file.size;
+        cost += fileCost;
         excludedFiles = excludedFiles.filter(
           (excluded) => !(excluded.name === name && excluded.size === file.size),
         );

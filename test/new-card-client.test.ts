@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createNewCard,
-  NEW_CARD_STAGED_BYTES_LIMIT,
+  NEW_CARD_BODY_LIMIT_BYTES,
   type NewCardDeps,
+  stagedFileCost,
+  textFieldsFramingBytes,
 } from "../src/client/new-card";
 import { FakeDocument, FakeElement } from "./fake-dom";
 
@@ -992,7 +994,7 @@ describe("new card form staging files", () => {
     }));
     const world = stagedWorld(fetchFn);
     world.title.value = "Total limit";
-    const unit = NEW_CARD_STAGED_BYTES_LIMIT / 10;
+    const unit = 10 * 1024 * 1024;
     // Eleven declared-10MiB stand-ins (small real content, declared sizes): the first
     // ten fill the staged total exactly, the eleventh is excluded by name.
     pasteFiles(
@@ -1014,11 +1016,65 @@ describe("new card form staging files", () => {
     expect(world.saved).toEqual(["Saved for Chief. Chief has been woken."]);
   });
 
+  test("many small files are excluded by name at the framing boundary, down to a fitting body", async () => {
+    const { fetchFn } = recordingFetchAny(() => ({ status: 500, json: { ok: false } }));
+    const world = stagedWorld(fetchFn);
+    world.title.value = "Framing budget";
+    // Stand-ins again: one real byte each, 30,000 declared bytes, 240-byte names.
+    // Their file bytes alone would fit the old byte-only cap for about 3,495 files,
+    // but each part framing (about 400 bytes) pushes the serialized body past the
+    // server request cap long before that, so staging must stop earlier by name.
+    const nameOf = (index: number) => `f${index}-` + "n".repeat(232) + ".txt";
+    const files = Array.from({ length: 3600 }, (_unused, index) =>
+      declaredSizeFile(nameOf(index + 1), 30_000),
+    );
+    pasteFiles(world, files);
+    const stagedCount = stagedRows(world).length;
+    expect(stagedCount).toBeGreaterThan(3000);
+    expect(stagedCount).toBeLessThan(3495);
+    expect(world.attachRoot?.textContent).toContain(
+      `${nameOf(stagedCount + 1)} was not added: over the total size limit.`,
+    );
+
+    // The serialized body for the staged set, adjusted stand-in bytes for declared
+    // sizes, fits the server cap; adding the first excluded file passes it.
+    async function adjustedBodyLength(list: File[]): Promise<number> {
+      const form = new FormData();
+      form.append("title", "Framing budget");
+      form.append("details", "");
+      form.append("doneMeans", "");
+      form.append("idempotencyKey", "k".repeat(36));
+      for (const file of list) form.append("file", file);
+      const serialized = await new Request("http://127.0.0.1/", {
+        method: "POST",
+        body: form,
+      }).arrayBuffer();
+      const declared = list.reduce((sum, file) => sum + file.size, 0);
+      // Each stand-in carries one real byte where its declared size will be sent.
+      return serialized.byteLength - list.length + declared;
+    }
+    const staged = files.slice(0, stagedCount);
+    // The real serialization (adjusted from stand-in bytes to declared sizes)
+    // fits the server cap, with the allowance formula's margin to spare.
+    expect(await adjustedBodyLength(staged)).toBeLessThanOrEqual(NEW_CARD_BODY_LIMIT_BYTES);
+    // And the staged prefix is exactly the largest one the cost budget admits:
+    // one more file's cost (bytes plus framing) plus the field reserve passes it.
+    const firstExcluded = files[stagedCount] as File;
+    const reserve = textFieldsFramingBytes(
+      new TextEncoder().encode("Framing budget").byteLength,
+      0,
+      36,
+    );
+    const costOf = (list: File[]) => list.reduce((sum, file) => sum + stagedFileCost(file), 0);
+    expect(costOf(staged) + reserve).toBeLessThanOrEqual(NEW_CARD_BODY_LIMIT_BYTES);
+    expect(costOf([...staged, firstExcluded]) + reserve).toBeGreaterThan(NEW_CARD_BODY_LIMIT_BYTES);
+  });
+
   test("a later small file still stages in the same batch after an over-total file is excluded", () => {
     const { fetchFn } = recordingFetchAny(() => ({ status: 500, json: { ok: false } }));
     const world = stagedWorld(fetchFn);
     pasteFiles(world, [
-      declaredSizeFile("huge.txt", NEW_CARD_STAGED_BYTES_LIMIT + 1),
+      declaredSizeFile("huge.txt", NEW_CARD_BODY_LIMIT_BYTES + 1),
       textFile("small.txt"),
     ]);
     expect(stagedRows(world)).toHaveLength(1);
