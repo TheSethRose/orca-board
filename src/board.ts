@@ -20,6 +20,8 @@ export interface Item {
   pr: { number: number; url: string } | null;
   /** The bot's pending question on a Needs-you item, or null when none is waiting. */
   question: PendingQuestion | null;
+  /** The item's active wait (note, start time, linked automations), or null when the list reply carries none. */
+  wait: WaitSummary | null;
 }
 
 /**
@@ -67,6 +69,107 @@ export function parsePendingQuestion(raw: unknown): PendingQuestion | null {
   }
   if (!prompts.length) return null;
   return { id: str(raw.eventId), prompt: prompts.join("\n"), options };
+}
+
+/** One automation linked to an item, as the list and detail replies carry it. */
+export interface LinkedAutomation {
+  id: string | null;
+  name: string | null;
+  /** Whether the automation is on, or null when the reply does not say. */
+  active: boolean | null;
+  /** When the automation next wakes the item, or null when no wake time is known. */
+  wakesAt: number | null;
+}
+
+/**
+ * An item's active wait: what the bot is waiting for, when the wait started, and the
+ * automations linked to the item. The list reply already carries all of it, so the
+ * board model needs no extra reads to show what will end a wait.
+ */
+export interface WaitSummary {
+  text: string | null;
+  startedAt: number | null;
+  automations: LinkedAutomation[];
+}
+
+/** How a wait will end, as far as the loaded data says. */
+export type WaitState = "known_wake" | "no_deadline" | "no_active_wait";
+
+/** Shown when a Waiting item carries no active wait at all. */
+export const NO_ACTIVE_WAIT_LABEL = "No active wait linked";
+
+/** Shown when a wait is active but no wake time is known for it. */
+export const NO_DEADLINE_LABEL = "No deadline set";
+
+/** Automation link ids follow the same shape the detail reader accepts for its panel. */
+const AUTOMATION_LINK_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+function linkedAutomations(links: unknown): LinkedAutomation[] {
+  if (!Array.isArray(links)) return [];
+  const out: LinkedAutomation[] = [];
+  for (const link of links) {
+    if (!isObject(link) || link.kind !== "automation") continue;
+    const ref = str(link.ref);
+    const fromRef =
+      ref === null ? null : ref.startsWith("automation:") ? ref.slice("automation:".length) : ref;
+    const id = str(link.automationId) ?? str(link.id) ?? fromRef;
+    // No usable id: the link names nothing that can wake the item, so it gets no row and no wake.
+    if (id === null || !AUTOMATION_LINK_ID.test(id)) continue;
+    out.push({
+      id,
+      name: str(link.name),
+      active: typeof link.active === "boolean" ? link.active : null,
+      wakesAt: validTime(link.wakesAt),
+    });
+  }
+  return out;
+}
+
+/**
+ * Reads the `wait` field the CLI puts on a Waiting item (`{ text, at }`, or null) plus
+ * the automation links beside it. Malformed pieces read as missing, never as errors: a
+ * wait with no readable note or start still lists its usable linked automations, a link
+ * with no usable id is dropped outright, and a reply with neither reads as no wait at all.
+ */
+export function parseWait(rawWait: unknown, rawLinks: unknown): WaitSummary | null {
+  const automations = linkedAutomations(rawLinks);
+  if (!isObject(rawWait)) {
+    return automations.length ? { text: null, startedAt: null, automations } : null;
+  }
+  const text = str(rawWait.text);
+  const startedAt = validTime(rawWait.at);
+  if (text === null && startedAt === null && !automations.length) return null;
+  return { text, startedAt, automations };
+}
+
+/**
+ * The next wake one linked automation may claim, or null. Only an automation that is
+ * exactly on counts: a paused automation, or one whose state the reply does not give
+ * as a plain true, never claims a wake, whatever time it carries.
+ */
+export function automationWakeAt(automation: LinkedAutomation): number | null {
+  return automation.active === true ? automation.wakesAt : null;
+}
+
+/** The earliest known next wake across the linked automations, or null when none is known. */
+export function nextWakeAt(wait: WaitSummary | null): number | null {
+  if (!wait) return null;
+  let best: number | null = null;
+  for (const automation of wait.automations) {
+    const at = automationWakeAt(automation);
+    if (at === null) continue;
+    if (best === null || at < best) best = at;
+  }
+  return best;
+}
+
+/**
+ * Which of the three wait states an item is in: a known next wake, an active wait with
+ * no deadline known, or no active wait linked at all.
+ */
+export function waitState(wait: WaitSummary | null): WaitState {
+  if (!wait || (wait.text === null && wait.startedAt === null)) return "no_active_wait";
+  return nextWakeAt(wait) !== null ? "known_wake" : "no_deadline";
 }
 
 export interface Page {
@@ -154,6 +257,7 @@ export function normalizeItem(raw: unknown): Item | null {
     closedAt: validTime(raw.closedAt),
     pr: toPr(raw.links),
     question: parsePendingQuestion(raw.question),
+    wait: parseWait(raw.wait, raw.links),
   };
 }
 
@@ -516,6 +620,7 @@ export function chainOpenTarget(items: readonly Item[], prerequisite: ResolvedDe
     closedAt: null,
     pr: null,
     question: null,
+    wait: null,
   };
 }
 
@@ -1077,6 +1182,20 @@ export function parseBotList(stdout: string): string[] {
     if (!name) throw new ParseError("The Orca CLI listed a bot without a name.");
     return name;
   });
+}
+
+/** Short time-until like "in 5m" for a future wake; a past time reads like relativeTime. */
+export function untilLabel(at: number, now: number): string {
+  const ms = at - now;
+  if (ms <= 0) return relativeTime(at, now);
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 5) return "in a few seconds";
+  if (seconds < 60) return `in ${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `in ${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `in ${hours}h`;
+  return `in ${Math.floor(hours / 24)}d`;
 }
 
 /** Short relative time like "5m ago". Future times read as "just now". */
