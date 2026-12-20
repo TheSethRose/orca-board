@@ -13,6 +13,7 @@
       <div class="bar-top">
         <h1>Orca board</h1>
         <div class="search">
+          <span class="search-icon" aria-hidden="true"></span>
           <label class="sr-only" for="board-search">Search finished and open work</label>
           <input
             id="board-search"
@@ -36,14 +37,29 @@
           ></button>
         </span>
       </div>
+      <span class="bar-row-break" aria-hidden="true"></span>
+      <ui-toggle-group id="bot-filter" class="filter" multiple aria-label="Bots">
+        <ui-toggle value="*"><button type="button" class="chip">All</button></ui-toggle>
+      </ui-toggle-group>
       <div class="bar-controls">
+        <button
+          type="button"
+          class="button-secondary messages-button"
+          id="messages-open"
+          aria-label="Messages"
+        >
+          <span class="messages-label">Messages</span
+          ><span class="messages-count" id="messages-count" hidden>0</span>
+        </button>
+        <button type="button" class="new-card-button" id="new-card-open">New card</button>
+        <span class="bar-divider" aria-hidden="true"></span>
         <button
           type="button"
           class="button-secondary decisions-open"
           id="decisions-open"
           aria-label="Decisions, 0 items need you"
         >
-          <span>Decisions</span><span class="decisions-count" id="decisions-count">0</span>
+          <span>Decisions</span><span class="decisions-count" id="decisions-count" hidden>0</span>
         </button>
         <button
           type="button"
@@ -51,7 +67,7 @@
           id="stale-open"
           aria-label="Stale, 0 items"
         >
-          <span>Stale</span><span class="stale-count" id="stale-count">0</span>
+          <span>Stale</span><span class="stale-count" id="stale-count" hidden>0</span>
         </button>
         <button
           type="button"
@@ -61,17 +77,30 @@
         >
           <span>Workers without a card</span><span class="orphans-count" id="orphans-count">…</span>
         </button>
-        <button type="button" class="button-secondary messages-button" id="messages-open">
-          Messages
-        </button>
-        <button type="button" class="button-secondary" id="columns-open">Columns</button>
-        <button type="button" class="button-secondary" id="hide-bots-open">Hide bots</button>
-        <button type="button" class="button-secondary" id="snoozed-open">Snoozed</button>
-        <button type="button" class="new-card-button" id="new-card-open">New card</button>
+        <span class="view-group">
+          <button
+            type="button"
+            class="button-secondary view-button"
+            id="view-open"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="view-menu"
+          >
+            <span class="view-label">View</span>
+          </button>
+          <div class="view-menu" id="view-menu" role="menu" aria-label="View" tabindex="-1" hidden>
+            <button type="button" class="view-menu-item" id="columns-open" role="menuitem">
+              Columns
+            </button>
+            <button type="button" class="view-menu-item" id="hide-bots-open" role="menuitem">
+              Hide bots
+            </button>
+            <button type="button" class="view-menu-item" id="snoozed-open" role="menuitem">
+              Snoozed
+            </button>
+          </div>
+        </span>
       </div>
-      <ui-toggle-group id="bot-filter" class="filter" multiple aria-label="Bots">
-        <ui-toggle value="*"><button type="button" class="chip">All</button></ui-toggle>
-      </ui-toggle-group>
     </header>
     <div class="columns-panel" id="columns-panel" tabindex="-1" hidden>
       <h2 class="columns-panel-title">Columns</h2>

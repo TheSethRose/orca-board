@@ -151,15 +151,25 @@ button {
 .bar {
   display: flex;
   align-items: center;
-  gap: var(--space-3) var(--space-4);
+  /* Two desktop rows: the break span between them carries the 8px row gap as its
+     top margin, keeping the whole header inside 112px at desktop widths. */
+  gap: 0 var(--space-2);
   flex-wrap: wrap;
   padding: var(--space-4) var(--space-5);
   border-bottom: 1px solid var(--line);
 }
 
+.bar-row-break {
+  order: 6;
+  flex: 0 0 100%;
+  height: 0;
+  margin-top: var(--space-2);
+}
+
 .bar h1 {
   order: 1;
-  margin: 0 auto 0 0;
+  flex: none;
+  margin: 0;
   font-size: var(--text-lg);
   font-weight: 650;
   letter-spacing: -0.01em;
@@ -174,15 +184,27 @@ button {
   display: contents;
 }
 
-.filter {
-  order: 2;
+#bot-filter::-webkit-scrollbar {
+  display: none;
+}
+
+#bot-filter {
+  order: 7;
+  flex: 0 1 auto;
+  min-width: 0;
+  /* 8px container gap plus 16px here is the 24px between header groups. */
+  margin-right: var(--space-4);
 }
 
 .filter[data-slot="toggle-group"] {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: var(--space-2);
-  padding: 0;
+  padding-inline: 0;
+  padding-block: var(--space-1);
+  margin-block: calc(-1 * var(--space-1));
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .filter [data-slot="toggle"].chip {
@@ -251,37 +273,121 @@ button {
   cursor: default;
 }
 
-/* Desktop header order inside the phone wrappers (see .bar-top above). */
-#decisions-open {
-  order: 4;
-}
-
-#stale-open {
-  order: 5;
-}
-
-#orphans-open {
-  order: 6;
-}
-
+/* Desktop header order inside the phone wrappers (see .bar-top above).
+   Row 1: title, updated line, search, Messages, New card.
+   Row 2 (after the break): bot chips, divider, attention chips, View. */
 #messages-open {
-  order: 7;
-}
-
-#columns-open {
-  order: 8;
-}
-
-#hide-bots-open {
-  order: 9;
-}
-
-#snoozed-open {
-  order: 10;
+  order: 4;
+  flex: none;
+  /* Pushes Messages and New card to the right edge of row 1. */
+  margin-left: auto;
 }
 
 #new-card-open {
+  order: 5;
+  flex: none;
+}
+
+.bar-divider {
+  order: 8;
+  flex: none;
+  width: 1px;
+  height: 20px;
+  margin-right: var(--space-4);
+  background: var(--line-strong);
+}
+
+#decisions-open {
+  order: 9;
+  flex: none;
+}
+
+#stale-open {
+  order: 10;
+  flex: none;
+}
+
+#orphans-open {
   order: 11;
+  flex: none;
+}
+
+.view-group {
+  order: 12;
+  flex: none;
+  margin-left: auto;
+  position: relative;
+  display: inline-flex;
+}
+
+.view-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.view-menu {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + var(--space-2));
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 10rem;
+  padding: var(--space-2);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 var(--space-2) var(--space-5) var(--shadow);
+}
+
+.view-menu[hidden] {
+  display: none;
+}
+
+.view-menu-item {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-meta);
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+}
+
+.view-menu-item:hover {
+  background: var(--column);
+}
+
+/* Desktop-only header dressing: pill attention chips, the search icon, the
+   icon-only Messages button and the smaller updated line. The phone rules
+   below keep today's phone look. */
+@media (min-width: 761px) {
+  .decisions-open,
+  .stale-open-button,
+  .orphans-open {
+    border-radius: 999px;
+  }
+
+  .updated {
+    font-size: var(--text-caption);
+  }
+
+  .messages-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 
 .saved-notice {
@@ -397,7 +503,10 @@ button {
 }
 
 .updated-group {
-  order: 12;
+  order: 2;
+  flex: none;
+  /* 8px container gap plus 16px here is the 24px before the search group. */
+  margin-right: var(--space-4);
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -2276,6 +2385,7 @@ button {
   .new-card-button,
   .button-primary,
   .button-secondary,
+  .view-menu-item,
   .answer-option,
   .answer-text,
   .attachment-file,
@@ -2339,6 +2449,7 @@ button {
 @media (max-width: 760px) {
   .bar {
     padding: var(--space-3) var(--space-4);
+    gap: var(--space-3) var(--space-4);
   }
 
   /* Phone header rows: title with the updated line at its right, search full
@@ -2373,6 +2484,20 @@ button {
     order: 3;
     flex: 1 1 100%;
     min-width: 0;
+    margin-right: 0;
+  }
+
+  /* The desktop search icon and its input padding stay off the phone box. */
+  .search-icon {
+    display: none;
+  }
+
+  .bar-top .search-input {
+    padding-left: var(--space-3);
+  }
+
+  .updated-group {
+    margin-right: 0;
   }
 
   .bar-controls {
@@ -2401,12 +2526,68 @@ button {
     order: -1;
   }
 
+  /* The rest of the row keeps today's order inside the shared markup: the
+     desktop View group flattens into the row, its button hidden, and the
+     Columns, Hide bots and Snoozed buttons keep their secondary look. */
+  #decisions-open {
+    order: 1;
+  }
+
+  #stale-open {
+    order: 2;
+  }
+
+  #orphans-open {
+    order: 3;
+  }
+
+  #messages-open {
+    order: 4;
+    margin-left: 0;
+  }
+
+  #columns-open {
+    order: 5;
+  }
+
+  #hide-bots-open {
+    order: 6;
+  }
+
+  #snoozed-open {
+    order: 7;
+  }
+
+  .bar-row-break,
+  .bar-divider,
+  #view-open {
+    display: none;
+  }
+
+  .view-group,
+  .view-menu {
+    display: contents;
+  }
+
+  .bar-controls .view-menu-item {
+    flex: none;
+    background: var(--surface);
+    border-color: var(--line-strong);
+    border-radius: var(--radius-control);
+  }
+
+  .bar-controls .view-menu-item:hover {
+    border-color: var(--ink-soft);
+    background: var(--surface);
+  }
+
   #bot-filter {
     display: flex;
     flex-wrap: nowrap;
     gap: var(--space-2);
     width: 100%;
     order: 3;
+    margin-right: 0;
     overflow-x: auto;
     padding-block: var(--space-1);
     margin-block: calc(-1 * var(--space-1));
@@ -2595,6 +2776,28 @@ button {
 
 .messages-icon {
   flex: none;
+}
+
+/* Header count badges: the element stays in the button but hides at zero, so
+   no badge ever shows a 0. Decisions keeps its red style above zero only. */
+.messages-count {
+  min-width: 1.6rem;
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  background: var(--column);
+  border: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.decisions-count[hidden],
+.stale-count[hidden],
+.orphans-count[hidden],
+.messages-count[hidden] {
+  display: none;
 }
 
 .messages-backdrop {
@@ -3014,13 +3217,30 @@ button {
 .search {
   order: 3;
   position: relative;
-  flex: 0 1 18rem;
+  /* Grows with the row up to 360px; 12rem (180px) is the smallest usable width. */
+  flex: 1 1 auto;
+  max-width: 360px;
   min-width: 12rem;
+  /* 8px container gap plus 16px here is the 24px after the search group. */
+  margin-right: var(--space-4);
+}
+
+.search-icon {
+  position: absolute;
+  z-index: 1;
+  left: 10px;
+  top: 50%;
+  translate: 0 -50%;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  color: var(--ink-soft);
+  pointer-events: none;
 }
 
 .search-input {
   width: 100%;
   font-size: var(--text-meta);
+  padding-left: var(--space-6);
 }
 
 .search-panel {

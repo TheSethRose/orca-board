@@ -178,7 +178,10 @@ export function initDecisions(config: DecisionsConfig): { update: () => void; cl
 
   function updateCount() {
     const count = globalDecisionCount(config.getItems());
-    if (countEl) countEl.textContent = String(count);
+    if (countEl) {
+      countEl.textContent = String(count);
+      countEl.hidden = count === 0;
+    }
     openButtonEl?.setAttribute(
       "aria-label",
       count === 1 ? "Decisions, 1 item needs you" : `Decisions, ${count} items need you`,
