@@ -22,6 +22,14 @@ export interface Item {
   /** When the item stops being snoozed, or null when the list reply carries no snooze. No snooze means unsnoozed. */
   snoozedUntil: number | null;
   changedAt: number;
+  /**
+   * Genuine last activity from the list reply (`lastActivityAt`, then `updatedAt`), or
+   * null when the reply carries neither. Kept apart from `changedAt`, whose
+   * creation-time fallback only fills the time a card shows: a card made long ago is
+   * not thereby shown to have been active since. Absent only on items built without
+   * a load, which carry no genuine activity evidence at all.
+   */
+  lastActivityAt?: number | null;
   /** The newest event's id, present only when the list reply carries one. */
   lastEventId?: string | null;
   /** The newest event by someone other than the owner, present only when the list reply carries one. */
@@ -30,7 +38,21 @@ export interface Item {
   createdAt: number;
   /** When the item was closed (moved to Done or Canceled), or null when the CLI gives no time. */
   closedAt: number | null;
-  pr: { number: number; url: string } | null;
+  /**
+   * The first linked pull request, with the state word the list reply carries for it
+   * (`open`, `draft`, `merged`, `closed`, as sent) when it carries one. The state key
+   * is absent when the reply carries none, so older shapes keep reading as stateless.
+   */
+  pr: { number: number; url: string; state?: string | null } | null;
+  /**
+   * Every distinct pull request linked on the item, one entry per PR URL in
+   * first-mention order carrying the latest mention's state, present only when the
+   * reply carries at least one. `pr` above stays the first mention for the card
+   * link; checks that ask whether any linked PR is still open must read this list,
+   * not `pr`, so a reopened PR counts at its latest state however often the reply
+   * mentions it.
+   */
+  prs?: { number: number; url: string; state?: string | null }[];
   /** The bot's pending questions on a Needs-you item, each kept separate, or none. */
   questions: PendingQuestion[];
   /** The item's active wait (note, start time, linked automations), or null when the list reply carries none. */
@@ -331,6 +353,16 @@ export const WORKER_STATE_LABELS: Record<WorkerState, string> = {
  * plain text. A null dispatch id is self work by the owning bot itself, with no dispatch
  * behind it. No summary exists for an item with no linked workers that is not self work:
  * those items stay unclassified and show no worker line.
+ *
+ * `pr` is the one pull request the summary shows, from the most recent dispatch row
+ * that carries one. `prs` is present only when the worker's dispatches (its retries)
+ * carry more than one distinct pull request between them: one entry per distinct
+ * PR URL across all of the worker's rows, in first-mention order, carrying the
+ * latest mention's state. Retries summarize to one worker for display, but a newer
+ * retry must never hide a distinct PR an older dispatch linked, and a PR mentioned
+ * again (closed, then reopened) counts at its latest state, so checks that ask
+ * whether any linked PR is still open read `prs` wherever it is present, together
+ * with `pr`.
  */
 export interface WorkerSummary {
   dispatchId: string | null;
@@ -345,7 +377,9 @@ export interface WorkerSummary {
   reason: string | null;
   startedAt: number | null;
   settledAt: number | null;
-  pr: { number: number; url: string } | null;
+  pr: { number: number; url: string; state?: string | null } | null;
+  /** Every distinct pull request across this worker's dispatches, latest state per URL, present only when there is more than one. */
+  prs?: { number: number; url: string; state?: string | null }[];
 }
 
 /**
@@ -395,14 +429,16 @@ interface WorkerLinkRow {
   reason: string | null;
   note: string | null;
   noteAt: number | null;
-  pr: { number: number; url: string } | null;
+  pr: { number: number; url: string; state?: string | null } | null;
   index: number;
 }
 
-function workerPrOf(link: Raw): { number: number; url: string } | null {
+function workerPrOf(link: Raw): { number: number; url: string; state?: string | null } | null {
   if (!isObject(link.pr)) return null;
   const url = str(link.pr.url);
-  return url && /^https?:\/\//.test(url) ? { number: num(link.pr.number) ?? 0, url } : null;
+  if (!url || !/^https?:\/\//.test(url)) return null;
+  const state = str(link.pr.state);
+  return { number: num(link.pr.number) ?? 0, url, ...(state ? { state } : {}) };
 }
 
 /** One dispatch link row as the item data carries it, or null when the row is not a dispatch link. */
@@ -536,6 +572,11 @@ export function summarizeWorkers(
     const state = classifyWorkerState(own.state);
     const started = ordered.flatMap((row) => (row.startedAt === null ? [] : [row.startedAt]));
     const settled = ordered.flatMap((row) => (row.settledAt === null ? [] : [row.settledAt]));
+    // Distinct PRs survive the retry merge by URL, at their latest mention: the
+    // same PR linked on several rows is one PR carrying the last row's state (a
+    // closed PR reopened on a retry is open again), and a newer retry's PR never
+    // replaces an older distinct one.
+    const distinctPrs = latestPrPerUrl(ordered.flatMap((row) => (row.pr === null ? [] : [row.pr])));
     return {
       dispatchId,
       agent: pick("agent") as string | null,
@@ -550,6 +591,9 @@ export function summarizeWorkers(
       startedAt: started.length ? Math.min(...started) : null,
       settledAt: settled.length ? Math.max(...settled) : null,
       pr: pick("pr") as WorkerSummary["pr"],
+      // Present only when retries carried distinct PRs, so a single-PR worker
+      // keeps the exact summary shape it had before.
+      ...(distinctPrs.length > 1 ? { prs: distinctPrs } : {}),
     };
   });
   if (!summaries.length) {
@@ -604,7 +648,7 @@ export interface BotWorkRow {
   agent: string | null;
   title: string | null;
   startedAt: number | null;
-  pr: { number: number; url: string } | null;
+  pr: { number: number; url: string; state?: string | null } | null;
   workspace: string | null;
   /** Where the work came from, as one plain label, or null when the row carries none. */
   source: string | null;
@@ -879,14 +923,32 @@ function toStatus(value: unknown): Status | null {
   }
 }
 
-function toPr(links: unknown): Item["pr"] {
-  if (!Array.isArray(links)) return null;
+/** Every pull request a reply's links carry, in reply order. Unusable rows are skipped. */
+function toPrs(links: unknown): { number: number; url: string; state?: string | null }[] {
+  if (!Array.isArray(links)) return [];
+  const prs: { number: number; url: string; state?: string | null }[] = [];
   for (const link of links) {
     if (!isObject(link) || link.kind !== "pr" || !isObject(link.pr)) continue;
     const url = str(link.pr.url);
-    if (url && /^https?:\/\//.test(url)) return { number: num(link.pr.number) ?? 0, url };
+    if (!url || !/^https?:\/\//.test(url)) continue;
+    const state = str(link.pr.state);
+    prs.push({ number: num(link.pr.number) ?? 0, url, ...(state ? { state } : {}) });
   }
-  return null;
+  return prs;
+}
+
+type PrMention = { number: number; url: string; state?: string | null };
+
+/**
+ * One entry per distinct PR URL, in first-mention order, carrying the latest
+ * mention in the list: a PR closed early in a reply and reopened later counts
+ * once, at its reopened state, and the reverse (open, then closed) counts
+ * closed. Distinct PRs each keep their own entry.
+ */
+function latestPrPerUrl(mentions: readonly PrMention[]): PrMention[] {
+  const byUrl = new Map<string, PrMention>();
+  for (const pr of mentions) byUrl.set(pr.url, pr);
+  return [...byUrl.values()];
 }
 
 /** Normalizes one raw CLI item, or returns null when it lacks an id or a known status. */
@@ -912,6 +974,8 @@ export function normalizeItem(raw: unknown): Item | null {
   }
   const assigneeIsSelf =
     isObject(raw.assignee) && raw.assignee.kind === "bot" && str(raw.assignee.name) === owner;
+  const prs = toPrs(raw.links);
+  const latestPrs = latestPrPerUrl(prs);
   return {
     id,
     number: itemNumber(raw.number),
@@ -925,13 +989,19 @@ export function normalizeItem(raw: unknown): Item | null {
     snoozedUntil: validTime(raw.snoozedUntil),
     changedAt:
       validTime(raw.lastActivityAt) ?? validTime(raw.updatedAt) ?? validTime(raw.createdAt) ?? 0,
+    // Genuine activity stops before the creation fallback: null means the reply
+    // carries no activity time at all, however old the card is.
+    lastActivityAt: validTime(raw.lastActivityAt) ?? validTime(raw.updatedAt),
     // Event ids ride along only when the list reply carries them, so items from
     // replies without them keep no keys at all.
     ...(str(raw.lastEventId) ? { lastEventId: str(raw.lastEventId) } : {}),
     ...(str(raw.othersLastEventId) ? { othersLastEventId: str(raw.othersLastEventId) } : {}),
     createdAt: validTime(raw.createdAt) ?? 0,
     closedAt: validTime(raw.closedAt),
-    pr: toPr(raw.links),
+    pr: prs[0] ?? null,
+    // The list carries one entry per distinct URL at its latest state; the card
+    // link above stays the first mention, exactly as it always read.
+    ...(latestPrs.length ? { prs: latestPrs } : {}),
     questions: parsePendingQuestions(raw.question),
     wait: parseWait(raw.wait, raw.links),
     workers: summarizeWorkers(raw.links, { owner, assigneeIsSelf, status }),

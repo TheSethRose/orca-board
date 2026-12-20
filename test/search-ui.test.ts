@@ -198,6 +198,96 @@ describe("header search panel", () => {
     expect(focused?.className).toContain("search-open");
   });
 
+  test("onOpen runs once when the panel opens from closed, and the close handle closes it", () => {
+    const world = makeWorld();
+    let opens = 0;
+    const view = initSearch({
+      getItems: () => [oldDone],
+      openItem: () => {},
+      onOpen: () => {
+        opens++;
+      },
+    });
+    type(world, "106");
+    type(world, "1066");
+    expect(opens).toBe(1);
+    expect(world.panel.hidden).toBe(false);
+    view.close(false);
+    expect(world.panel.hidden).toBe(true);
+    type(world, "106");
+    expect(opens).toBe(2);
+    view.close(true);
+    expect(world.panel.hidden).toBe(true);
+    expect((world.doc as unknown as { activeElement: unknown }).activeElement).toBe(world.input);
+  });
+
+  test("opening from closed keeps focus in the search box when the peer close moves it", () => {
+    const world = makeWorld();
+    const view = initSearch({
+      getItems: () => [oldDone],
+      openItem: () => {},
+      // A peer view closing through its restore path moves focus to its own
+      // button, the way the stale and decisions views do in the real wiring.
+      onOpen: () => world.state.focus(),
+    });
+    world.input.focus();
+    type(world, "106");
+    expect(world.panel.hidden).toBe(false);
+    expect((world.doc as unknown as { activeElement: unknown }).activeElement).toBe(world.input);
+    view.close(false);
+    expect(world.panel.hidden).toBe(true);
+  });
+
+  test("Escape from a result row closes the panel in one press and the focus return does not reopen it", () => {
+    const world = makeWorld();
+    initSearch({ getItems: () => [oldDone], openItem: () => {} });
+    type(world, "106");
+    const button = rowButtons(world)[0] as FakeElement;
+    button.focus();
+    expect((world.doc as unknown as { activeElement: unknown }).activeElement).toBe(button);
+    world.doc.dispatchEvent({
+      type: "keydown",
+      key: "Escape",
+      preventDefault() {},
+    });
+    // The fake focus() sends no event; a browser fires focus on the box when
+    // the close returns focus to it. Send that event the way the browser
+    // would have during the same press: the panel must stay closed.
+    world.input.dispatchEvent({ type: "focus" });
+    expect(world.panel.hidden).toBe(true);
+    expect((world.doc as unknown as { activeElement: unknown }).activeElement).toBe(world.input);
+    // Typing again still opens the panel with the box focused.
+    type(world, "106");
+    expect(world.panel.hidden).toBe(false);
+    expect((world.doc as unknown as { activeElement: unknown }).activeElement).toBe(world.input);
+  });
+
+  test("Escape from the box itself leaves no suppression for the next genuine focus", () => {
+    const world = makeWorld();
+    initSearch({ getItems: () => [oldDone], openItem: () => {} });
+    type(world, "106");
+    expect(world.panel.hidden).toBe(false);
+    // Escape with the box already focused: no focus event fires on the
+    // close return, so nothing may be left armed against the next focus.
+    world.input.focus();
+    world.doc.dispatchEvent({
+      type: "keydown",
+      key: "Escape",
+      preventDefault() {},
+    });
+    expect(world.panel.hidden).toBe(true);
+    // A later genuine focus (another element held focus in between, as a
+    // peer view opening would leave it) opens the panel on that one focus.
+    world.state.focus();
+    world.input.focus();
+    world.input.dispatchEvent({ type: "focus" });
+    expect(world.panel.hidden).toBe(false);
+    expect((world.doc as unknown as { activeElement: unknown }).activeElement).toBe(world.input);
+    type(world, "login");
+    expect(world.input.value).toBe("login");
+    expect(world.panel.hidden).toBe(false);
+  });
+
   test("Escape closes the panel and returns focus to the search box", () => {
     const world = makeWorld();
     initSearch({ getItems: () => [oldDone], openItem: () => {} });

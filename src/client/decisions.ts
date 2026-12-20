@@ -31,9 +31,10 @@ export interface DecisionsConfig {
    */
   setControlsDisabled: (disabled: boolean) => void;
   /**
-   * Called as the view opens, before the board state is captured, so the
-   * board wiring can close a peer overlay view first (the workers without
-   * a card view). Mutual exclusion keeps exactly one full view open.
+   * Runs when this view is about to open, before the board state is captured, so the
+   * caller can close any other overlay view first. Closing the other view restores
+   * the board through the same path, and this view then captures that restored
+   * state, so the views can never be open together or orphaned underneath.
    */
   onOpen?: () => void;
 }
@@ -187,6 +188,9 @@ export function initDecisions(config: DecisionsConfig): { update: () => void; cl
 
   function openView() {
     if (open || !viewEl) return;
+    // Another overlay view may be open: the caller closes it first, which puts
+    // the board back, and only then is the state below captured. Capturing
+    // first would save the hidden board's scrolled-to-top position instead.
     config.onOpen?.();
     saved = snapshotBoardState(config.captureState());
     open = true;

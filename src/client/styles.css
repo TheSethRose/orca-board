@@ -860,6 +860,158 @@ button {
   color: var(--urgent);
 }
 
+/* Stale work: the header count and the full-width list it opens, on the decisions pattern. */
+
+.stale-open-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.stale-count {
+  min-width: 1.6rem;
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  background: var(--column);
+  border: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.stale-open-button.has-stale .stale-count {
+  background: var(--urgent-strong);
+  border-color: var(--urgent-strong);
+  color: light-dark(oklch(1 0 0), oklch(0.18 0.02 38));
+}
+
+.stale-view {
+  flex: 1;
+  width: 100%;
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.stale-view[hidden] {
+  display: none;
+}
+
+.stale-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.stale-title-heading {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 650;
+}
+
+.stale-sub {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+}
+
+.stale-close {
+  flex: none;
+  width: var(--control-height);
+  margin-left: auto;
+  padding: var(--space-2);
+}
+
+.stale-days-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.stale-days-control input {
+  width: 6rem;
+}
+
+.stale-days-hint {
+  color: var(--ink-soft);
+  font-weight: 400;
+}
+
+.stale-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.stale-empty {
+  margin: 0;
+  padding: var(--space-5) var(--space-3);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+  text-align: center;
+}
+
+.stale-row {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  box-shadow: 0 1px 2px var(--shadow);
+}
+
+.stale-row:hover {
+  border-color: var(--line-strong);
+}
+
+.stale-title {
+  margin: 0;
+  font-size: var(--text-card-title);
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.stale-open {
+  all: unset;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height);
+  border-radius: var(--radius-control);
+}
+
+.stale-open:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.stale-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--text-meta);
+  color: var(--ink-soft);
+}
+
+.stale-meta time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* Workers without a card view: read-only rows, same shell as decisions. */
 .orphans-view {
   flex: 1;
@@ -2081,6 +2233,7 @@ button {
   .attachment-file,
   .comment-toggle,
   .decision-open,
+  .stale-open,
   .filter [data-slot="toggle"].chip {
     min-height: var(--control-height-coarse);
   }

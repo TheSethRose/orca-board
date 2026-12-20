@@ -52,6 +52,7 @@ import {
 } from "../decisions";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
+import { parseStaleDays, STALE_DAYS_KEY } from "../stale";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { lastViewed } from "../unseen";
 import { answerFeedback, renderAnswerControls } from "./answer";
@@ -72,6 +73,7 @@ import { createMessagesPanel } from "./messages-panel";
 import { initNewCard } from "./new-card";
 import { initOrphans } from "./orphans";
 import { initSearch } from "./search";
+import { initStale } from "./stale";
 import { createEllipsisMeasurer, nameBelowFloor } from "./worker-fit";
 
 const POLL_MS = 12_000;
@@ -135,6 +137,9 @@ let messagesFailed = false;
 /** The stored Clear state, or null when Done was never cleared (or storage is invalid). */
 let doneClear: DoneClearState | null = parseDoneClear(readLocal(DONE_CLEARED_KEY), Date.now());
 
+/** The stale cut-off in days, from this browser's stored value; 0 turns the stale view off. */
+let staleDays: number = parseStaleDays(readLocal(STALE_DAYS_KEY));
+
 /**
  * The user's column settings: order plus hidden columns, in one stored value. An older
  * order-only value is folded in and saved in the shared shape when this is first read and
@@ -171,6 +176,9 @@ let decisionsView: ReturnType<typeof initDecisions> | null = null;
 
 /** The header search, wired at startup; renderColumns refreshes its open results. */
 let searchView: ReturnType<typeof initSearch> | null = null;
+
+/** The stale view, wired at startup; renderColumns refreshes its count and open list. */
+let staleView: ReturnType<typeof initStale> | null = null;
 
 /**
  * The latest orphan report from the board payload. Undefined until the first
@@ -703,6 +711,13 @@ function renderColumns() {
   } catch {
     // The view itself also guards its update; this keeps the board rendering regardless.
   }
+  // Stale refreshes the same way: an open list re-renders from the new loaded
+  // list, and a failure here never breaks the board render.
+  try {
+    staleView?.update();
+  } catch {
+    // The view itself also guards its update; this keeps the board rendering regardless.
+  }
   // The workers-without-a-card count refreshes the same way, from the report
   // this payload carried. A failure here never breaks the board render.
   try {
@@ -1184,10 +1199,7 @@ function createPicker(config: {
   button: HTMLButtonElement;
   list: HTMLElement;
   render: () => void;
-  /**
-   * Called as this picker opens, before it renders, so the board wiring can
-   * close a peer overlay view first (decisions, workers) through its restore.
-   */
+  /** Runs when this picker opens, before it renders, so the caller can close any other overlay view first. */
   onOpen?: () => void;
 }): Picker {
   const picker: Picker = {
@@ -1518,14 +1530,16 @@ initNewCard(
 );
 
 /**
- * The one peer-switch hook: opening any header view (decisions, snoozed,
- * search, workers) closes the others through their own close-and-restore, so
- * the board comes back exactly once and no peer button is left disabled
- * trapping the user in the open view. Each close is a no-op when its view is
- * not open, including the opener itself, which calls this before it opens.
+ * The one peer-switch hook: opening any header view (decisions, stale,
+ * snoozed, search, workers) closes the others through their own
+ * close-and-restore, so the board comes back exactly once and no peer
+ * button is left disabled trapping the user in the open view. Each close
+ * is a no-op when its view is not open, including the opener itself, which
+ * calls this before it opens.
  */
 function closePeerViews(): void {
   decisionsView?.close();
+  staleView?.close();
   orphansView?.close();
   searchView?.close();
   snoozedPicker?.close(false);
@@ -1630,6 +1644,29 @@ try {
 } catch (error) {
   console.error(
     `[orca-board] search unavailable: ${error instanceof Error ? error.message : String(error)}`,
+  );
+}
+
+// Stale is an optional add-on like Decisions: a failure to start it leaves the board working without it.
+try {
+  staleView = initStale({
+    getItems: () => items,
+    boardEl,
+    openItem: (item) =>
+      openDetail(item, statusDisplayLabel(item.status), () => refresh(), openPrerequisite, items),
+    getDays: () => staleDays,
+    setDays: (days) => {
+      staleDays = days;
+      writeLocal(STALE_DAYS_KEY, String(days));
+    },
+    setControlsDisabled: setViewControlsDisabled,
+    onOpen: () => closePeerViews(),
+    captureState: captureBoardViewState,
+    applyState: applyBoardViewState,
+  });
+} catch (error) {
+  console.error(
+    `[orca-board] stale view unavailable: ${error instanceof Error ? error.message : String(error)}`,
   );
 }
 

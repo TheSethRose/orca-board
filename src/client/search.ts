@@ -16,9 +16,11 @@ export interface SearchConfig {
   /** Opens one item's normal details. Search itself never changes board state. */
   openItem: (item: Item) => void;
   /**
-   * Called as the panel opens, before it shows, so the board wiring can close
-   * a peer overlay view first (decisions, workers) through its restore. The
-   * panel then takes focus back for the query being typed.
+   * Runs when the panel opens from closed, before it is shown, so the caller can
+   * close any other overlay view first through its own restore path. The overlay
+   * views (Stale, Decisions, Search, Snoozed, workers without a card) are mutually
+   * exclusive: exactly one is open at a time. Typing more while the panel is
+   * already open does not run it again.
    */
   onOpen?: () => void;
 }
@@ -34,7 +36,7 @@ export interface SearchConfig {
  */
 export function initSearch(config: SearchConfig): {
   update: () => void;
-  close: () => void;
+  close: (returnFocus?: boolean) => void;
 } {
   const input = document.getElementById("board-search") as HTMLInputElement | null;
   const panel = document.getElementById("search-panel") as HTMLElement | null;
@@ -52,19 +54,15 @@ export function initSearch(config: SearchConfig): {
   let lastOpenedId: string | null = null;
   let detailOpen = false;
   /**
-   * One-shot guard for programmatic focus returns: closing the panel puts
-   * focus back in the input, and that focus event must not reopen the panel
-   * the user just closed (Escape). The guard is consumed by the focus event
-   * the call itself fires synchronously, and cleared right after either way,
-   * so a genuine later focus into the box still opens the panel.
+   * Set only when a close actually moves focus into the box: the focus event
+   * that move fires is the close finishing, not a new opening, so the focus
+   * listener consumes this flag instead of reopening the panel it just
+   * closed. It is never set when the box already has focus (Escape from the
+   * box itself fires no focus event, so nothing would ever consume it and
+   * the next genuine click focus would be swallowed), and a genuine press
+   * in the box or a real opening clears it.
    */
-  let suppressFocusOpen = false;
-
-  function focusInput() {
-    suppressFocusOpen = true;
-    searchInput.focus({ preventScroll: true });
-    suppressFocusOpen = false;
-  }
+  let ignoreNextFocusOpen = false;
 
   const isOpen = () => !searchPanel.hidden;
 
@@ -77,18 +75,36 @@ export function initSearch(config: SearchConfig): {
   }
 
   function showPanel() {
+    ignoreNextFocusOpen = false;
+    if (!searchPanel.hidden) {
+      render();
+      return;
+    }
+    // Opening from closed: close any other overlay view first (see onOpen), so
+    // the search panel never stacks over a view that hid the board.
     config.onOpen?.();
     searchPanel.hidden = false;
-    // A peer close may restore focus to a board card; the query being typed
-    // keeps the input, without scrolling for it.
-    if (document.activeElement !== searchInput) searchInput.focus({ preventScroll: true });
     render();
+    // The peer close restores focus to its own header button or saved card,
+    // which lands after the click that focused this box and would steal the
+    // caret (and the first typed letters) from the search. Opening the panel
+    // from the box means the box keeps focus, in the same interaction.
+    searchInput.focus({ preventScroll: true });
   }
 
   function closePanel(returnFocus: boolean) {
     if (searchPanel.hidden) return;
+    if (returnFocus && document.activeElement !== searchInput) {
+      // Focus first, while the panel still reads open, and mark that focus
+      // event as the return (see ignoreNextFocusOpen): hiding first would
+      // let the input's own focus listener reopen the panel in the same
+      // press, which is exactly the Escape-from-a-row miss. When the box
+      // already has focus (Escape from the box) there is no focus event to
+      // mark, and setting the flag would strand it over the next click.
+      ignoreNextFocusOpen = true;
+      searchInput.focus({ preventScroll: true });
+    }
     searchPanel.hidden = true;
-    if (returnFocus) focusInput();
   }
 
   function render() {
@@ -172,9 +188,14 @@ export function initSearch(config: SearchConfig): {
   }
 
   searchInput.addEventListener("input", showPanel);
+  // A genuine press in the box is never the programmatic return the flag was
+  // set for, so it clears any pending suppression before the focus it causes.
+  searchInput.addEventListener("pointerdown", () => {
+    ignoreNextFocusOpen = false;
+  });
   searchInput.addEventListener("focus", () => {
-    if (suppressFocusOpen) {
-      suppressFocusOpen = false;
+    if (ignoreNextFocusOpen) {
+      ignoreNextFocusOpen = false;
       return;
     }
     if (!isOpen()) showPanel();
@@ -211,15 +232,19 @@ export function initSearch(config: SearchConfig): {
     const id = lastOpenedId;
     const button = id ? rowButton(id) : null;
     if (button) button.focus({ preventScroll: true });
-    else focusInput();
+    else searchInput.focus({ preventScroll: true });
   });
 
   return {
+    /**
+     * Closes the panel for mutual exclusion with peer overlay views. With no
+     * argument (the peer close) focus is not moved; true returns focus to
+     * the search box. No-op when the panel is not open.
+     */
+    close: (returnFocus?: boolean) => closePanel(returnFocus ?? false),
     /** Re-renders the results from the loaded items while the panel is showing. */
     update: () => {
       if (isOpen()) render();
     },
-    /** Hides the panel without moving focus, for mutual exclusion with peer overlay views. */
-    close: () => closePanel(false),
   };
 }
