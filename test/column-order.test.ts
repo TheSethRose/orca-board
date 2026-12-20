@@ -396,6 +396,8 @@ describe("hidden bots in the shared settings", () => {
     owner,
     assignee: null,
     doneMeans: null,
+    description: null,
+    snoozedUntil: null,
     changedAt: now,
     closedAt: null,
     pr: null,

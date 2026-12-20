@@ -1,4 +1,4 @@
-import { type Item, itemLabel } from "../board";
+import { type Item, itemLabel, type ResolvedDependency } from "../board";
 import type {
   AutomationDetail,
   AutomationResponse,
@@ -207,7 +207,12 @@ function automationRow(itemId: string, entry: DetailLink & { automationId: strin
   return el("li", { className: "automation" }, [toggle, panel]);
 }
 
-function renderDetail(item: ItemDetail, onAnswered?: () => void, onUncertain?: () => void): Node[] {
+function renderDetail(
+  item: ItemDetail,
+  onAnswered?: () => void,
+  onUncertain?: () => void,
+  onOpenItem?: (prerequisite: ResolvedDependency) => void,
+): Node[] {
   const parts: Node[] = [
     summary(item.statusLabel, item.status, item.owner, item.number, item.assignee, item.changedAt),
   ];
@@ -227,6 +232,44 @@ function renderDetail(item: ItemDetail, onAnswered?: () => void, onUncertain?: (
   }
   if (item.description) {
     parts.push(section("Description", [markdown("detail-text", item.description)]));
+  }
+  const dependencies = item.dependencies;
+  if (
+    dependencies &&
+    (dependencies.prerequisites.length || dependencies.loop || dependencies.invalid)
+  ) {
+    const chain: Node[] = [];
+    if (dependencies.loop) {
+      chain.push(el("p", { className: "dependency-loop" }, ["Dependency loop."]));
+    }
+    if (dependencies.invalid) {
+      chain.push(el("p", { className: "dependency-invalid" }, ["Malformed Depends on line."]));
+    }
+    if (dependencies.prerequisites.length) {
+      const rows = dependencies.prerequisites.map((prerequisite) => {
+        const row = el("li", { className: "detail-row dependency-row" });
+        if (prerequisite.itemId && onOpenItem) {
+          const button = el("button", { type: "button", className: "dependency-link" }, [
+            prerequisite.label,
+          ]);
+          button.addEventListener("click", () => onOpenItem(prerequisite));
+          row.append(button);
+        } else {
+          row.append(el("span", {}, [prerequisite.label]));
+        }
+        row.append(
+          el("span", { className: "tag" }, [
+            prerequisite.missing ? "Missing" : (prerequisite.statusLabel ?? "Unknown"),
+          ]),
+        );
+        if (prerequisite.title) {
+          row.append(el("span", { className: "detail-row-text" }, [prerequisite.title]));
+        }
+        return row;
+      });
+      chain.push(el("ul", { className: "detail-list" }, rows));
+    }
+    parts.push(section("Depends on", chain));
   }
   if (item.prs.length) {
     const rows = item.prs.map((pr) => {
@@ -286,14 +329,19 @@ function renderDetail(item: ItemDetail, onAnswered?: () => void, onUncertain?: (
   return parts;
 }
 
-async function load(id: string, onAnswered?: () => void, onUncertain?: () => void) {
+async function load(
+  id: string,
+  onAnswered?: () => void,
+  onUncertain?: () => void,
+  onOpenItem?: (prerequisite: ResolvedDependency) => void,
+) {
   let message: string;
   try {
     const response = await fetch(`/api/items/${encodeURIComponent(id)}`, { cache: "no-store" });
     const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
     if (current !== id) return;
     if (body?.ok) {
-      bodyEl.replaceChildren(...renderDetail(body.item, onAnswered, onUncertain));
+      bodyEl.replaceChildren(...renderDetail(body.item, onAnswered, onUncertain, onOpenItem));
       titleEl.textContent = body.item.title;
       bodyEl.removeAttribute("aria-busy");
       return;
@@ -317,7 +365,12 @@ async function load(id: string, onAnswered?: () => void, onUncertain?: () => voi
  * Opens the details modal for a card: the list data shows at once, then the full details load.
  * `onAnswered` runs after an answer sent from the modal, so the board behind can refresh.
  */
-export function openDetail(item: Item, columnTitle: string, onAnswered?: () => void) {
+export function openDetail(
+  item: Item,
+  columnTitle: string,
+  onAnswered?: () => void,
+  onOpenItem?: (prerequisite: ResolvedDependency) => void,
+) {
   setDetailLocked(false);
   current = item.id;
   titleEl.textContent = item.title;
@@ -328,7 +381,7 @@ export function openDetail(item: Item, columnTitle: string, onAnswered?: () => v
   );
   if (!dialogEl.open) dialogEl.api.open();
   // An uncertain outcome refreshes the board behind the modal, like a confirmed one.
-  load(item.id, onAnswered, onAnswered);
+  load(item.id, onAnswered, onAnswered, onOpenItem);
 }
 
 // If the card was redrawn while the modal was open, the dialog can't return focus to the old

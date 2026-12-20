@@ -10,6 +10,10 @@ export interface Item {
   /** Set only when someone other than the owner holds the item. */
   assignee: string | null;
   doneMeans: string | null;
+  /** The item description as the list reply carries it, or null when it carries none. Dependencies are read from this text. */
+  description: string | null;
+  /** When the item stops being snoozed, or null when the list reply carries no snooze. No snooze means unsnoozed. */
+  snoozedUntil: number | null;
   changedAt: number;
   /** When the item was closed (moved to Done or Canceled), or null when the CLI gives no time. */
   closedAt: number | null;
@@ -143,6 +147,8 @@ export function normalizeItem(raw: unknown): Item | null {
     owner,
     assignee,
     doneMeans: str(raw.doneMeans),
+    description: str(raw.description),
+    snoozedUntil: validTime(raw.snoozedUntil),
     changedAt:
       validTime(raw.lastActivityAt) ?? validTime(raw.updatedAt) ?? validTime(raw.createdAt) ?? 0,
     closedAt: validTime(raw.closedAt),
@@ -159,6 +165,317 @@ export function itemLabel(item: Pick<Item, "owner" | "number">): string | null {
 /** The card's short ID: just the number, like "#101", since the card already shows the bot name. */
 export function cardNumberLabel(item: Pick<Item, "number">): string | null {
   return item.number === null ? null : `#${item.number}`;
+}
+
+/** The plain column name for a status, with Canceled spelled out. */
+export function statusDisplayLabel(status: Status): string {
+  return status === "canceled"
+    ? "Canceled"
+    : (COLUMNS.find((column) => column.key === status)?.title ?? status);
+}
+
+/** One prerequisite named on a Depends on line: a bot name plus its item number. */
+export interface DependencyRef {
+  owner: string;
+  number: number;
+  /** The plain label, like "Eng-Lead #37". */
+  label: string;
+}
+
+/** A prerequisite resolved against the full loaded item list. */
+export interface ResolvedDependency extends DependencyRef {
+  /** The loaded item's id, or null when no loaded item matches the bot and number. */
+  itemId: string | null;
+  title: string | null;
+  status: Status | null;
+  statusLabel: string | null;
+  /** True only when the prerequisite's status is Done. */
+  satisfied: boolean;
+  missing: boolean;
+  canceled: boolean;
+}
+
+/** What one item's Depends on line resolves to, plus where it sits for Ready next. */
+export interface DependencyState {
+  prerequisites: ResolvedDependency[];
+  unsatisfied: ResolvedDependency[];
+  /** The earliest unsatisfied prerequisite in recommended order, or null when none is unsatisfied. */
+  blockedBy: ResolvedDependency | null;
+  /** "Blocked by Eng-Lead #37", "Dependency loop", or "Malformed Depends on line", or null when not blocked that way. */
+  blockedLabel: string | null;
+  loop: boolean;
+  /** A Depends on line is present but does not match the one valid grammar in full. */
+  invalid: boolean;
+  snoozed: boolean;
+  /** No unsatisfied prerequisite, no loop, no malformed line, and not snoozed. */
+  readyNext: boolean;
+}
+
+/** The result of reading one description's Depends on line. An invalid line yields no references. */
+export interface ParsedDependsOn {
+  /** True when a line starting with "Depends on:" is present, valid or not. */
+  present: boolean;
+  invalid: boolean;
+  refs: DependencyRef[];
+}
+
+const DEPENDS_ENTRY = /^\[([A-Za-z0-9][A-Za-z0-9_.-]*) #(\d+)\]\(item:(\d+)\)$/;
+
+/**
+ * Reads the one Depends on line from an item description and validates the whole line as
+ * written, end included: after "Depends on:" comes one or more
+ * `[<Bot> #<number>](item:<number>)` entries separated by comma-space, the text number
+ * equals the target number, the scheme is exactly `item:`, and nothing trails, not even
+ * whitespace. More than one Depends on line is invalid as a whole, even when every line
+ * is well formed. Any deviation makes the declaration invalid and yields no references
+ * at all, so a partly good declaration never partly satisfies.
+ */
+export function parseDependsOnLine(description: string | null | undefined): ParsedDependsOn {
+  if (!description) return { present: false, invalid: false, refs: [] };
+  const declared = description
+    .split(/\r?\n/)
+    .filter((line) => line.trimStart().startsWith("Depends on:"));
+  if (!declared.length) return { present: false, invalid: false, refs: [] };
+  const invalid: ParsedDependsOn = { present: true, invalid: true, refs: [] };
+  if (declared.length > 1) return invalid;
+  // Leading indent is tolerated, but the rest of the line is validated exactly as written:
+  // the end is never trimmed, so trailing spaces or tabs fail the entry match below.
+  const line = (declared[0] as string).trimStart();
+  const rest = line.slice("Depends on:".length);
+  if (!rest.startsWith(" ") || rest.startsWith("  ")) return invalid;
+  const entries = rest.slice(1).split(", ");
+  const refs: DependencyRef[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const match = DEPENDS_ENTRY.exec(entry);
+    if (!match) return invalid;
+    const [, owner = "", textNumber = "", targetNumber = ""] = match;
+    if (textNumber !== targetNumber) return invalid;
+    const number = Number(textNumber);
+    if (!Number.isSafeInteger(number) || number <= 0) return invalid;
+    const key = `${owner}#${number}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    refs.push({ owner, number, label: `${owner} #${number}` });
+  }
+  if (!refs.length) return invalid;
+  return { present: true, invalid: false, refs };
+}
+
+/** The valid references on a Depends on line, or none when the line is absent or malformed. */
+export function parseDependsOn(description: string | null | undefined): DependencyRef[] {
+  return parseDependsOnLine(description).refs;
+}
+
+/** The leading rank number in a title like "7. Do the thing", or null when the title has none. */
+export function rankPrefix(title: string): number | null {
+  const match = /^\s*(\d+)[.)](?:\s+|$)/.exec(title);
+  if (!match?.[1]) return null;
+  const rank = Number(match[1]);
+  return Number.isSafeInteger(rank) ? rank : null;
+}
+
+/**
+ * Recommended order: the rank prefix first (titles with no rank go last), then the item number
+ * (an item with no number goes last). Further ties keep the caller's order.
+ */
+export function compareRecommended(
+  a: Pick<Item, "title" | "number">,
+  b: Pick<Item, "title" | "number">,
+): number {
+  const rankA = rankPrefix(a.title) ?? Number.POSITIVE_INFINITY;
+  const rankB = rankPrefix(b.title) ?? Number.POSITIVE_INFINITY;
+  if (rankA !== rankB) return rankA - rankB;
+  const numberA = a.number ?? Number.POSITIVE_INFINITY;
+  const numberB = b.number ?? Number.POSITIVE_INFINITY;
+  return numberA - numberB;
+}
+
+/** The parts of an item that dependency resolution reads. A detail subject may not be a full list item. */
+export interface DependencySubject {
+  id: string;
+  owner: string;
+  number: number | null;
+  title: string;
+  status?: Status;
+  description?: string | null;
+  snoozedUntil?: number | null;
+}
+
+const refKey = (owner: string, number: number) => `${owner}#${number}`;
+
+const nodeKey = (node: DependencySubject) =>
+  node.number === null ? `id:${node.id}` : refKey(node.owner, node.number);
+
+function compareResolved(a: ResolvedDependency, b: ResolvedDependency): number {
+  const byTitle = compareRecommended(
+    { title: a.title ?? "", number: a.number },
+    { title: b.title ?? "", number: b.number },
+  );
+  if (byTitle !== 0) return byTitle;
+  const byOwner = a.owner.localeCompare(b.owner);
+  return byOwner !== 0 ? byOwner : a.number - b.number;
+}
+
+/** The set of node keys that lie on a Depends on cycle, following edges to loaded prerequisites. */
+function loopNodeKeys(
+  nodes: readonly DependencySubject[],
+  index: Map<string, DependencySubject>,
+): Set<string> {
+  const graph = new Map<string, string[]>();
+  for (const node of nodes) {
+    const targets: string[] = [];
+    for (const ref of parseDependsOn(node.description)) {
+      const target = index.get(refKey(ref.owner, ref.number));
+      if (target) targets.push(nodeKey(target));
+    }
+    graph.set(nodeKey(node), targets);
+  }
+  const loops = new Set<string>();
+  for (const node of nodes) {
+    const start = nodeKey(node);
+    const seen = new Set<string>();
+    const stack = [...(graph.get(start) ?? [])];
+    while (stack.length) {
+      const key = stack.pop() as string;
+      if (key === start) {
+        loops.add(start);
+        break;
+      }
+      if (seen.has(key)) continue;
+      seen.add(key);
+      stack.push(...(graph.get(key) ?? []));
+    }
+  }
+  return loops;
+}
+
+function stateForNode(
+  node: DependencySubject,
+  index: Map<string, DependencySubject>,
+  loops: Set<string>,
+  now: number,
+): DependencyState {
+  const parsed = parseDependsOnLine(node.description);
+  const snoozed = (node.snoozedUntil ?? null) !== null && (node.snoozedUntil as number) > now;
+  if (parsed.invalid) {
+    return {
+      prerequisites: [],
+      unsatisfied: [],
+      blockedBy: null,
+      blockedLabel: "Malformed Depends on line",
+      loop: false,
+      invalid: true,
+      snoozed,
+      readyNext: false,
+    };
+  }
+  const prerequisites: ResolvedDependency[] = parsed.refs.map((ref) => {
+    const target = index.get(refKey(ref.owner, ref.number));
+    const satisfied = target?.status === "done";
+    return {
+      ...ref,
+      itemId: target?.id ?? null,
+      title: target?.title ?? null,
+      status: target?.status ?? null,
+      statusLabel: target?.status ? statusDisplayLabel(target.status) : null,
+      satisfied,
+      missing: !target,
+      canceled: target?.status === "canceled",
+    } satisfies ResolvedDependency;
+  });
+  const unsatisfied = prerequisites.filter((prerequisite) => !prerequisite.satisfied);
+  const byRecommended = (list: ResolvedDependency[]) => [...list].sort(compareResolved);
+  const loop = loops.has(nodeKey(node));
+  // A loop member is blocked by the loop itself, never blamed on a prerequisite,
+  // not even a Done one that happens to sit on the cycle.
+  const blockedBy = loop ? null : (byRecommended(unsatisfied)[0] ?? null);
+  return {
+    prerequisites,
+    unsatisfied,
+    blockedBy,
+    blockedLabel: loop ? "Dependency loop" : blockedBy ? `Blocked by ${blockedBy.label}` : null,
+    loop,
+    invalid: false,
+    snoozed,
+    readyNext: !snoozed && !loop && unsatisfied.length === 0,
+  };
+}
+
+function dependencyIndex(nodes: readonly DependencySubject[]): Map<string, DependencySubject> {
+  const index = new Map<string, DependencySubject>();
+  for (const node of nodes) {
+    if (node.number === null) continue;
+    const key = refKey(node.owner, node.number);
+    if (!index.has(key)) index.set(key, node);
+  }
+  return index;
+}
+
+/**
+ * Resolves every item's Depends on line against the full list given, before any board filtering.
+ * A prerequisite is satisfied only when its status is Done; missing and Canceled never satisfy.
+ */
+export function resolveDependencies(
+  items: readonly Item[],
+  now: number = Date.now(),
+): Map<string, DependencyState> {
+  const index = dependencyIndex(items);
+  const loops = loopNodeKeys(items, index);
+  const states = new Map<string, DependencyState>();
+  for (const item of items) states.set(item.id, stateForNode(item, index, loops, now));
+  return states;
+}
+
+/**
+ * Resolves one subject's Depends on chain against the full list. The subject's own description
+ * is the only source for this item's line: a line dropped there stays dropped, even when a
+ * list snapshot still carries the old text. Used for the item detail, where the subject is
+ * the detail read and the list is the board read.
+ */
+export function resolveDependencyChain(
+  subject: DependencySubject,
+  allItems: readonly Item[],
+  now: number = Date.now(),
+): DependencyState {
+  const matched = allItems.find((item) => item.id === subject.id);
+  const node: DependencySubject = {
+    ...subject,
+    description: subject.description ?? null,
+    snoozedUntil: subject.snoozedUntil ?? matched?.snoozedUntil ?? null,
+  };
+  const nodes: DependencySubject[] = matched
+    ? allItems.map((item) => (item.id === subject.id ? node : item))
+    : [...allItems, node];
+  const index = dependencyIndex(nodes);
+  const loops = loopNodeKeys(nodes, index);
+  return stateForNode(node, index, loops, now);
+}
+
+/**
+ * The item to open for a chain entry: the loaded card when the client list has it, else a
+ * stub built from the resolved prerequisite so the detail still opens by that item's id.
+ */
+export function chainOpenTarget(items: readonly Item[], prerequisite: ResolvedDependency): Item {
+  const found = prerequisite.itemId
+    ? items.find((item) => item.id === prerequisite.itemId)
+    : undefined;
+  if (found) return found;
+  return {
+    id: prerequisite.itemId ?? "",
+    number: prerequisite.number,
+    title: prerequisite.title ?? prerequisite.label,
+    status: prerequisite.status ?? "planned",
+    owner: prerequisite.owner,
+    assignee: null,
+    doneMeans: null,
+    description: null,
+    snoozedUntil: null,
+    changedAt: 0,
+    closedAt: null,
+    pr: null,
+    question: null,
+  };
 }
 
 export class ParseError extends Error {}
@@ -599,6 +916,8 @@ export interface Board {
   bots: string[];
   /** The chosen bots that own a visible item. Empty means every bot is shown. */
   selected: string[];
+  /** Dependency resolution for every loaded item, keyed by item id, worked out before filtering. */
+  dependencies: Map<string, DependencyState>;
 }
 
 export function buildBoard(
@@ -610,6 +929,9 @@ export function buildBoard(
     columnSettings?: ColumnSettings | null;
   },
 ): Board {
+  // Dependencies resolve against the full loaded list first, so a prerequisite still counts
+  // when the bot filter, a hidden bot or column, or a Done clear takes it out of view.
+  const dependencies = resolveDependencies(items, options.now);
   const clear = options.doneClear
     ? checkedDoneClear(options.doneClear.at, options.doneClear.ids, options.now)
     : null;
@@ -638,9 +960,22 @@ export function buildBoard(
       {
         key,
         title,
-        items: shown
-          .filter((item) => columnFor(item.status) === key)
-          .sort((a, b) => b.changedAt - a.changedAt),
+        items:
+          key === "planned"
+            ? shown
+                .filter((item) => columnFor(item.status) === key)
+                .sort((a, b) => {
+                  // Planned only: Ready-next cards first, then the rest, each in recommended order.
+                  const readyA = dependencies.get(a.id)?.readyNext ? 0 : 1;
+                  const readyB = dependencies.get(b.id)?.readyNext ? 0 : 1;
+                  if (readyA !== readyB) return readyA - readyB;
+                  const recommended = compareRecommended(a, b);
+                  if (recommended !== 0) return recommended;
+                  return b.changedAt - a.changedAt || a.id.localeCompare(b.id);
+                })
+            : shown
+                .filter((item) => columnFor(item.status) === key)
+                .sort((a, b) => b.changedAt - a.changedAt),
       },
     ]),
   );
@@ -651,7 +986,7 @@ export function buildBoard(
     const column = byKey.get(key as ColumnKey);
     return column ? [column] : [];
   });
-  return { columns, bots, selected };
+  return { columns, bots, selected, dependencies };
 }
 
 /** Parses the stdout of `orca bot list --json` into bot names. Throws ParseError like parsePage. */

@@ -148,6 +148,8 @@ describe("parsePage", () => {
         owner: "atlas",
         assignee: null,
         doneMeans: "Login returns to the page you came from.",
+        description: null,
+        snoozedUntil: null,
         changedAt: 2_000,
         closedAt: null,
         pr: { number: 12, url: "https://github.com/acme/web/pull/12" },
@@ -172,6 +174,8 @@ describe("parsePage edge cases", () => {
         owner: "unknown",
         assignee: null,
         doneMeans: null,
+        description: null,
+        snoozedUntil: null,
         changedAt: 0,
         closedAt: null,
         pr: null,
@@ -278,6 +282,8 @@ const item = (over: Partial<Item>): Item => ({
   pr: null,
   question: null,
   ...over,
+  description: over.description ?? null,
+  snoozedUntil: over.snoozedUntil ?? null,
 });
 
 describe("mergePages", () => {

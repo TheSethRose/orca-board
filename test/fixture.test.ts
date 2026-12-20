@@ -14,8 +14,8 @@ test("the fake fixture fills every column after rebasing to now", () => {
     ["needs_you", 2],
     ["in_progress", 3],
     ["waiting", 2],
-    ["planned", 3],
-    ["done", 3],
+    ["planned", 6],
+    ["done", 4],
   ]);
 });
 

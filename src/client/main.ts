@@ -9,6 +9,8 @@ import {
   type ColumnSettings,
   captureDoneClear,
   cardNumberLabel,
+  chainOpenTarget,
+  type DependencyState,
   type DoneClearState,
   type Item,
   type ItemsResponse,
@@ -19,8 +21,10 @@ import {
   moveColumnKey,
   parseColumnOrder,
   parseDoneClear,
+  type ResolvedDependency,
   setBotHidden,
   setColumnHidden,
+  statusDisplayLabel,
 } from "../board";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
@@ -112,7 +116,7 @@ function writeLocal(key: string, value: string) {
 }
 
 /** Everything a card shows except its relative time, which the ticker updates in place. */
-const signature = (item: Item) =>
+const signature = (item: Item, dependencies?: DependencyState) =>
   JSON.stringify([
     item.title,
     item.status,
@@ -121,11 +125,21 @@ const signature = (item: Item) =>
     item.assignee,
     item.pr,
     item.question,
+    // Dependency state decides the blocked label and the Ready-next slot, so any change
+    // to it must count as a card change and force a re-render with a fresh label.
+    item.status === "planned"
+      ? [
+          dependencies?.blockedLabel ?? null,
+          dependencies?.loop ?? false,
+          dependencies?.invalid ?? false,
+          dependencies?.readyNext ?? false,
+        ]
+      : null,
     // Answer feedback survives redraws, so it is part of what the card shows.
     answerFeedback(item.id),
   ]);
 
-function renderCard(item: Item): HTMLElement {
+function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
   const meta = el("div", { className: "card-meta" }, [
     renderAvatar(item.owner),
     el("span", { className: "owner" }, [item.owner]),
@@ -149,7 +163,7 @@ function renderCard(item: Item): HTMLElement {
 
   const card = el(
     "article",
-    { className: "card", dataset: { id: item.id, sig: signature(item) } },
+    { className: "card", dataset: { id: item.id, sig: signature(item, dependencies) } },
     [
       el("h3", { className: "card-title" }, [
         el("button", { type: "button", className: "card-open", ariaHasPopup: "dialog" }, [
@@ -159,6 +173,9 @@ function renderCard(item: Item): HTMLElement {
       meta,
     ],
   );
+  if (item.status === "planned" && dependencies?.blockedLabel) {
+    card.append(el("p", { className: "card-blocked" }, [dependencies.blockedLabel]));
+  }
   if (answerFeedback(item.id) || (item.status === "needs_you" && item.question)) {
     card.append(
       renderAnswerControls({
@@ -350,15 +367,16 @@ function renderColumns() {
       existing.set(card.dataset.id ?? "", card);
     }
     const next = column.items.map((item) => {
+      const dependencies = board.dependencies.get(item.id);
       const old = existing.get(item.id);
-      if (old && old.dataset.sig === signature(item)) {
+      if (old && old.dataset.sig === signature(item, dependencies)) {
         const time = old.querySelector<HTMLElement>("time");
         if (time && time.dataset.ts !== String(validTime(item.changedAt) ?? "")) {
           setTime(time, item.changedAt);
         }
         return old;
       }
-      return renderCard(item);
+      return renderCard(item, dependencies);
     });
     // Reuse unchanged nodes so focus and open panels survive a refresh.
     next.forEach((node, i) => {
@@ -526,6 +544,16 @@ function setBots(next: string[]) {
   tick();
 }
 
+/**
+ * Opens a chain prerequisite by its item id. The loaded card is used when the client list
+ * has it; when it does not, a stub from the resolved prerequisite still opens that id, so
+ * the click never waits for the client list to catch up with the server read.
+ */
+function openPrerequisite(prerequisite: ResolvedDependency) {
+  const target = chainOpenTarget(items, prerequisite);
+  openDetail(target, statusDisplayLabel(target.status), () => refresh(), openPrerequisite);
+}
+
 // A click anywhere on a card opens its details, except on the PR link, the item ID (which
 // stays selectable so it can be copied), its copy button, or its answer controls.
 boardEl.addEventListener("click", (event) => {
@@ -542,8 +570,11 @@ boardEl.addEventListener("click", (event) => {
   button?.focus();
   const item = items.find((i) => i.id === id);
   if (item)
-    openDetail(item, COLUMNS.find((c) => c.key === item.status)?.title ?? item.status, () =>
-      refresh(),
+    openDetail(
+      item,
+      COLUMNS.find((c) => c.key === item.status)?.title ?? item.status,
+      () => refresh(),
+      openPrerequisite,
     );
 });
 
