@@ -6,15 +6,18 @@ import {
   buildBoard,
   COLUMNS,
   type ColumnKey,
+  type ColumnSettings,
   captureDoneClear,
   cardNumberLabel,
   type DoneClearState,
   type Item,
   type ItemsResponse,
+  initialColumnSettings,
   itemLabel,
   moveColumnKey,
   parseColumnOrder,
   parseDoneClear,
+  setColumnHidden,
 } from "../board";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
@@ -22,13 +25,15 @@ import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { answerFeedback, renderAnswerControls } from "./answer";
 import { openDetail } from "./detail";
 import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
-import { ARROW_ICON, GRIP_ICON, PR_ICON, STATUS_ICONS } from "./icons";
+import { ARROW_ICON, EYE_OFF_ICON, GRIP_ICON, PR_ICON, STATUS_ICONS } from "./icons";
 import { initNewCard } from "./new-card";
 
 const POLL_MS = 12_000;
 const BOTS_KEY = "orca-board:bots";
 const DONE_COLLAPSED_KEY = "orca-board:done-collapsed";
 const DONE_CLEARED_KEY = "orca-board:done-cleared";
+const COLUMN_SETTINGS_KEY = "orca-board:column-settings";
+/** The older order-only key, read once to migrate into the shared settings when the shared key is absent. */
 const COLUMN_ORDER_KEY = "orca-board:column-order";
 
 const boardEl = document.getElementById("board") as HTMLElement;
@@ -37,6 +42,9 @@ const noticeEl = document.getElementById("notice") as HTMLElement;
 const savedNoticeEl = document.getElementById("saved-notice") as HTMLElement;
 const updatedEl = document.getElementById("updated") as HTMLElement;
 const filterEl = document.getElementById("bot-filter") as HTMLElement & { value: string[] };
+const columnsButtonEl = document.getElementById("columns-open") as HTMLButtonElement;
+const columnsPanelEl = document.getElementById("columns-panel") as HTMLElement;
+const columnsListEl = document.getElementById("columns-list") as HTMLElement;
 
 let items: Item[] = [];
 let loadedAt: number | null = null;
@@ -48,8 +56,19 @@ let shownBots = bots;
 /** The stored Clear state, or null when Done was never cleared (or storage is invalid). */
 let doneClear: DoneClearState | null = parseDoneClear(readLocal(DONE_CLEARED_KEY), Date.now());
 
-/** The user's column order, or null for the default order. Reading it never rewrites it. */
-let columnOrder: string[] | null = parseColumnOrder(readLocal(COLUMN_ORDER_KEY));
+/**
+ * The user's column settings: order plus hidden columns, in one stored value. An older
+ * order-only value is folded in and saved in the shared shape when this is first read and
+ * the shared key is absent. A load never rewrites settings for any other reason.
+ */
+const storedColumnSettings = readLocal(COLUMN_SETTINGS_KEY);
+let columnSettings: ColumnSettings = initialColumnSettings(
+  storedColumnSettings,
+  readLocal(COLUMN_ORDER_KEY),
+);
+if (storedColumnSettings === null && parseColumnOrder(readLocal(COLUMN_ORDER_KEY)) !== null) {
+  writeLocal(COLUMN_SETTINGS_KEY, JSON.stringify(columnSettings));
+}
 
 /** A column drag in progress, from grip pointerdown until drop or cancel. */
 interface ColumnDrag {
@@ -212,6 +231,22 @@ function renderDragHandle(key: ColumnKey, title: string): HTMLElement {
   );
 }
 
+/** The eye-off button at the end of a column header. It hides the column at once; focus lands on the Columns button, which brings it back. */
+function renderHideButton(key: ColumnKey, title: string): HTMLElement {
+  const button = el(
+    "button",
+    { type: "button", className: "column-hide", ariaLabel: `Hide ${title} column` },
+    [icon(EYE_OFF_ICON, "hide-icon")],
+  );
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    saveColumnSettings(setColumnHidden(columnSettings, key, true));
+    columnsButtonEl.focus();
+  });
+  return button;
+}
+
 /** Builds a column. Done gets a heading button that collapses its cards, and a Clear button. */
 function renderSection(key: ColumnKey, title: string): HTMLElement {
   const empty = el("div", { className: "empty" }, [
@@ -232,6 +267,7 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
       el("h2", { className: "column-head", tabIndex: -1 }, [
         renderDragHandle(key, title),
         ...headParts,
+        renderHideButton(key, title),
       ]),
       cards,
       empty,
@@ -268,6 +304,7 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
       el("ui-collapsible-trigger" as "div", { className: "column-toggle-wrap" }, [
         el("button", { type: "button", className: "column-toggle" }, headParts),
       ]),
+      renderHideButton(key, title),
       clear,
     ]),
     panel,
@@ -283,7 +320,7 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
 function renderColumns() {
   const spot = focusSpot();
   const before = document.activeElement;
-  const board = buildBoard(items, { now: Date.now(), bots, doneClear, columnOrder });
+  const board = buildBoard(items, { now: Date.now(), bots, doneClear, columnSettings });
   renderChips(board.bots, board.selected);
   const sections: HTMLElement[] = [];
   for (const column of board.columns) {
@@ -320,10 +357,14 @@ function renderColumns() {
     (section.querySelector(".empty") as HTMLElement).hidden = next.length > 0;
     sections.push(section);
   }
-  // Put the sections in board order, moving only the ones out of place. A drag in
-  // progress keeps the DOM where it is, so a refresh cannot cancel or scramble it;
-  // the drop re-renders with the new order.
+  // Take hidden columns out of the DOM, then put the sections in board order, moving
+  // only the ones out of place. A drag in progress keeps the DOM where it is, so a
+  // refresh cannot cancel or scramble it; the drop re-renders with the new order.
   if (!columnDrag) {
+    const visible = new Set(board.columns.map((column) => column.key));
+    for (const section of columnSections()) {
+      if (!visible.has((section.dataset.key ?? "") as ColumnKey)) section.remove();
+    }
     let after: Element | null = null;
     for (const section of sections) {
       if ((after ? after.nextElementSibling : boardEl.firstElementChild) !== section) {
@@ -496,12 +537,65 @@ function columnSections(): HTMLElement[] {
   return [...boardEl.querySelectorAll<HTMLElement>("section.column")];
 }
 
-/** Saves a new column order and shows it at once. This is the only place the stored order is written. */
-function applyColumnOrder(next: string[]) {
-  columnOrder = next;
-  writeLocal(COLUMN_ORDER_KEY, JSON.stringify(next));
+/** Saves the shared column settings and shows them at once. This is the only place the stored settings are written, apart from the one-time migration on load. */
+function saveColumnSettings(next: ColumnSettings) {
+  columnSettings = next;
+  writeLocal(COLUMN_SETTINGS_KEY, JSON.stringify(next));
   if (loadedAt !== null) renderColumns();
 }
+
+/** Saves a new column order, keeping the hidden choices. */
+function applyColumnOrder(next: string[]) {
+  saveColumnSettings({ ...columnSettings, order: next });
+}
+
+/** Rebuilds the Columns picker list from every column the board can show, checked means shown. */
+function renderColumnsPicker() {
+  columnsListEl.replaceChildren(
+    ...COLUMNS.map(({ key, title }) => {
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = !columnSettings.hidden.includes(key);
+      input.addEventListener("change", () => {
+        saveColumnSettings(setColumnHidden(columnSettings, key, !input.checked));
+      });
+      return el("label", { className: "column-choice" }, [input, el("span", {}, [title])]);
+    }),
+  );
+}
+
+function closeColumnsPicker(returnFocus: boolean) {
+  if (columnsPanelEl.hidden) return;
+  columnsPanelEl.hidden = true;
+  if (returnFocus) columnsButtonEl.focus();
+}
+
+function openColumnsPicker() {
+  renderColumnsPicker();
+  const rect = columnsButtonEl.getBoundingClientRect();
+  columnsPanelEl.style.top = `${rect.bottom + 8}px`;
+  columnsPanelEl.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
+  columnsPanelEl.hidden = false;
+  columnsListEl.querySelector<HTMLInputElement>('input[type="checkbox"]')?.focus();
+}
+
+columnsButtonEl.addEventListener("click", () => {
+  if (columnsPanelEl.hidden) openColumnsPicker();
+  else closeColumnsPicker(true);
+});
+
+columnsPanelEl.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  closeColumnsPicker(true);
+});
+
+document.addEventListener("pointerdown", (event) => {
+  if (columnsPanelEl.hidden) return;
+  const target = event.target as HTMLElement;
+  if (target.closest("#columns-panel") || target.closest("#columns-open")) return;
+  closeColumnsPicker(false);
+});
 
 function clearDropIndicator() {
   for (const node of boardEl.querySelectorAll(".column.drop-before, .column.drop-after")) {

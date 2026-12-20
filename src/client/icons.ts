@@ -30,6 +30,10 @@ export const CHECK_ICON = svg('<path d="m4.5 12.5 5 5 10-11"/>');
 
 export const SEND_ICON = svg('<path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4Z"/>');
 
+export const EYE_OFF_ICON = svg(
+  '<path d="M2.5 12S6 5 12 5s9.5 7 9.5 7-3.5 7-9.5 7S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/><path d="m4 4 16 16"/>',
+);
+
 /** Drag grip: two columns of dots. Decorative; the handle button carries the label. */
 export const GRIP_ICON = svg(
   '<circle cx="9" cy="5" r="1.8" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="9" cy="19" r="1.8" fill="currentColor" stroke="none"/><circle cx="15" cy="5" r="1.8" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="15" cy="19" r="1.8" fill="currentColor" stroke="none"/>',

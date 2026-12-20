@@ -298,6 +298,81 @@ export function moveColumnKey(keys: readonly string[], key: string, insertIndex:
   return without;
 }
 
+/** The one saved column settings value: the arranged order (hidden columns included) and the hidden columns. */
+export interface ColumnSettings {
+  order: string[];
+  hidden: string[];
+}
+
+/** The usable ids in a stored list field: non-empty strings only, first place kept for repeats. */
+function cleanIdList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const id = entry.trim();
+    if (id !== "" && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+/**
+ * Reads a saved column settings value. Nothing stored, malformed JSON, or a non-object
+ * value reads as null. A field with the wrong type reads as an empty list for that field
+ * alone, and entries that are not non-empty strings are dropped, so valid entries survive
+ * a partly malformed value.
+ */
+export function parseColumnSettings(value: string | null): ColumnSettings | null {
+  if (!value) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (!isObject(data)) return null;
+  return { order: cleanIdList(data.order), hidden: cleanIdList(data.hidden) };
+}
+
+/**
+ * The column settings to start with: the shared store when it is present (an unusable
+ * value there means defaults), else the older order-only saved value folded into the
+ * shared shape, else defaults.
+ */
+export function initialColumnSettings(
+  stored: string | null,
+  legacyStored: string | null,
+): ColumnSettings {
+  if (stored !== null) return parseColumnSettings(stored) ?? { order: [], hidden: [] };
+  const legacy = parseColumnOrder(legacyStored);
+  return legacy ? { order: legacy, hidden: [] } : { order: [], hidden: [] };
+}
+
+/**
+ * The columns to show, in saved order: the ordered keys with the hidden ones taken out.
+ * A hidden column keeps its saved place, so showing it again puts it back there.
+ */
+export function visibleColumnKeys(
+  defaultKeys: readonly string[],
+  settings: ColumnSettings | null,
+): string[] {
+  const hidden = new Set(settings?.hidden ?? []);
+  return orderedColumnKeys(defaultKeys, settings?.order ?? null).filter((key) => !hidden.has(key));
+}
+
+/** The settings with one column hidden or shown. The saved order is kept either way. */
+export function setColumnHidden(
+  settings: ColumnSettings | null,
+  key: string,
+  hidden: boolean,
+): ColumnSettings {
+  const base = settings ?? { order: [], hidden: [] };
+  const ids = new Set(base.hidden);
+  if (hidden) ids.add(key);
+  else ids.delete(key);
+  return { order: [...base.order], hidden: [...ids] };
+}
+
 export const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** How far in the future a Done date may be before it counts as wrong. */
 export const CLOCK_SKEW_MS = 60_000;
@@ -396,7 +471,7 @@ export function buildBoard(
     now: number;
     bots?: readonly string[];
     doneClear?: DoneClearState | null;
-    columnOrder?: readonly string[] | null;
+    columnSettings?: ColumnSettings | null;
   },
 ): Board {
   const clear = options.doneClear
@@ -429,9 +504,9 @@ export function buildBoard(
       },
     ]),
   );
-  const columns = orderedColumnKeys(
+  const columns = visibleColumnKeys(
     COLUMNS.map((column) => column.key),
-    options.columnOrder ?? null,
+    options.columnSettings ?? null,
   ).flatMap((key) => {
     const column = byKey.get(key as ColumnKey);
     return column ? [column] : [];

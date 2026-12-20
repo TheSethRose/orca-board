@@ -2,9 +2,13 @@ import { describe, expect, test } from "bun:test";
 import {
   buildBoard,
   COLUMNS,
+  initialColumnSettings,
   moveColumnKey,
   orderedColumnKeys,
   parseColumnOrder,
+  parseColumnSettings,
+  setColumnHidden,
+  visibleColumnKeys,
 } from "../src/board";
 
 const DEFAULT_KEYS = COLUMNS.map((column) => column.key);
@@ -178,23 +182,185 @@ describe("moveColumnKey", () => {
   });
 });
 
-describe("buildBoard with a saved column order", () => {
+describe("parseColumnSettings", () => {
+  test("reads a saved settings value", () => {
+    expect(parseColumnSettings('{"order":["done"],"hidden":["waiting"]}')).toEqual({
+      order: ["done"],
+      hidden: ["waiting"],
+    });
+  });
+
+  test("reads missing fields as empty lists", () => {
+    expect(parseColumnSettings("{}")).toEqual({ order: [], hidden: [] });
+    expect(parseColumnSettings('{"hidden":["done"]}')).toEqual({
+      order: [],
+      hidden: ["done"],
+    });
+  });
+
+  test("keeps valid entries and drops unusable ones, field by field", () => {
+    expect(
+      parseColumnSettings('{"order":["done",7,null,"planned","done"," "],"hidden":"waiting"}'),
+    ).toEqual({ order: ["done", "planned"], hidden: [] });
+    expect(parseColumnSettings('{"order":"done","hidden":["waiting",7,"waiting"]}')).toEqual({
+      order: [],
+      hidden: ["waiting"],
+    });
+  });
+
+  test.each([
+    ["nothing stored", null],
+    ["empty", ""],
+    ["not JSON", "not json"],
+    ["a JSON array", "[]"],
+    ["a JSON string", '"done"'],
+    ["a JSON number", "7"],
+  ])("reads %s as no settings", (_label, stored) => {
+    expect(parseColumnSettings(stored)).toBeNull();
+  });
+});
+
+describe("initialColumnSettings", () => {
+  test("with nothing stored gives defaults", () => {
+    expect(initialColumnSettings(null, null)).toEqual({ order: [], hidden: [] });
+    expect(initialColumnSettings(null, "not json")).toEqual({ order: [], hidden: [] });
+  });
+
+  test("folds an older order-only value into the shared shape", () => {
+    expect(initialColumnSettings(null, '["planned","needs_you"]')).toEqual({
+      order: ["planned", "needs_you"],
+      hidden: [],
+    });
+  });
+
+  test("the shared store wins over the older value", () => {
+    expect(initialColumnSettings('{"order":["done"],"hidden":["waiting"]}', '["planned"]')).toEqual(
+      {
+        order: ["done"],
+        hidden: ["waiting"],
+      },
+    );
+  });
+
+  test("an unusable shared value means defaults, not the older value", () => {
+    expect(initialColumnSettings("not json", '["planned"]')).toEqual({
+      order: [],
+      hidden: [],
+    });
+  });
+});
+
+describe("visibleColumnKeys and setColumnHidden", () => {
+  test("applies the saved order among the visible columns and excludes hidden ones", () => {
+    const settings = { order: ["done", "needs_you"], hidden: ["needs_you"] };
+    expect(visibleColumnKeys(DEFAULT_KEYS, settings)).toEqual([
+      "done",
+      "in_progress",
+      "waiting",
+      "planned",
+    ]);
+  });
+
+  test("a hidden column keeps its saved place when shown again", () => {
+    const hiddenDone = { order: ["done", "needs_you"], hidden: ["done"] };
+    expect(visibleColumnKeys(DEFAULT_KEYS, hiddenDone)).toEqual([
+      "needs_you",
+      "in_progress",
+      "waiting",
+      "planned",
+    ]);
+    const shown = setColumnHidden(hiddenDone, "done", false);
+    expect(visibleColumnKeys(DEFAULT_KEYS, shown)).toEqual([
+      "done",
+      "needs_you",
+      "in_progress",
+      "waiting",
+      "planned",
+    ]);
+  });
+
+  test("a new column not in the saved order is visible at the end", () => {
+    const defaults = [...DEFAULT_KEYS, "review"];
+    const settings = { order: ["done"], hidden: ["done"] };
+    expect(visibleColumnKeys(defaults, settings)).toEqual([
+      "needs_you",
+      "in_progress",
+      "waiting",
+      "planned",
+      "review",
+    ]);
+    expect(visibleColumnKeys(defaults, setColumnHidden(settings, "done", false))).toEqual([
+      "done",
+      "needs_you",
+      "in_progress",
+      "waiting",
+      "planned",
+      "review",
+    ]);
+  });
+
+  test("hiding every column leaves none visible", () => {
+    const settings = {
+      order: [...DEFAULT_KEYS],
+      hidden: [...DEFAULT_KEYS],
+    };
+    expect(visibleColumnKeys(DEFAULT_KEYS, settings)).toEqual([]);
+  });
+
+  test("hiding twice keeps one entry, showing a shown column changes nothing", () => {
+    const once = setColumnHidden(null, "done", true);
+    expect(once).toEqual({ order: [], hidden: ["done"] });
+    expect(setColumnHidden(once, "done", true)).toEqual(once);
+    expect(setColumnHidden(once, "waiting", false)).toEqual(once);
+  });
+
+  test("hiding does not change the saved order", () => {
+    const settings = { order: ["done", "needs_you"], hidden: [] as string[] };
+    expect(setColumnHidden(settings, "planned", true)).toEqual({
+      order: ["done", "needs_you"],
+      hidden: ["planned"],
+    });
+  });
+
+  test("with no settings every column shows in default order", () => {
+    expect(visibleColumnKeys(DEFAULT_KEYS, null)).toEqual(DEFAULT_KEYS);
+  });
+});
+
+describe("buildBoard with saved column settings", () => {
   const now = 100 * 86_400_000;
   const titles = (board: ReturnType<typeof buildBoard>) =>
     board.columns.map((column) => column.title);
 
-  test("shows the columns in the saved order, counts intact", () => {
-    const board = buildBoard([], { now, columnOrder: ["done", "needs_you"] });
+  test("shows the columns in the saved order", () => {
+    const board = buildBoard([], {
+      now,
+      columnSettings: { order: ["done", "needs_you"], hidden: [] },
+    });
     expect(titles(board)).toEqual(["Done", "Needs you", "In progress", "Waiting", "Planned"]);
   });
 
   test("a saved id with no column is ignored and the rest still apply", () => {
-    const board = buildBoard([], { now, columnOrder: ["ghost", "planned"] });
+    const board = buildBoard([], {
+      now,
+      columnSettings: { order: ["ghost", "planned"], hidden: [] },
+    });
     expect(titles(board)).toEqual(["Planned", "Needs you", "In progress", "Waiting", "Done"]);
   });
 
-  test("with malformed saved order the board shows the default order", () => {
-    const board = buildBoard([], { now, columnOrder: parseColumnOrder('["done",7]') });
+  test("hidden columns are not rendered and the rest keep their saved order", () => {
+    const board = buildBoard([], {
+      now,
+      columnSettings: { order: ["done", "needs_you"], hidden: ["needs_you", "done"] },
+    });
+    expect(titles(board)).toEqual(["In progress", "Waiting", "Planned"]);
+  });
+
+  test("with malformed saved settings the board shows the default order", () => {
+    const board = buildBoard([], {
+      now,
+      columnSettings: parseColumnSettings('{"order":"done","hidden":7}'),
+    });
     expect(titles(board)).toEqual(["Needs you", "In progress", "Waiting", "Planned", "Done"]);
   });
 });
