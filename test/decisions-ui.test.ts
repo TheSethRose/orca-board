@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Item } from "../src/board";
 import { initDecisions } from "../src/client/decisions";
-import type { BoardViewSnapshot } from "../src/decisions";
+import { type BoardViewSnapshot, restoreBoardPosition } from "../src/decisions";
 
 // A tiny fake DOM, just enough for the real decisions view module to run:
 // elements by id, class/dataset matching, closest/querySelector for the
@@ -390,6 +390,56 @@ describe("decisions view through the clicked count", () => {
     expect(focusAt).toBeGreaterThanOrEqual(0);
     expect(scrollAt).toBeGreaterThan(focusAt);
     expect(world.scrollTo).toContainEqual([0, 480]);
+  });
+
+  test("closing with a saved focused card restores both board scroll axes after focus", () => {
+    const world = makeWorld();
+    const loaded = [rawItem({ id: "itm_a", title: "First", createdAt: 100 })];
+    const board = world.board;
+    initDecisions({
+      getItems: () => loaded,
+      boardEl: board as unknown as HTMLElement,
+      openItem: () => {},
+      captureState: () => ({
+        bots: [],
+        columnSettings: { order: [], hidden: [], hiddenBots: [] },
+        boardScrollLeft: 352,
+        boardScrollTop: 64,
+        windowScrollY: 480,
+        focusedCardId: "itm_saved_card",
+      }),
+      // The board wiring's restore (restoreBoardPosition), with a focus
+      // that moves the board scroll the way a browser does when it brings
+      // the saved card into view.
+      applyState: (state) => {
+        restoreBoardPosition(state, {
+          focusCard: () => {
+            board.scrollLeft = 24;
+            board.scrollTop = 10;
+            world.doc.events.push("focus-card");
+          },
+          scrollBoard: (left, top) => {
+            board.scrollLeft = left;
+            board.scrollTop = top;
+          },
+          scrollWindow: (y) => {
+            (globals.window as { scrollTo: (x: number, y: number) => void }).scrollTo(0, y);
+          },
+        });
+      },
+      setControlsDisabled: () => {},
+    });
+    world.openButton.click();
+    // While the view is open the board sits hidden; its scroll moves on.
+    board.scrollLeft = 24;
+    board.scrollTop = 10;
+    world.close.click();
+    expect(board.scrollLeft).toBe(352);
+    expect(board.scrollTop).toBe(64);
+    expect(world.scrollTo).toContainEqual([0, 480]);
+    expect(world.doc.events.lastIndexOf("scroll:480")).toBeGreaterThan(
+      world.doc.events.indexOf("focus-card"),
+    );
   });
 
   test("a refresh removing the focused row moves focus to the next survivor, then the close button", () => {

@@ -205,3 +205,29 @@ export function snapshotBoardState(state: BoardViewState): BoardViewSnapshot {
 export function restoredBoardState(snapshot: BoardViewSnapshot): BoardViewSnapshot {
   return snapshotBoardState(snapshot);
 }
+
+/** The three moves of a close restore, in the order they must run. */
+export interface BoardPositionRestore {
+  /** Puts focus back on the saved card, when there is one. Focusing may scroll the board. */
+  focusCard: () => void;
+  /** Sets the board's own horizontal and vertical scroll. */
+  scrollBoard: (left: number, top: number) => void;
+  /** Sets the page scroll. */
+  scrollWindow: (y: number) => void;
+}
+
+/**
+ * Focus first, scroll last, on every axis. Focusing a card scrolls the
+ * board to bring it into view, horizontally as well as vertically, so any
+ * scroll set before the focus lands gets undone by it. Running the focus
+ * first and both board scrolls after it leaves the saved position as the
+ * final word, with the page scroll after those.
+ */
+export function restoreBoardPosition(
+  state: Pick<BoardViewSnapshot, "boardScrollLeft" | "boardScrollTop" | "windowScrollY">,
+  restore: BoardPositionRestore,
+): void {
+  restore.focusCard();
+  restore.scrollBoard(state.boardScrollLeft, state.boardScrollTop);
+  restore.scrollWindow(state.windowScrollY);
+}

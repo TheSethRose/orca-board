@@ -35,7 +35,7 @@ import {
   waitingOnLabels,
   waitState,
 } from "../board";
-import { readOnlyDetail, restoredBoardState } from "../decisions";
+import { readOnlyDetail, restoreBoardPosition, restoredBoardState } from "../decisions";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
@@ -1177,18 +1177,25 @@ try {
       shownBots = restored.bots;
       columnSettings = restored.columnSettings;
       if (loadedAt !== null) renderColumns();
-      boardEl.scrollLeft = restored.boardScrollLeft;
-      boardEl.scrollTop = restored.boardScrollTop;
-      if (restored.focusedCardId) {
-        boardEl
-          .querySelector<HTMLElement>(
-            `.card[data-id="${CSS.escape(restored.focusedCardId)}"] button.card-open`,
-          )
-          ?.focus();
-      }
-      // Last on purpose: any focus above may scroll its target into view,
-      // and the board must land exactly where it was scrolled before.
-      window.scrollTo(0, restored.windowScrollY);
+      // Focus lands first and every scroll after it: focusing the saved
+      // card scrolls the board to it on both axes, so the saved position
+      // must be set after the focus to survive.
+      restoreBoardPosition(restored, {
+        focusCard: () => {
+          if (restored.focusedCardId) {
+            boardEl
+              .querySelector<HTMLElement>(
+                `.card[data-id="${CSS.escape(restored.focusedCardId)}"] button.card-open`,
+              )
+              ?.focus();
+          }
+        },
+        scrollBoard: (left, top) => {
+          boardEl.scrollLeft = left;
+          boardEl.scrollTop = top;
+        },
+        scrollWindow: (y) => window.scrollTo(0, y),
+      });
     },
   });
 } catch (error) {
