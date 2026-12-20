@@ -246,6 +246,45 @@ describe("parseAutomationShow schedules", () => {
     ).toBe("Once on Jan 15, 2027 at 5:13");
   });
 
+  test("malformed one-time rules are custom, not one-time labels", () => {
+    expect(
+      scheduleOf({
+        rrule: "FREQ=DAILY;COUNT=1;INTERVAL=1,2",
+        dtstart: 1799990000000,
+        timezone: "UTC",
+      }),
+    ).toBe("Custom schedule");
+    expect(
+      scheduleOf({ rrule: "FREQ=DAILY;COUNT=1;BYDAY=", dtstart: 1799990000000, timezone: "UTC" }),
+    ).toBe("Custom schedule");
+    expect(scheduleOf({ rrule: "COUNT=1", dtstart: 1799990000000, timezone: "UTC" })).toBe(
+      "Custom schedule",
+    );
+  });
+
+  test("a list-valued, zero, or empty interval is custom", () => {
+    expect(scheduleOf({ rrule: "FREQ=DAILY;INTERVAL=1,2;BYHOUR=9" })).toBe("Custom schedule");
+    expect(scheduleOf({ rrule: "FREQ=DAILY;INTERVAL=0;BYHOUR=9" })).toBe("Custom schedule");
+    expect(scheduleOf({ rrule: "FREQ=DAILY;INTERVAL=;BYHOUR=9" })).toBe("Custom schedule");
+  });
+
+  test("an empty BYDAY value or empty token is custom", () => {
+    expect(scheduleOf({ rrule: "FREQ=WEEKLY;BYDAY=" })).toBe("Custom schedule");
+    expect(scheduleOf({ rrule: "FREQ=WEEKLY;BYDAY=MO,;BYHOUR=9" })).toBe("Custom schedule");
+    expect(scheduleOf({ rrule: "FREQ=WEEKLY;BYDAY=,MO;BYHOUR=9" })).toBe("Custom schedule");
+  });
+
+  test("BYMINUTE without BYHOUR is custom, not silently dropped", () => {
+    expect(scheduleOf({ rrule: "FREQ=DAILY;BYMINUTE=30" })).toBe("Custom schedule");
+    expect(
+      scheduleOf({
+        rrule: "FREQ=DAILY;COUNT=1;BYMINUTE=30",
+        dtstart: 1799990000000,
+        timezone: "UTC",
+      }),
+    ).toBe("Custom schedule");
+  });
+
   test("a one-time COUNT=1 rule prefers the known next occurrence over a past start", () => {
     expect(
       scheduleOf({

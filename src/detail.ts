@@ -526,9 +526,10 @@ function onceSchedule(at: number, timezone: string | null): string {
 }
 
 /**
- * Plain words for an RRULE (or cron) string. A one-time rule (COUNT=1) reads with its single
- * date and time. Any recurrence constraint this phrasing does not account for (an end count
- * or date, a restricted month or day part the label would silently drop, an ordinal weekday)
+ * Plain words for an RRULE (or cron) string. The whole rule is validated first; a well-formed
+ * one-time rule (COUNT=1) then reads with its single date and time. Any recurrence constraint
+ * this phrasing does not account for (an end count or date, a restricted month or day part
+ * the label would silently drop, an ordinal weekday, a malformed interval or weekday list)
  * reads as a generic custom schedule instead of a plain Daily or Weekly it is not.
  */
 function rruleSchedule(rrule: string, raw: Raw): string {
@@ -548,37 +549,48 @@ function rruleSchedule(rrule: string, raw: Raw): string {
     }
   }
   if (malformed) return CUSTOM_SCHEDULE;
-  if (parts.get("COUNT") === "1") {
-    // Prefer the known next occurrence over the recurrence start when both are given.
-    const at = validTime(raw.nextRunAt) ?? validTime(raw.dtstart);
-    return at === null ? "Runs once" : onceSchedule(at, str(raw.timezone));
-  }
   for (const key of parts.keys()) {
-    if (key === "COUNT" || key === "UNTIL") return CUSTOM_SCHEDULE;
-    if (!["FREQ", "INTERVAL", "BYHOUR", "BYMINUTE", "BYDAY", "BYMONTHDAY"].includes(key))
+    if (key === "UNTIL") return CUSTOM_SCHEDULE;
+    if (key === "COUNT" && parts.get("COUNT") !== "1") return CUSTOM_SCHEDULE;
+    if (!["FREQ", "INTERVAL", "BYHOUR", "BYMINUTE", "BYDAY", "BYMONTHDAY", "COUNT"].includes(key))
       return CUSTOM_SCHEDULE;
   }
   const freq = parts.get("FREQ")?.toUpperCase();
-  // A constraint this phrasing cannot express faithfully (a bad interval, clock, or
-  // month-day value, including valid forms like BYMONTHDAY=-1) is a custom schedule,
-  // never a partial plain reading that silently drops it.
+  if (!["YEARLY", "MONTHLY", "WEEKLY", "DAILY", "HOURLY", "MINUTELY"].includes(freq ?? ""))
+    return CUSTOM_SCHEDULE;
+  // The whole rule is validated before any label, one-time included. A constraint this
+  // phrasing cannot express faithfully (a bad interval, clock, or month-day value,
+  // including valid forms like BYMONTHDAY=-1) is a custom schedule, never a partial
+  // plain reading that silently drops it.
   const intervalList = parts.has("INTERVAL") ? intList(parts.get("INTERVAL")) : [1];
-  if (!intervalList || (intervalList[0] ?? 0) < 1) return CUSTOM_SCHEDULE;
-  const interval = intervalList[0] ?? 1;
+  const interval = intervalList?.length === 1 ? (intervalList[0] ?? 0) : 0;
+  if (interval < 1) return CUSTOM_SCHEDULE;
   const hours = parts.has("BYHOUR") ? intList(parts.get("BYHOUR")) : null;
   const minutes = parts.has("BYMINUTE") ? intList(parts.get("BYMINUTE")) : null;
   if (parts.has("BYHOUR") && (!hours || hours.some((hour) => hour > 23))) return CUSTOM_SCHEDULE;
   if (parts.has("BYMINUTE") && (!minutes || minutes.some((minute) => minute > 59)))
     return CUSTOM_SCHEDULE;
+  // A minute restriction with no hour cannot be expressed beside a clock it does not set.
+  if (parts.has("BYMINUTE") && !parts.has("BYHOUR")) return CUSTOM_SCHEDULE;
   const monthDays = parts.has("BYMONTHDAY") ? intList(parts.get("BYMONTHDAY")) : null;
   if (parts.has("BYMONTHDAY") && (!monthDays || monthDays.some((day) => day < 1 || day > 31)))
     return CUSTOM_SCHEDULE;
+  let dayTokens: string[] = [];
+  if (parts.has("BYDAY")) {
+    const rawTokens = (parts.get("BYDAY") ?? "")
+      .split(",")
+      .map((token) => token.trim().toUpperCase());
+    if (rawTokens.some((token) => token === "")) return CUSTOM_SCHEDULE;
+    if (rawTokens.some((token) => /^[-+0-9]/.test(token) || WEEKDAYS[token] === undefined))
+      return CUSTOM_SCHEDULE;
+    dayTokens = rawTokens;
+  }
+  if (parts.get("COUNT") === "1") {
+    // Prefer the known next occurrence over the recurrence start when both are given.
+    const at = validTime(raw.nextRunAt) ?? validTime(raw.dtstart);
+    return at === null ? "Runs once" : onceSchedule(at, str(raw.timezone));
+  }
   const times = timesAt(hours, minutes);
-  const dayTokens = (parts.get("BYDAY") ?? "")
-    .split(",")
-    .map((token) => token.trim().toUpperCase())
-    .filter(Boolean);
-  if (dayTokens.some((token) => /^[-+0-9]/.test(token))) return CUSTOM_SCHEDULE;
   switch (freq) {
     case "YEARLY":
       return parts.has("BYDAY") || parts.has("BYMONTHDAY")
