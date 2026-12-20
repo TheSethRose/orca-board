@@ -6,13 +6,21 @@ import {
   buildBoard,
   COLUMNS,
   type ColumnKey,
+  type ColumnSettings,
   captureDoneClear,
   cardNumberLabel,
   type DoneClearState,
   type Item,
   type ItemsResponse,
+  initialColumnSettings,
+  insertionSlot,
   itemLabel,
+  mergeVisibleOrder,
+  moveColumnKey,
+  parseColumnOrder,
   parseDoneClear,
+  setBotHidden,
+  setColumnHidden,
 } from "../board";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
@@ -20,13 +28,16 @@ import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { answerFeedback, renderAnswerControls } from "./answer";
 import { openDetail } from "./detail";
 import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
-import { ARROW_ICON, PR_ICON, STATUS_ICONS } from "./icons";
+import { ARROW_ICON, EYE_OFF_ICON, GRIP_ICON, PR_ICON, STATUS_ICONS } from "./icons";
 import { initNewCard } from "./new-card";
 
 const POLL_MS = 12_000;
 const BOTS_KEY = "orca-board:bots";
 const DONE_COLLAPSED_KEY = "orca-board:done-collapsed";
 const DONE_CLEARED_KEY = "orca-board:done-cleared";
+const COLUMN_SETTINGS_KEY = "orca-board:column-settings";
+/** The older order-only key, read once to migrate into the shared settings when the shared key is absent. */
+const COLUMN_ORDER_KEY = "orca-board:column-order";
 
 const boardEl = document.getElementById("board") as HTMLElement;
 const alertEl = document.getElementById("alert") as HTMLElement;
@@ -34,6 +45,12 @@ const noticeEl = document.getElementById("notice") as HTMLElement;
 const savedNoticeEl = document.getElementById("saved-notice") as HTMLElement;
 const updatedEl = document.getElementById("updated") as HTMLElement;
 const filterEl = document.getElementById("bot-filter") as HTMLElement & { value: string[] };
+const columnsButtonEl = document.getElementById("columns-open") as HTMLButtonElement;
+const columnsPanelEl = document.getElementById("columns-panel") as HTMLElement;
+const columnsListEl = document.getElementById("columns-list") as HTMLElement;
+const hideBotsButtonEl = document.getElementById("hide-bots-open") as HTMLButtonElement;
+const hideBotsPanelEl = document.getElementById("hide-bots-panel") as HTMLElement;
+const hideBotsListEl = document.getElementById("hide-bots-list") as HTMLElement;
 
 let items: Item[] = [];
 let loadedAt: number | null = null;
@@ -41,9 +58,42 @@ let failedAt: number | null = null;
 let bots = initialBots(location.search, readLocal(BOTS_KEY));
 /** The bots the chips show as chosen: `bots` minus names no item has. Empty means All. */
 let shownBots = bots;
+/** Every bot that owned a visible item at the last render, for the Hide bots picker. */
+let knownBots: string[] = [];
 
 /** The stored Clear state, or null when Done was never cleared (or storage is invalid). */
 let doneClear: DoneClearState | null = parseDoneClear(readLocal(DONE_CLEARED_KEY), Date.now());
+
+/**
+ * The user's column settings: order plus hidden columns, in one stored value. An older
+ * order-only value is folded in and saved in the shared shape when this is first read and
+ * the shared key is absent. A load never rewrites settings for any other reason.
+ */
+const storedColumnSettings = readLocal(COLUMN_SETTINGS_KEY);
+let columnSettings: ColumnSettings = initialColumnSettings(
+  storedColumnSettings,
+  readLocal(COLUMN_ORDER_KEY),
+);
+if (storedColumnSettings === null && parseColumnOrder(readLocal(COLUMN_ORDER_KEY)) !== null) {
+  writeLocal(COLUMN_SETTINGS_KEY, JSON.stringify(columnSettings));
+}
+
+/** A column drag in progress, from grip pointerdown until drop or cancel. */
+interface ColumnDrag {
+  key: string;
+  handle: HTMLElement;
+  section: HTMLElement;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastY: number;
+  dragging: boolean;
+  /** Insertion place in the column list with the dragged column taken out, or null before the drag moves. */
+  insertIndex: number | null;
+}
+
+let columnDrag: ColumnDrag | null = null;
 
 function readLocal(key: string): string | null {
   try {
@@ -177,6 +227,36 @@ function restoreFocus(spot: FocusSpot | null, before: Element | null) {
   }
 }
 
+/** The grip handle at the start of a column header. It sits outside the Done toggle, so dragging it never collapses Done. */
+function renderDragHandle(key: ColumnKey, title: string): HTMLElement {
+  return el(
+    "button",
+    {
+      type: "button",
+      className: "column-drag",
+      dataset: { key },
+      ariaLabel: `Reorder ${title} column`,
+    },
+    [icon(GRIP_ICON, "drag-icon")],
+  );
+}
+
+/** The eye-off button at the end of a column header. It hides the column at once; focus lands on the Columns button, which brings it back. */
+function renderHideButton(key: ColumnKey, title: string): HTMLElement {
+  const button = el(
+    "button",
+    { type: "button", className: "column-hide", ariaLabel: `Hide ${title} column` },
+    [icon(EYE_OFF_ICON, "hide-icon")],
+  );
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    saveColumnSettings(setColumnHidden(columnSettings, key, true));
+    columnsButtonEl.focus();
+  });
+  return button;
+}
+
 /** Builds a column. Done gets a heading button that collapses its cards, and a Clear button. */
 function renderSection(key: ColumnKey, title: string): HTMLElement {
   const empty = el("div", { className: "empty" }, [
@@ -194,7 +274,11 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
   const cards = el("div", { className: "cards" });
   if (key !== "done") {
     return el("section", { className: "column", dataset: { key } }, [
-      el("h2", { className: "column-head", tabIndex: -1 }, headParts),
+      el("h2", { className: "column-head", tabIndex: -1 }, [
+        renderDragHandle(key, title),
+        ...headParts,
+        renderHideButton(key, title),
+      ]),
       cards,
       empty,
     ]);
@@ -226,9 +310,11 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
   });
   collapsible.append(
     el("h2", { className: "column-head", tabIndex: -1 }, [
+      renderDragHandle(key, title),
       el("ui-collapsible-trigger" as "div", { className: "column-toggle-wrap" }, [
         el("button", { type: "button", className: "column-toggle" }, headParts),
       ]),
+      renderHideButton(key, title),
       clear,
     ]),
     panel,
@@ -244,8 +330,10 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
 function renderColumns() {
   const spot = focusSpot();
   const before = document.activeElement;
-  const board = buildBoard(items, { now: Date.now(), bots, doneClear });
+  const board = buildBoard(items, { now: Date.now(), bots, doneClear, columnSettings });
+  knownBots = board.bots;
   renderChips(board.bots, board.selected);
+  const sections: HTMLElement[] = [];
   for (const column of board.columns) {
     let section = boardEl.querySelector<HTMLElement>(`section[data-key="${column.key}"]`);
     if (!section) {
@@ -278,8 +366,29 @@ function renderColumns() {
     });
     while (list.children.length > next.length) list.lastElementChild?.remove();
     (section.querySelector(".empty") as HTMLElement).hidden = next.length > 0;
+    sections.push(section);
+  }
+  // Take hidden columns out of the DOM, then put the sections in board order, moving
+  // only the ones out of place. A drag in progress keeps the DOM where it is, so a
+  // refresh cannot cancel or scramble it; the drop re-renders with the new order.
+  if (!columnDrag) {
+    const visible = new Set(board.columns.map((column) => column.key));
+    for (const section of columnSections()) {
+      if (!visible.has((section.dataset.key ?? "") as ColumnKey)) section.remove();
+    }
+    let after: Element | null = null;
+    for (const section of sections) {
+      if ((after ? after.nextElementSibling : boardEl.firstElementChild) !== section) {
+        if (after) after.after(section);
+        else boardEl.prepend(section);
+      }
+      after = section;
+    }
   }
   boardEl.setAttribute("aria-busy", "false");
+  // A render during a drag may have moved the geometry: re-measure and re-mark the
+  // slot from the current pointer position. The drop still commits the marked slot.
+  if (columnDrag?.dragging) updateColumnInsertion(columnDrag, columnDrag.lastX, columnDrag.lastY);
   restoreFocus(spot, before);
 }
 
@@ -436,6 +545,387 @@ boardEl.addEventListener("click", (event) => {
     openDetail(item, COLUMNS.find((c) => c.key === item.status)?.title ?? item.status, () =>
       refresh(),
     );
+});
+
+function columnSections(): HTMLElement[] {
+  return [...boardEl.querySelectorAll<HTMLElement>("section.column")];
+}
+
+/** Saves the shared column settings and shows them at once. This is the only place the stored settings are written, apart from the one-time migration on load. */
+function saveColumnSettings(next: ColumnSettings) {
+  columnSettings = next;
+  writeLocal(COLUMN_SETTINGS_KEY, JSON.stringify(next));
+  if (loadedAt !== null) renderColumns();
+}
+
+/**
+ * Saves a newly arranged visible order merged into the full saved order, so hidden and
+ * currently absent columns keep their slots and return to them when shown again.
+ */
+function applyColumnOrder(nextVisible: string[]) {
+  saveColumnSettings({
+    ...columnSettings,
+    order: mergeVisibleOrder(columnSettings.order, nextVisible),
+  });
+}
+
+/** Rebuilds the Columns picker list from every column the board can show, checked means shown. */
+function renderColumnsPicker() {
+  columnsListEl.replaceChildren(
+    ...COLUMNS.map(({ key, title }) => {
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = !columnSettings.hidden.includes(key);
+      input.addEventListener("change", () => {
+        saveColumnSettings(setColumnHidden(columnSettings, key, !input.checked));
+      });
+      return el("label", { className: "column-choice" }, [input, el("span", {}, [title])]);
+    }),
+  );
+}
+
+/** Rebuilds the Hide bots picker list from every known bot, checked means hidden. */
+function renderHideBotsPicker() {
+  hideBotsListEl.replaceChildren(
+    ...knownBots.map((name) => {
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = columnSettings.hiddenBots.includes(name);
+      input.addEventListener("change", () => {
+        saveColumnSettings(setBotHidden(columnSettings, name, input.checked));
+      });
+      return el("label", { className: "column-choice" }, [input, el("span", {}, [name])]);
+    }),
+  );
+}
+
+interface Picker {
+  panel: HTMLElement;
+  button: HTMLButtonElement;
+  list: HTMLElement;
+  close: (returnFocus: boolean) => void;
+  isOpen: () => boolean;
+}
+
+const pickers: Picker[] = [];
+let pickerListenersInstalled = false;
+
+/** Places a panel under its button, clamped inside the viewport. The panel CSS bounds its height and scrolls the list. */
+function positionPicker(panel: HTMLElement, button: HTMLElement) {
+  const rect = button.getBoundingClientRect();
+  panel.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
+  panel.style.top = `${rect.bottom + 8}px`;
+  panel.hidden = false;
+  const box = panel.getBoundingClientRect();
+  panel.style.top = `${Math.max(8, Math.min(rect.bottom + 8, window.innerHeight - box.height - 8))}px`;
+  panel.style.right = `${Math.max(
+    8,
+    Math.min(window.innerWidth - rect.right, Math.max(8, window.innerWidth - box.width - 8)),
+  )}px`;
+}
+
+/**
+ * One shared picker behavior for Columns and Hide bots: the button toggles its panel,
+ * opening one closes the others, Escape closes at document level wherever focus is,
+ * and a press outside closes too. The outside press is heard in the capture phase, so
+ * it still fires when the press starts on a column grip, whose own handler stops the
+ * event later on.
+ */
+function createPicker(config: {
+  panel: HTMLElement;
+  button: HTMLButtonElement;
+  list: HTMLElement;
+  render: () => void;
+}): Picker {
+  const picker: Picker = {
+    panel: config.panel,
+    button: config.button,
+    list: config.list,
+    isOpen: () => !config.panel.hidden,
+    close: (returnFocus: boolean) => {
+      if (config.panel.hidden) return;
+      config.panel.hidden = true;
+      if (returnFocus) config.button.focus();
+    },
+  };
+  pickers.push(picker);
+  config.button.addEventListener("click", () => {
+    if (!config.panel.hidden) {
+      picker.close(true);
+      return;
+    }
+    for (const other of pickers) {
+      if (other !== picker) other.close(false);
+    }
+    config.render();
+    positionPicker(config.panel, config.button);
+    const first = config.list.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    if (first) first.focus();
+    else config.panel.focus();
+  });
+  if (!pickerListenersInstalled) {
+    pickerListenersInstalled = true;
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      const open = pickers.find((candidate) => candidate.isOpen());
+      if (!open) return;
+      event.preventDefault();
+      open.close(true);
+    });
+    document.addEventListener(
+      "pointerdown",
+      (event) => {
+        const target = event.target as Node;
+        for (const candidate of pickers) {
+          if (
+            candidate.isOpen() &&
+            !candidate.panel.contains(target) &&
+            !candidate.button.contains(target)
+          )
+            candidate.close(false);
+        }
+      },
+      true,
+    );
+  }
+  return picker;
+}
+
+createPicker({
+  panel: columnsPanelEl,
+  button: columnsButtonEl,
+  list: columnsListEl,
+  render: renderColumnsPicker,
+});
+createPicker({
+  panel: hideBotsPanelEl,
+  button: hideBotsButtonEl,
+  list: hideBotsListEl,
+  render: renderHideBotsPicker,
+});
+
+function clearDropIndicator() {
+  for (const node of boardEl.querySelectorAll(".column.drop-before, .column.drop-after")) {
+    node.classList.remove("drop-before", "drop-after");
+  }
+}
+
+/**
+ * Works out where a drag would land and marks it. Rects are read live on every call, so
+ * a refresh during the drag cannot leave stale geometry behind.
+ */
+function updateColumnInsertion(drag: ColumnDrag, clientX: number, clientY: number) {
+  const rects = columnSections().map((section) => {
+    const rect = section.getBoundingClientRect();
+    return {
+      key: section.dataset.key ?? "",
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+  });
+  const slot = insertionSlot(rects, drag.key, clientX, clientY);
+  drag.insertIndex = slot.index;
+  clearDropIndicator();
+  if (slot.targetKey) {
+    columnSections()
+      .find((section) => section.dataset.key === slot.targetKey)
+      ?.classList.add(slot.before ? "drop-before" : "drop-after");
+  }
+}
+
+let dragFrameId: number | null = null;
+
+/** Scrolls toward a held pointer at a scroll edge. Returns true when anything moved. */
+function dragEdgeScroll(drag: ColumnDrag): boolean {
+  let scrolled = false;
+  const rect = boardEl.getBoundingClientRect();
+  if (boardEl.scrollWidth > boardEl.clientWidth) {
+    if (drag.lastX >= rect.left && drag.lastX < rect.left + 56 && boardEl.scrollLeft > 0) {
+      boardEl.scrollLeft -= 16;
+      scrolled = true;
+    } else if (
+      drag.lastX <= rect.right &&
+      drag.lastX > rect.right - 56 &&
+      boardEl.scrollLeft < boardEl.scrollWidth - boardEl.clientWidth
+    ) {
+      boardEl.scrollLeft += 16;
+      scrolled = true;
+    }
+  }
+  const sections = columnSections();
+  const firstTop = sections[0]?.getBoundingClientRect().top;
+  const multiRow =
+    firstTop !== undefined &&
+    sections.some((section) => Math.abs(section.getBoundingClientRect().top - firstTop) > 4);
+  if (multiRow && document.documentElement.scrollHeight > window.innerHeight) {
+    if (drag.lastY < 56) {
+      window.scrollBy(0, -16);
+      scrolled = true;
+    } else if (drag.lastY > window.innerHeight - 56) {
+      window.scrollBy(0, 16);
+      scrolled = true;
+    }
+  }
+  return scrolled;
+}
+
+/**
+ * Runs every frame while a drag is held still: edge scrolling, then a fresh measure
+ * from live rects at the current pointer position. Measuring every frame (not only
+ * after a scroll or a move) means a refresh render that changes geometry mid-drag
+ * re-marks the slot at once, even with the pointer stationary away from any edge.
+ */
+function dragScrollLoop() {
+  dragFrameId = null;
+  const drag = columnDrag;
+  if (!drag?.dragging) return;
+  dragEdgeScroll(drag);
+  updateColumnInsertion(drag, drag.lastX, drag.lastY);
+  dragFrameId = requestAnimationFrame(dragScrollLoop);
+}
+
+function startDragScrollLoop() {
+  if (dragFrameId === null) dragFrameId = requestAnimationFrame(dragScrollLoop);
+}
+
+function stopDragScrollLoop() {
+  if (dragFrameId !== null) {
+    cancelAnimationFrame(dragFrameId);
+    dragFrameId = null;
+  }
+}
+
+/**
+ * Ends a drag. A drop commits the slot already marked in `insertIndex`; it is never
+ * recomputed from the release position, so post-scroll pointer positions cannot move
+ * the landing spot. A cancel saves nothing.
+ */
+function endColumnDrag(drop: boolean) {
+  const drag = columnDrag;
+  if (!drag) return;
+  columnDrag = null;
+  stopDragScrollLoop();
+  clearDropIndicator();
+  boardEl.classList.remove("is-dragging-column");
+  drag.section.classList.remove("is-dragging");
+  try {
+    drag.handle.releasePointerCapture(drag.pointerId);
+  } catch {
+    // Capture was already released.
+  }
+  if (!drop || !drag.dragging || drag.insertIndex === null) return;
+  const keys = columnSections()
+    .map((section) => section.dataset.key ?? "")
+    .filter((key) => key !== "");
+  const ordered = moveColumnKey(keys, drag.key, drag.insertIndex);
+  if (ordered.join("\n") !== keys.join("\n")) applyColumnOrder(ordered);
+}
+
+// Dragging starts at the grip only. preventDefault keeps the drag from selecting text,
+// and stopping the event keeps it away from card opening and the Done toggle.
+boardEl.addEventListener("pointerdown", (event) => {
+  // Only the pointer that starts a drag drives it; later pointers are ignored.
+  if (columnDrag) return;
+  const handle = (event.target as HTMLElement).closest<HTMLElement>(".column-drag");
+  const section = handle?.closest<HTMLElement>("section.column");
+  const key = section?.dataset.key;
+  if (!handle || !section || !key) return;
+  event.preventDefault();
+  event.stopPropagation();
+  columnDrag = {
+    key,
+    handle,
+    section,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    lastX: event.clientX,
+    lastY: event.clientY,
+    dragging: false,
+    insertIndex: null,
+  };
+  try {
+    handle.setPointerCapture(event.pointerId);
+  } catch {
+    // The pointer already ended; window listeners below still track this drag.
+  }
+});
+
+window.addEventListener(
+  "pointermove",
+  (event) => {
+    const drag = columnDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    drag.lastX = event.clientX;
+    drag.lastY = event.clientY;
+    if (!drag.dragging && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4)
+      return;
+    if (!drag.dragging) {
+      drag.dragging = true;
+      boardEl.classList.add("is-dragging-column");
+      drag.section.classList.add("is-dragging");
+      startDragScrollLoop();
+    }
+    event.preventDefault();
+    updateColumnInsertion(drag, event.clientX, event.clientY);
+  },
+  { passive: false },
+);
+
+window.addEventListener("pointerup", (event) => {
+  const drag = columnDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  // The marked slot is committed as it stands; the release position is not recomputed.
+  endColumnDrag(true);
+});
+
+window.addEventListener("pointercancel", (event) => {
+  if (columnDrag?.pointerId === event.pointerId) endColumnDrag(false);
+});
+
+window.addEventListener("lostpointercapture", (event) => {
+  if (columnDrag?.pointerId === event.pointerId) endColumnDrag(false);
+});
+
+// A grip click never reaches the Done toggle or a card.
+boardEl.addEventListener(
+  "click",
+  (event) => {
+    if ((event.target as HTMLElement).closest(".column-drag")) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  },
+  true,
+);
+
+// The grip is a button, so the keyboard moves its column one place at a time too.
+boardEl.addEventListener("keydown", (event) => {
+  const handle = (event.target as HTMLElement).closest<HTMLElement>(".column-drag");
+  const key = handle?.dataset.key;
+  if (!handle || !key) return;
+  const step =
+    event.key === "ArrowLeft" || event.key === "ArrowUp"
+      ? -1
+      : event.key === "ArrowRight" || event.key === "ArrowDown"
+        ? 1
+        : 0;
+  if (!step) return;
+  event.preventDefault();
+  const keys = columnSections()
+    .map((section) => section.dataset.key ?? "")
+    .filter((candidate) => candidate !== "");
+  const from = keys.indexOf(key);
+  if (from < 0) return;
+  const to = Math.max(0, Math.min(keys.length - 1, from + step));
+  if (to === from) return;
+  applyColumnOrder(moveColumnKey(keys, key, to));
+  columnSections()
+    .find((section) => section.dataset.key === key)
+    ?.querySelector<HTMLElement>(".column-drag")
+    ?.focus();
 });
 
 filterEl.addEventListener("valuechange", (event) => {

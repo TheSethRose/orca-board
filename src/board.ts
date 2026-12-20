@@ -238,6 +238,277 @@ export const COLUMNS: { key: ColumnKey; title: string }[] = [
   { key: "done", title: "Done" },
 ];
 
+/**
+ * Reads a saved column order: a JSON list of column ids. Nothing stored, malformed JSON, a
+ * non-list value, or any entry that is not a non-empty string reads as null, so the default
+ * order shows. A repeated id keeps its first place. Ids with no matching column stay in the
+ * list; ordering ignores them.
+ */
+export function parseColumnOrder(value: string | null): string[] | null {
+  if (!value) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(data)) return null;
+  const checked: string[] = [];
+  for (const entry of data) {
+    if (typeof entry !== "string" || entry.trim() === "") return null;
+    checked.push(entry.trim());
+  }
+  return [...new Set(checked)];
+}
+
+/**
+ * The display order for `defaultKeys` under a saved order: saved ids that match a current
+ * key come first in saved sequence, then every other current key in default order. Saved
+ * ids with no current key are ignored. Neither input is changed.
+ */
+export function orderedColumnKeys(
+  defaultKeys: readonly string[],
+  saved: readonly string[] | null,
+): string[] {
+  if (!saved?.length) return [...defaultKeys];
+  const available = new Set(defaultKeys);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const key of saved) {
+    if (!available.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  for (const key of defaultKeys) {
+    if (!seen.has(key)) out.push(key);
+  }
+  return out;
+}
+
+/**
+ * Moves `key` to `insertIndex` in the list with `key` taken out, clamped to either end,
+ * so index 0 is the front and the list length minus one is the end. An unknown `key`
+ * leaves the order unchanged.
+ */
+export function moveColumnKey(keys: readonly string[], key: string, insertIndex: number): string[] {
+  const without = keys.filter((candidate) => candidate !== key);
+  if (without.length === keys.length) return [...keys];
+  const at = Math.max(0, Math.min(Math.trunc(insertIndex) || 0, without.length));
+  without.splice(at, 0, key);
+  return without;
+}
+
+/** The one saved settings value: the arranged column order (hidden columns included), the hidden columns, and the hidden bots. */
+export interface ColumnSettings {
+  order: string[];
+  hidden: string[];
+  hiddenBots: string[];
+}
+
+/** The usable ids in a stored list field: non-empty strings only, first place kept for repeats. */
+function cleanIdList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const id = entry.trim();
+    if (id !== "" && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+/**
+ * Reads a saved column settings value. Nothing stored, malformed JSON, or a non-object
+ * value reads as null. A field with the wrong type reads as an empty list for that field
+ * alone, and entries that are not non-empty strings are dropped, so valid entries survive
+ * a partly malformed value.
+ */
+export function parseColumnSettings(value: string | null): ColumnSettings | null {
+  if (!value) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (!isObject(data)) return null;
+  return {
+    order: cleanIdList(data.order),
+    hidden: cleanIdList(data.hidden),
+    hiddenBots: cleanIdList(data.hiddenBots),
+  };
+}
+
+/**
+ * The column settings to start with: the shared store when it is present (an unusable
+ * value there means defaults), else the older order-only saved value folded into the
+ * shared shape, else defaults.
+ */
+export function initialColumnSettings(
+  stored: string | null,
+  legacyStored: string | null,
+): ColumnSettings {
+  if (stored !== null)
+    return parseColumnSettings(stored) ?? { order: [], hidden: [], hiddenBots: [] };
+  const legacy = parseColumnOrder(legacyStored);
+  return legacy
+    ? { order: legacy, hidden: [], hiddenBots: [] }
+    : { order: [], hidden: [], hiddenBots: [] };
+}
+
+/**
+ * The columns to show, in saved order: the ordered keys with the hidden ones taken out.
+ * A hidden column keeps its saved place, so showing it again puts it back there.
+ */
+export function visibleColumnKeys(
+  defaultKeys: readonly string[],
+  settings: ColumnSettings | null,
+): string[] {
+  const hidden = new Set(settings?.hidden ?? []);
+  return orderedColumnKeys(defaultKeys, settings?.order ?? null).filter((key) => !hidden.has(key));
+}
+
+/** The settings with one column hidden or shown. The saved order is kept either way. */
+export function setColumnHidden(
+  settings: ColumnSettings | null,
+  key: string,
+  hidden: boolean,
+): ColumnSettings {
+  const base = settings ?? { order: [], hidden: [], hiddenBots: [] };
+  const ids = new Set(base.hidden);
+  if (hidden) ids.add(key);
+  else ids.delete(key);
+  return { order: [...base.order], hidden: [...ids], hiddenBots: [...base.hiddenBots] };
+}
+
+/**
+ * The settings with one bot hidden or shown. Names with no current bot stay in the list,
+ * so a bot that is away for now keeps its choice when it comes back.
+ */
+export function setBotHidden(
+  settings: ColumnSettings | null,
+  name: string,
+  hidden: boolean,
+): ColumnSettings {
+  const base = settings ?? { order: [], hidden: [], hiddenBots: [] };
+  const names = new Set(base.hiddenBots);
+  if (hidden) names.add(name);
+  else names.delete(name);
+  return { order: [...base.order], hidden: [...base.hidden], hiddenBots: [...names] };
+}
+
+/** The items whose owning bot is not hidden. Names with no current bot simply match nothing. */
+export function excludeHiddenBots<T extends { owner: string }>(
+  items: readonly T[],
+  settings: ColumnSettings | null,
+): T[] {
+  if (!settings?.hiddenBots.length) return [...items];
+  const hidden = new Set(settings.hiddenBots);
+  return items.filter((item) => !hidden.has(item.owner));
+}
+
+/**
+ * Merges a newly arranged visible order into the full saved order: the visible entries
+ * take the slots that visible columns occupied, in the new sequence, while entries for
+ * hidden or currently absent columns keep their slots. Visible entries with no slot in
+ * the full order are appended at the end.
+ */
+export function mergeVisibleOrder(
+  fullOrder: readonly string[],
+  visibleOrder: readonly string[],
+): string[] {
+  const visible = new Set(visibleOrder);
+  const queue = [...visibleOrder];
+  const out: string[] = [];
+  for (const entry of fullOrder) {
+    if (!visible.has(entry)) {
+      out.push(entry);
+      continue;
+    }
+    const next = queue.shift();
+    if (next !== undefined) out.push(next);
+  }
+  out.push(...queue);
+  return out;
+}
+
+/** A column section's layout box, for working out where a drag would land. */
+export interface ColumnRect {
+  key: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** Where a drag would insert its column: a place in the list with the dragged column taken out, and the section the insertion bar marks. */
+export interface InsertionSlot {
+  index: number;
+  targetKey: string | null;
+  before: boolean;
+}
+
+/**
+ * The insertion slot for a pointer over laid-out columns. Columns are grouped into rows
+ * by their tops; the pointer Y picks the row, then X is compared only with that row's
+ * columns, so a wrapped multi-row layout inserts where the pointer actually is. When
+ * every row holds just one column (a single-column stack), Y is compared with the
+ * columns' vertical midpoints in stack order instead. The layout is classified from
+ * all rectangles, dragged column included; it is filtered out only when the insertion
+ * candidates are built.
+ */
+export function insertionSlot(
+  rects: readonly ColumnRect[],
+  dragKey: string,
+  clientX: number,
+  clientY: number,
+): InsertionSlot {
+  const others = rects.filter((rect) => rect.key !== dragKey);
+  const first = others[0];
+  if (!first) return { index: 0, targetKey: null, before: true };
+  const groupRows = (list: readonly ColumnRect[]): ColumnRect[][] => {
+    const grouped: ColumnRect[][] = [];
+    for (const rect of list) {
+      const row = grouped[grouped.length - 1];
+      const rowTop = row?.[0]?.top;
+      if (row && rowTop !== undefined && Math.abs(rect.top - rowTop) <= 4) row.push(rect);
+      else grouped.push([rect]);
+    }
+    return grouped;
+  };
+  // Classify the layout from every section, dragged column included: a horizontal
+  // board with just two visible columns still has a row partner for the dragged one.
+  // Filtering it out first would misread that board as a single-column stack.
+  const rows = groupRows(others);
+  // Single-column stack: every row holds one column, so the pointer Y decides against
+  // the vertical midpoints in stack order. X says nothing useful here.
+  if (groupRows(rects).every((row) => row.length === 1)) {
+    for (const rect of others) {
+      if (clientY < rect.top + rect.height / 2) {
+        return { index: others.indexOf(rect), targetKey: rect.key, before: true };
+      }
+    }
+    const last = others[others.length - 1] ?? first;
+    return { index: others.length, targetKey: last.key, before: false };
+  }
+  let targetRow = rows[rows.length - 1] ?? [first];
+  for (const row of rows) {
+    const bottom = Math.max(...row.map((rect) => rect.top + rect.height));
+    if (clientY <= bottom) {
+      targetRow = row;
+      break;
+    }
+  }
+  for (const rect of targetRow) {
+    if (clientX < rect.left + rect.width / 2) {
+      return { index: others.indexOf(rect), targetKey: rect.key, before: true };
+    }
+  }
+  const last = targetRow[targetRow.length - 1];
+  if (!last) return { index: others.length, targetKey: first.key, before: false };
+  return { index: others.indexOf(last) + 1, targetKey: last.key, before: false };
+}
+
 export const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** How far in the future a Done date may be before it counts as wrong. */
 export const CLOCK_SKEW_MS = 60_000;
@@ -332,7 +603,12 @@ export interface Board {
 
 export function buildBoard(
   items: Item[],
-  options: { now: number; bots?: readonly string[]; doneClear?: DoneClearState | null },
+  options: {
+    now: number;
+    bots?: readonly string[];
+    doneClear?: DoneClearState | null;
+    columnSettings?: ColumnSettings | null;
+  },
 ): Board {
   const clear = options.doneClear
     ? checkedDoneClear(options.doneClear.at, options.doneClear.ids, options.now)
@@ -351,14 +627,30 @@ export function buildBoard(
   });
   const bots = [...new Set(visible.map((item) => item.owner))].sort((a, b) => a.localeCompare(b));
   const selected = bots.filter((name) => options.bots?.includes(name));
-  const shown = selected.length ? visible.filter((item) => selected.includes(item.owner)) : visible;
-  const columns = COLUMNS.map(({ key, title }) => ({
-    key,
-    title,
-    items: shown
-      .filter((item) => columnFor(item.status) === key)
-      .sort((a, b) => b.changedAt - a.changedAt),
-  }));
+  const picked = selected.length
+    ? visible.filter((item) => selected.includes(item.owner))
+    : visible;
+  // The pick-to-show choice applies first; hidden bots are then taken out even when picked.
+  const shown = excludeHiddenBots(picked, options.columnSettings ?? null);
+  const byKey = new Map<ColumnKey, Column>(
+    COLUMNS.map(({ key, title }) => [
+      key,
+      {
+        key,
+        title,
+        items: shown
+          .filter((item) => columnFor(item.status) === key)
+          .sort((a, b) => b.changedAt - a.changedAt),
+      },
+    ]),
+  );
+  const columns = visibleColumnKeys(
+    COLUMNS.map((column) => column.key),
+    options.columnSettings ?? null,
+  ).flatMap((key) => {
+    const column = byKey.get(key as ColumnKey);
+    return column ? [column] : [];
+  });
   return { columns, bots, selected };
 }
 
