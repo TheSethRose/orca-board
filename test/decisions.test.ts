@@ -27,6 +27,7 @@ const item = (overrides: Partial<Item>): Item => ({
   pr: null,
   questions: [],
   wait: null,
+  workers: null,
   ...overrides,
   assigneeKind: overrides.assigneeKind ?? null,
   createdAt: overrides.createdAt ?? 0,

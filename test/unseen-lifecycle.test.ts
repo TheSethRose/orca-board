@@ -100,6 +100,7 @@ const detailFor = (id: string, history: HistoryEntry[]) => ({
   ),
   questions: [],
   wait: null,
+  workers: null,
   version: 1,
   prs: [],
   links: [],
@@ -170,6 +171,7 @@ const openItemArg = (uid: string) => ({
   pr: null,
   questions: [],
   wait: null,
+  workers: null,
 });
 
 describe("changes-since dot lifecycle", () => {

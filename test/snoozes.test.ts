@@ -30,6 +30,7 @@ const item = (over: Partial<Item>): Item => ({
   description: over.description ?? null,
   snoozedUntil: over.snoozedUntil ?? null,
   wait: over.wait ?? null,
+  workers: over.workers ?? null,
   assigneeKind: over.assigneeKind ?? null,
   createdAt: over.createdAt ?? 0,
 });
