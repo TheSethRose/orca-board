@@ -197,16 +197,42 @@ async function items(): Promise<ItemsResponse> {
   return promise;
 }
 
+/**
+ * The card time from an already-cached list snapshot, or null when no snapshot exists yet.
+ * Reading the snapshot never starts a list read: alignment alone is not worth one.
+ */
+function cachedCardChangedAt(uid: string): number | null {
+  if (!cached?.body.ok) return null;
+  return cached.body.items.find((item) => item.id === uid)?.changedAt ?? null;
+}
+
+/**
+ * A fixture detail shifted to its card time from an already-cached list snapshot, applied
+ * per reply so a detail first read cold still aligns once a board load exists. With no
+ * snapshot the detail is served as-is; alignment alone never starts a list read.
+ */
+function alignedFixtureDetail(item: ItemDetail): ItemDetail {
+  if (!FIXTURE || item.changedAt === null) return item;
+  const cardAt = cachedCardChangedAt(item.id);
+  if (cardAt === null) return item;
+  const shift = cardAt - item.changedAt;
+  if (shift === 0) return item;
+  return {
+    ...item,
+    changedAt: cardAt,
+    history: item.history.map((entry) => ({ ...entry, at: entry.at + shift })),
+  };
+}
+
 async function loadDetail(uid: string): Promise<ItemDetail> {
   if (FIXTURE) {
     const made = fixtureCreatedDetails.get(uid);
     if (made) return made;
   }
   if (FIXTURE && DETAIL_FIXTURE) {
-    // The cached list read gives the card's shifted time, so the details match the card.
-    const [list, details] = await Promise.all([items(), Bun.file(DETAIL_FIXTURE).text()]);
-    const card = list.ok ? list.items.find((item) => item.id === uid) : undefined;
-    const detail = readDetailFixture(details, uid, card?.changedAt ?? null);
+    // Served as-is here; alignedFixtureDetail shifts it per reply from a cached snapshot.
+    const details = await Bun.file(DETAIL_FIXTURE).text();
+    const detail = readDetailFixture(details, uid, null);
     return fixtureAnswered.has(uid)
       ? { ...detail, status: "in_progress" as const, statusLabel: "In progress", question: null }
       : detail;
@@ -296,14 +322,17 @@ async function itemDetail(uid: string): Promise<DetailReply> {
     reply = await pending;
   }
   if (!reply.body.ok) return reply;
-  // The chain is lazy and current: the detail's own description decides whether a list
+  // Fixture times align per reply from a cached snapshot (never by starting a read), and
+  // the chain is lazy and current: the detail's own description decides whether a list
   // read is needed at all, and a valid line resolves against the same shared list
   // snapshot the board serves, outside the detail cache above. A list failure keeps
   // the detail as read rather than failing the open.
-  const item = reply.body.item;
-  if (!parseDependsOnLine(item.description).refs.length) return reply;
+  const item = alignedFixtureDetail(reply.body.item);
+  if (!parseDependsOnLine(item.description).refs.length) {
+    return { status: 200, body: { ok: true, item } };
+  }
   const list = await items();
-  if (!list.ok) return reply;
+  if (!list.ok) return { status: 200, body: { ok: true, item } };
   return { status: 200, body: { ok: true, item: withDependencyChain(item, list.items) } };
 }
 

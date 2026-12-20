@@ -222,39 +222,44 @@ export interface ParsedDependsOn {
 const DEPENDS_ENTRY = /^\[([A-Za-z0-9][A-Za-z0-9_.-]*) #(\d+)\]\(item:(\d+)\)$/;
 
 /**
- * Reads the one Depends on line from an item description and validates the whole line: after
- * "Depends on:" comes one or more `[<Bot> #<number>](item:<number>)` entries separated by
- * comma-space, the text number equals the target number, the scheme is exactly `item:`, and
- * nothing else trails. Any deviation makes the line invalid and yields no references at all,
- * so a partly good line never partly satisfies.
+ * Reads the one Depends on line from an item description and validates the whole line as
+ * written, end included: after "Depends on:" comes one or more
+ * `[<Bot> #<number>](item:<number>)` entries separated by comma-space, the text number
+ * equals the target number, the scheme is exactly `item:`, and nothing trails, not even
+ * whitespace. More than one Depends on line is invalid as a whole, even when every line
+ * is well formed. Any deviation makes the declaration invalid and yields no references
+ * at all, so a partly good declaration never partly satisfies.
  */
 export function parseDependsOnLine(description: string | null | undefined): ParsedDependsOn {
   if (!description) return { present: false, invalid: false, refs: [] };
-  for (const line of description.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("Depends on:")) continue;
-    const rest = trimmed.slice("Depends on:".length);
-    const invalid: ParsedDependsOn = { present: true, invalid: true, refs: [] };
-    if (!rest.startsWith(" ") || rest.startsWith("  ")) return invalid;
-    const entries = rest.slice(1).split(", ");
-    const refs: DependencyRef[] = [];
-    const seen = new Set<string>();
-    for (const entry of entries) {
-      const match = DEPENDS_ENTRY.exec(entry);
-      if (!match) return invalid;
-      const [, owner = "", textNumber = "", targetNumber = ""] = match;
-      if (textNumber !== targetNumber) return invalid;
-      const number = Number(textNumber);
-      if (!Number.isSafeInteger(number) || number <= 0) return invalid;
-      const key = `${owner}#${number}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      refs.push({ owner, number, label: `${owner} #${number}` });
-    }
-    if (!refs.length) return invalid;
-    return { present: true, invalid: false, refs };
+  const declared = description
+    .split(/\r?\n/)
+    .filter((line) => line.trimStart().startsWith("Depends on:"));
+  if (!declared.length) return { present: false, invalid: false, refs: [] };
+  const invalid: ParsedDependsOn = { present: true, invalid: true, refs: [] };
+  if (declared.length > 1) return invalid;
+  // Leading indent is tolerated, but the rest of the line is validated exactly as written:
+  // the end is never trimmed, so trailing spaces or tabs fail the entry match below.
+  const line = (declared[0] as string).trimStart();
+  const rest = line.slice("Depends on:".length);
+  if (!rest.startsWith(" ") || rest.startsWith("  ")) return invalid;
+  const entries = rest.slice(1).split(", ");
+  const refs: DependencyRef[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const match = DEPENDS_ENTRY.exec(entry);
+    if (!match) return invalid;
+    const [, owner = "", textNumber = "", targetNumber = ""] = match;
+    if (textNumber !== targetNumber) return invalid;
+    const number = Number(textNumber);
+    if (!Number.isSafeInteger(number) || number <= 0) return invalid;
+    const key = `${owner}#${number}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    refs.push({ owner, number, label: `${owner} #${number}` });
   }
-  return { present: false, invalid: false, refs: [] };
+  if (!refs.length) return invalid;
+  return { present: true, invalid: false, refs };
 }
 
 /** The valid references on a Depends on line, or none when the line is absent or malformed. */

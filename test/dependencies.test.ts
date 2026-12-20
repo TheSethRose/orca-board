@@ -295,6 +295,16 @@ describe("malformed Depends on lines", () => {
     ["trailing junk", "Depends on: [Eng-Lead #37](item:37) soon"],
     ["empty list", "Depends on:"],
     ["plain text entries", "Depends on: Eng-Lead #37"],
+    ["trailing space", "Depends on: [Eng-Lead #37](item:37) "],
+    ["trailing tab", "Depends on: [Eng-Lead #37](item:37)\t"],
+    [
+      "valid first line plus a second malformed line",
+      "Depends on: [Eng-Lead #37](item:37)\nDepends on: [Eng-Lead #38](item:38",
+    ],
+    [
+      "two identical well-formed lines",
+      "Depends on: [Eng-Lead #37](item:37)\nDepends on: [Eng-Lead #37](item:37)",
+    ],
   ];
 
   for (const [name, line] of cases) {
@@ -637,6 +647,91 @@ describe("detail resolution against the shared list read", () => {
       const dropped = await (await fetch(`${base}/api/items/itm_dropped`)).json();
       expect(dropped.item.dependencies.prerequisites).toEqual([]);
       expect(dropped.item.dependencies.invalid).toBe(false);
+    } finally {
+      server.kill();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+describe("fixture detail alignment", () => {
+  test("cold fixture detail for a no-deps item starts zero list reads, then aligns from the cached snapshot", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-count-"));
+    const listPath = join(dir, "items.json");
+    const counterLog = join(dir, "reads.txt");
+    const preloadPath = join(dir, "counter-preload.mjs");
+    await writeFile(listPath, await Bun.file("fixtures/items.json").text());
+    await writeFile(
+      join(dir, "item-detail.json"),
+      await Bun.file("fixtures/item-detail.json").text(),
+    );
+    await writeFile(counterLog, "");
+    // Test-only instrumentation: runs in the spawned server and counts every read
+    // of the list fixture file, which is how a list load starts in fixture mode.
+    await writeFile(
+      preloadPath,
+      [
+        'import { appendFileSync } from "node:fs";',
+        'const target = process.env.LIST_COUNTER_TARGET || "";',
+        "const orig = Bun.file.bind(Bun);",
+        "Bun.file = (path, opts) => {",
+        "  if (String(path) === target) {",
+        '    try { appendFileSync(process.env.LIST_COUNTER_LOG, "read\\n"); } catch {}',
+        "  }",
+        "  return orig(path, opts);",
+        "};",
+        "",
+      ].join("\n"),
+    );
+
+    const port = 47_000 + Math.floor(Math.random() * 1_000);
+    const base = `http://127.0.0.1:${port}`;
+    const server = Bun.spawn(["bun", "--preload", preloadPath, "src/server.ts"], {
+      env: {
+        ...process.env,
+        PORT: String(port),
+        ORCA_BOARD_FIXTURE: listPath,
+        ORCA_CLI: "/nonexistent/orca",
+        LIST_COUNTER_TARGET: listPath,
+        LIST_COUNTER_LOG: counterLog,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const readCount = async () =>
+      (await readFile(counterLog, "utf8")).split("\n").filter(Boolean).length;
+    try {
+      const reader = (server.stdout as ReadableStream<Uint8Array>).getReader();
+      let out = "";
+      while (!out.includes("orca-board on")) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error(`server exited: ${out}`);
+        out += new TextDecoder().decode(value);
+      }
+      reader.releaseLock();
+
+      // Cold cache (no board load yet): the no-deps detail serves as-is, its raw
+      // fixture time is untouched, and the list fixture is never opened.
+      const cold = await (await fetch(`${base}/api/items/itm_102`)).json();
+      expect(cold.ok).toBe(true);
+      expect(cold.item.id).toBe("itm_102");
+      expect(cold.item.changedAt).toBe(1_799_999_000_000);
+      expect(cold.item.dependencies.prerequisites).toEqual([]);
+      await Bun.sleep(200);
+      expect(await readCount()).toBe(0);
+
+      // A board load starts exactly one list read and fills the snapshot.
+      const list = await (await fetch(`${base}/api/items`)).json();
+      expect(list.ok).toBe(true);
+      expect(await readCount()).toBe(1);
+
+      // Alignment then comes from that cached snapshot: the detail time matches
+      // the card time from the board load, with no new list read started.
+      const card = list.items.find((i: { id: string }) => i.id === "itm_101");
+      const aligned = await (await fetch(`${base}/api/items/itm_101`)).json();
+      expect(aligned.ok).toBe(true);
+      expect(aligned.item.changedAt).toBe(card.changedAt);
+      expect(await readCount()).toBe(1);
     } finally {
       server.kill();
       await rm(dir, { recursive: true, force: true });
