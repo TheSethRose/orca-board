@@ -18,16 +18,12 @@ import {
   initialColumnSettings,
   insertionSlot,
   itemLabel,
-  MESSAGE_PREVIEW_LINES,
-  type MessageCardRef,
   type MessagesResponse,
   mergeVisibleOrder,
-  messagesForCard,
   moveColumnKey,
   NO_ACTIVE_WAIT_LABEL,
   NO_DEADLINE_LABEL,
   nextWakeAt,
-  panelFilterForOpen,
   parseColumnOrder,
   parseDoneClear,
   partitionPlanned,
@@ -37,8 +33,6 @@ import {
   setBotHidden,
   setColumnHidden,
   setPlannedBlockedOpen,
-  sortBotMessages,
-  splitMessageLines,
   statusDisplayLabel,
   untilLabel,
   waitingOnLabels,
@@ -53,15 +47,14 @@ import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
 import {
   ARROW_ICON,
   CHEVRON_DOWN_ICON,
-  CLOSE_ICON,
   EYE_OFF_ICON,
   GRIP_ICON,
   LOCK_ICON,
-  MESSAGE_ICON,
   PR_ICON,
   REFRESH_ICON,
   STATUS_ICONS,
 } from "./icons";
+import { createMessagesPanel } from "./messages-panel";
 import { initNewCard } from "./new-card";
 
 const POLL_MS = 12_000;
@@ -87,11 +80,9 @@ const hideBotsButtonEl = document.getElementById("hide-bots-open") as HTMLButton
 const hideBotsPanelEl = document.getElementById("hide-bots-panel") as HTMLElement;
 const hideBotsListEl = document.getElementById("hide-bots-list") as HTMLElement;
 const messagesButtonEl = document.getElementById("messages-open") as HTMLButtonElement;
-messagesButtonEl.prepend(icon(MESSAGE_ICON, "messages-icon", "md"));
 const messagesPanelEl = document.getElementById("messages-panel") as HTMLElement;
 const messagesBackdropEl = document.getElementById("messages-backdrop") as HTMLElement;
 const messagesCloseEl = document.getElementById("messages-close") as HTMLButtonElement;
-messagesCloseEl.innerHTML = CLOSE_ICON;
 const messagesFilterEl = document.getElementById("messages-filter") as HTMLElement;
 const messagesFilterLabelEl = document.getElementById("messages-filter-label") as HTMLElement;
 const messagesClearEl = document.getElementById("messages-clear") as HTMLButtonElement;
@@ -111,12 +102,6 @@ let knownBots: string[] = [];
 let boardMessages: BotMessage[] = [];
 /** Whether the last messages read failed; the panel then shows its one-line error. */
 let messagesFailed = false;
-/** The card the messages panel is filtered to, set by a card badge, or null for every message. */
-let messagesFilter: MessageCardRef | null = null;
-/** Panel rows opened to show their first lines, by message id. */
-const panelExpandedMessages = new Set<string>();
-/** Panel messages showing every line instead of the first few, by message id. */
-const panelFullMessages = new Set<string>();
 
 /** The stored Clear state, or null when Done was never cleared (or storage is invalid). */
 let doneClear: DoneClearState | null = parseDoneClear(readLocal(DONE_CLEARED_KEY), Date.now());
@@ -294,21 +279,13 @@ function renderCard(item: Item, dependencies?: DependencyState, messageCount = 0
   const foot: Node[] = [];
   if (messageCount > 0) {
     const cardLabel = fullLabel ?? item.title;
-    const badge = el(
-      "button",
-      {
-        type: "button",
-        className: "card-message-badge",
-        ariaLabel: `${messageCount} ${messageCount === 1 ? "message" : "messages"} for ${cardLabel}`,
-      },
-      [icon(MESSAGE_ICON, "card-message-icon", "sm"), String(messageCount)],
+    foot.push(
+      messagesPanel.badge(
+        { id: item.id, owner: item.owner, number: item.number },
+        messageCount,
+        cardLabel,
+      ),
     );
-    badge.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      openMessagesPanelForCard(item);
-    });
-    foot.push(badge);
   }
   if (item.pr) {
     foot.push(
@@ -769,129 +746,29 @@ async function loadMessages() {
   } catch {
     messagesFailed = true;
   }
-  if (!messagesPanelEl.hidden) renderMessagesPanel();
+  if (messagesPanel.isOpen()) messagesPanel.render();
   if (loadedAt !== null && JSON.stringify(boardMessages) !== before) renderColumns();
 }
 
-function messageRouteLabel(message: BotMessage): string {
-  return message.to ? `${message.from} → ${message.to}` : message.from;
-}
-
-/** One message row in the panel: a header button, and its first lines once opened. */
-function renderPanelMessage(message: BotMessage): HTMLElement {
-  const expanded = panelExpandedMessages.has(message.id);
-  const full = panelFullMessages.has(message.id);
-  const lines = splitMessageLines(message.body);
-  const shown = full ? lines : lines.slice(0, MESSAGE_PREVIEW_LINES);
-  const time = document.createElement("time");
-  setTime(time, message.at);
-  const head = el(
-    "button",
-    { type: "button", className: "message-head", ariaExpanded: String(expanded) },
-    [
-      el("span", { className: "message-route" }, [
-        el("span", { className: "message-from" }, [messageRouteLabel(message)]),
-        time,
-      ]),
-      el("span", { className: "message-subject" }, [message.subject]),
-    ],
-  );
-  const bodyBox = el("div", { className: "message-body" });
-  bodyBox.hidden = !expanded;
-  const text = el("p", { className: "message-text" }, [shown.join("\n")]);
-  bodyBox.append(text);
-  if (lines.length > MESSAGE_PREVIEW_LINES) {
-    const toggle = el(
-      "button",
-      { type: "button", className: "message-toggle", ariaExpanded: String(full) },
-      [full ? "Show less" : "Show more"],
-    );
-    toggle.addEventListener("click", () => {
-      const next = !panelFullMessages.has(message.id);
-      if (next) panelFullMessages.add(message.id);
-      else panelFullMessages.delete(message.id);
-      text.textContent = (next ? lines : lines.slice(0, MESSAGE_PREVIEW_LINES)).join("\n");
-      toggle.setAttribute("aria-expanded", String(next));
-      toggle.textContent = next ? "Show less" : "Show more";
-    });
-    bodyBox.append(toggle);
-  }
-  head.addEventListener("click", () => {
-    const next = !panelExpandedMessages.has(message.id);
-    if (next) panelExpandedMessages.add(message.id);
-    else panelExpandedMessages.delete(message.id);
-    bodyBox.hidden = !next;
-    head.setAttribute("aria-expanded", String(next));
-  });
-  return el("article", { className: "message-row" }, [head, bodyBox]);
-}
-
-function renderMessagesPanel() {
-  const shown = messagesFilter
-    ? messagesForCard(boardMessages, messagesFilter, items)
-    : sortBotMessages(boardMessages);
-  messagesFilterEl.hidden = messagesFilter === null;
-  if (messagesFilter) {
-    messagesFilterLabelEl.textContent = itemLabel(messagesFilter) ?? messagesFilter.id;
-  }
-  messagesStateEl.hidden = true;
-  messagesListEl.replaceChildren();
-  if (messagesFailed && !boardMessages.length) {
-    messagesStateEl.hidden = false;
-    messagesStateEl.textContent = "Could not load messages.";
-    return;
-  }
-  if (!shown.length) {
-    messagesStateEl.hidden = false;
-    messagesStateEl.textContent = messagesFilter ? "No messages for this card." : "No messages.";
-    return;
-  }
-  messagesListEl.replaceChildren(...shown.map(renderPanelMessage));
-}
-
-function openMessagesPanel() {
-  messagesPanelEl.hidden = false;
-  messagesBackdropEl.hidden = false;
-  renderMessagesPanel();
-  messagesCloseEl.focus();
-  void loadMessages();
-}
-
-/** Opens the panel filtered to one card, from its message badge. */
-function openMessagesPanelForCard(item: Item) {
-  messagesFilter = panelFilterForOpen("badge", {
-    id: item.id,
-    owner: item.owner,
-    number: item.number,
-  });
-  openMessagesPanel();
-}
-
-function closeMessagesPanel() {
-  if (messagesPanelEl.hidden) return;
-  messagesPanelEl.hidden = true;
-  messagesBackdropEl.hidden = true;
-  messagesButtonEl.focus();
-}
-
-messagesButtonEl.addEventListener("click", () => {
-  if (messagesPanelEl.hidden) {
-    // Opening from the header always starts unfiltered, even after a badge-filtered visit.
-    messagesFilter = panelFilterForOpen("header", null);
-    openMessagesPanel();
-  } else closeMessagesPanel();
-});
-messagesCloseEl.addEventListener("click", closeMessagesPanel);
-messagesBackdropEl.addEventListener("click", closeMessagesPanel);
-messagesClearEl.addEventListener("click", () => {
-  messagesFilter = null;
-  renderMessagesPanel();
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !messagesPanelEl.hidden) {
-    event.preventDefault();
-    closeMessagesPanel();
-  }
+/**
+ * The Messages panel and its wiring (header button, badge clicks, close paths, filter
+ * state) live in messages-panel.ts so tests can drive the real handlers. The board
+ * supplies the current messages, items, and read trigger; the panel renders from them.
+ */
+const messagesPanel = createMessagesPanel({
+  button: messagesButtonEl,
+  panel: messagesPanelEl,
+  backdrop: messagesBackdropEl,
+  close: messagesCloseEl,
+  filterBar: messagesFilterEl,
+  filterLabel: messagesFilterLabelEl,
+  clear: messagesClearEl,
+  state: messagesStateEl,
+  list: messagesListEl,
+  getMessages: () => boardMessages,
+  getItems: () => items,
+  isFailed: () => messagesFailed,
+  loadMessages: () => void loadMessages(),
 });
 
 function setBots(next: string[]) {

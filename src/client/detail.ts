@@ -575,14 +575,35 @@ function messagesAside(cardMessages: readonly BotMessage[]): HTMLElement {
  * Moves the painted details into the left column and adds the messages column beside
  * them once the messages read lands. The existing nodes move as they are, so an answer
  * draft, attach controls, and comment clamp state in the open details survive the
- * widening. A failed or empty read leaves the single column exactly as painted.
+ * widening. Moving nodes drops focus from the focused field, so the focused element
+ * and its selection are put back after the move. A failed or empty read leaves the
+ * single column exactly as painted.
  */
 function insertMessagesColumn(matched: readonly BotMessage[]) {
   if (!matched.length || bodyEl.querySelector(".detail-messages")) return;
+  const active = document.activeElement as HTMLElement | null;
+  const restoreFocus = active !== null && bodyEl.contains(active) ? active : null;
+  const tag = restoreFocus?.tagName;
+  const field =
+    tag === "INPUT" || tag === "TEXTAREA"
+      ? (restoreFocus as HTMLInputElement | HTMLTextAreaElement)
+      : null;
+  const selection =
+    field !== null ? { start: field.selectionStart, end: field.selectionEnd } : null;
   const main = el("div", { className: "detail-main" });
   main.append(...bodyEl.childNodes);
   bodyEl.replaceChildren(el("div", { className: "detail-layout" }, [main, messagesAside(matched)]));
   setDetailWide(true);
+  if (restoreFocus !== null) {
+    restoreFocus.focus({ preventScroll: true });
+    if (field !== null && selection !== null) {
+      try {
+        field.setSelectionRange(selection.start, selection.end);
+      } catch {
+        // Some input types reject selection ranges; focus and value are already back.
+      }
+    }
+  }
   measureComments();
 }
 

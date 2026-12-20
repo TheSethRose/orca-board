@@ -1294,12 +1294,42 @@ function escapeRegExp(text: string): string {
 }
 
 /**
- * Message text with Markdown link destinations blanked: the link text stays, the part in
- * parentheses goes. A number inside a destination like `[text](https://…#54)` is part of
- * a URL, not a standalone card reference, so it never counts.
+ * Message text with Markdown link destinations blanked: the link text stays and the
+ * whole parenthesized destination goes, balanced parentheses included, so a uid or
+ * number anywhere inside a URL never counts as a standalone card reference.
  */
 function stripLinkDestinations(text: string): string {
-  return text.replace(/\]\([^)]*\)/g, "]()");
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const start = text.indexOf("](", i);
+    if (start < 0) {
+      out += text.slice(i);
+      break;
+    }
+    out += `${text.slice(i, start + 1)}(`;
+    let depth = 1;
+    let j = start + 2;
+    while (j < text.length && depth > 0) {
+      const ch = text[j] as string;
+      if (ch === "(") depth += 1;
+      else if (ch === ")") depth -= 1;
+      j += 1;
+    }
+    out += ")";
+    i = j;
+  }
+  return out;
+}
+
+/**
+ * Message text with pull request prose ("PR #54", "Pull request #54") blanked. That
+ * wording is about a pull request, never a card, and wins over bot-name matching even
+ * when a bot is literally named PR. A differently shaped reference to such a bot (for
+ * example "PR item:54") carries no `#` right after the word and survives.
+ */
+function stripPullRequestProse(text: string): string {
+  return text.replace(/\b(?:PR|pull\s+request)\s*#\s*\d+/gi, " ");
 }
 
 /** Whether `uid` appears in `text` as a whole token, not as a prefix or slice of a longer id. */
@@ -1329,10 +1359,13 @@ function qualifiedMessageKeys(
   const keys = new Set<string>();
   let rest = text;
   for (const owner of owners) {
-    // The boundary before the name keeps a bot name used as the suffix of another word
-    // ("notatlas #54") from counting as that bot.
-    const source = `(?:^|[^A-Za-z0-9_-])${escapeRegExp(owner)}\\s+(?:#\\s*|item\\b\\s*[:#]?\\s*)(\\d+)`;
+    const source = `${escapeRegExp(owner)}\\s+(?:#\\s*|item\\b\\s*[:#]?\\s*)(\\d+)`;
     for (const match of rest.matchAll(new RegExp(source, "gi"))) {
+      // A bot name glued to a preceding word character is the suffix of another word
+      // ("xatlas #101"), not this bot: it earns no key, and its span is blanked below
+      // either way so the number cannot fall through to bare matching in that mention.
+      const before = match.index > 0 ? (rest[match.index - 1] as string) : "";
+      if (/[A-Za-z0-9_-]/.test(before)) continue;
       const number = Number(match[1]);
       if (Number.isSafeInteger(number) && number > 0) keys.add(`${owner.toLowerCase()}#${number}`);
     }
@@ -1432,7 +1465,7 @@ function analyzeMessage(message: BotMessage, owners: readonly string[]): Analyze
   if (message.itemRefs.length) {
     return { message, text: "", qualifiedKeys: EMPTY_KEYS, bareNumbers: EMPTY_NUMBERS };
   }
-  const text = stripLinkDestinations(`${message.subject}\n${message.body}`);
+  const text = stripPullRequestProse(stripLinkDestinations(`${message.subject}\n${message.body}`));
   const { keys, rest } = qualifiedMessageKeys(text, owners);
   return { message, text, qualifiedKeys: keys, bareNumbers: bareMessageNumbers(rest) };
 }

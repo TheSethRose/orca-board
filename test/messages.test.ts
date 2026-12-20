@@ -31,6 +31,7 @@ const atlas54: MessageCardRef = { id: "itm_atlas_54", owner: "atlas", number: 54
 const nova54: MessageCardRef = { id: "itm_nova_54", owner: "nova", number: 54 };
 const eng37: MessageCardRef = { id: "itm_eng_37", owner: "Eng-Lead", number: 37 };
 const atlas101: MessageCardRef = { id: "itm_101", owner: "atlas", number: 101 };
+const pr54: MessageCardRef = { id: "itm_pr_54", owner: "PR", number: 54 };
 const allCards = [atlas54, nova54, eng37, atlas101];
 
 const message = (overrides: Partial<BotMessage>): BotMessage => ({
@@ -282,6 +283,33 @@ describe("the naming rule", () => {
     expect(messageNamesCard(message({ subject: "pull request #101" }), atlas101, allCards)).toBe(
       false,
     );
+  });
+
+  test("a uid inside a parenthesized link destination with balanced parens does not count", () => {
+    expect(
+      messageNamesCard(
+        message({ body: "[notes](https://example.com/view_(old)/itm_101)" }),
+        atlas101,
+        allCards,
+      ),
+    ).toBe(false);
+    expect(
+      messageNamesCard(message({ body: "see itm_101 in the report" }), atlas101, allCards),
+    ).toBe(true);
+  });
+
+  test("a glued bot suffix keeps its number out of bare matching, a standalone number counts", () => {
+    expect(messageNamesCard(message({ body: "xatlas #101 shipped" }), atlas101, allCards)).toBe(
+      false,
+    );
+    expect(messageNamesCard(message({ body: "see #101 shipped" }), atlas101, allCards)).toBe(true);
+  });
+
+  test("PR prose never badges a card even when a bot is named PR", () => {
+    const cards = [pr54, atlas101];
+    expect(messageNamesCard(message({ body: "PR #54 merged" }), pr54, cards)).toBe(false);
+    expect(messageNamesCard(message({ body: "Pull request #54 merged" }), pr54, cards)).toBe(false);
+    expect(messageNamesCard(message({ body: "PR item:54 ready" }), pr54, cards)).toBe(true);
   });
 
   test("genuine standalone references still match", () => {
