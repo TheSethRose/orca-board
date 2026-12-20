@@ -83,6 +83,7 @@ import {
   type ReadResult,
   spawnRunner,
 } from "./orca";
+import { fetchOwnAsset } from "./own-asset";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.PORT ?? 4317);
@@ -692,15 +693,18 @@ const TAILSCALE_ORIGIN = `https://${TAILSCALE_HOST}:4317`;
  * A browser save must come from this board's own origin. No Origin header (curl) is fine. On the
  * Tailscale Host forms the only accepted Origin is the exact https origin of the serve URL: its
  * page is https on port 4317 while the board itself is http, and an http Origin there is foreign.
+ * A present but blank Origin is foreign on those Host forms. On loopback hosts a blank Origin
+ * keeps the old treatment and counts as no Origin, as it always has.
  */
 function hasForeignOrigin(req: Request): boolean {
   const origin = req.headers.get("origin");
-  if (!origin) return false;
+  if (origin === null) return false;
   const host = (req.headers.get("host") ?? "").toLowerCase();
   const value = origin.toLowerCase();
   if (host === TAILSCALE_HOST || host === `${TAILSCALE_HOST}:4317`) {
     return value !== TAILSCALE_ORIGIN;
   }
+  if (origin === "") return false;
   return value !== `http://${host}`;
 }
 
@@ -1764,6 +1768,9 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
         headers,
       });
     },
+    // Production assets come from the manifest files on disk, never from a fetched URL.
+    // Development assets are fetched only from this server's own emitted /_bun paths, with
+    // redirects refused rather than followed.
     "/_board_asset/*": async (req) => {
       if (!isAllowedHost(req)) return forbidden();
       const path = new URL(req.url).pathname;
@@ -1774,8 +1781,27 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
       ) {
         return new Response("Not found", { status: 404 });
       }
-      const asset = await fetch(new URL(original, server.url));
-      return new Response(asset.body, asset);
+      const file = ASSET_FILES.get(original);
+      if (file) {
+        return new Response(Bun.file(join(process.cwd(), file.path)), { headers: file.headers });
+      }
+      if (HTML_ENTRY) return new Response("Not found", { status: 404 });
+      const isDevAsset =
+        original.startsWith("/_bun/") &&
+        !original.includes("%") &&
+        !original.includes("\\") &&
+        !original.includes("..");
+      if (!isDevAsset) return new Response("Not found", { status: 404 });
+      const target = new URL(original, server.url);
+      try {
+        const asset = await fetchOwnAsset(target);
+        if (new URL(asset.url).origin !== target.origin) {
+          return new Response("Not found", { status: 404 });
+        }
+        return new Response(asset.body, asset);
+      } catch {
+        return new Response("Not found", { status: 404 });
+      }
     },
     "/api/items": {
       GET: async (req) => {

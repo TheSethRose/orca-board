@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { request } from "node:http";
 import { connect } from "node:net";
+import { fetchOwnAsset } from "../src/own-asset";
 
 const PORT = 43_000 + Math.floor(Math.random() * 1_000);
 const TS_HOST = "seths-m3-pro.tail2921d0.ts.net";
@@ -41,7 +42,7 @@ function postCard(
         headers: {
           host,
           "content-type": "application/json",
-          ...(origin ? { origin } : {}),
+          ...(origin !== undefined ? { origin } : {}),
         },
       },
       (res) => {
@@ -182,6 +183,7 @@ describe("Tailscale origin on writes", () => {
     ["an uppercase https origin", `${TS_HOST}:4317`, TS_ORIGIN.toUpperCase()],
     ["no Origin header, as today", `${TS_HOST}:4317`, undefined],
     ["the loopback same origin, as today", `127.0.0.1:${PORT}`, `http://127.0.0.1:${PORT}`],
+    ["a blank Origin header on a loopback Host, as today", `127.0.0.1:${PORT}`, ""],
   ];
 
   for (const [label, host, origin] of allowed) {
@@ -202,6 +204,9 @@ describe("Tailscale origin on writes", () => {
     ["an https origin with no port on the Tailscale Host", `${TS_HOST}:4317`, `https://${TS_HOST}`],
     ["the https Tailscale origin on a loopback Host", `127.0.0.1:${PORT}`, TS_ORIGIN],
     ["the https Tailscale origin on a wrong-port Host", `${TS_HOST}:9999`, TS_ORIGIN],
+    ["a blank Origin header on the Tailscale port Host", `${TS_HOST}:4317`, ""],
+    ["a blank Origin header on the bare Tailscale Host", TS_HOST, ""],
+    ["a whitespace Origin header on the Tailscale Host", `${TS_HOST}:4317`, " "],
   ];
 
   for (const [label, host, origin] of rejected) {
@@ -249,5 +254,73 @@ describe("Static assets behind the Host check", () => {
     }
     expect((await get("/missing-asset.js", "evil.example")).status).toBe(403);
     expect((await get("/missing", `${TS_HOST}:4317`)).status).toBe(404);
+  });
+});
+
+describe("Asset paths cannot fetch caller-chosen URLs", () => {
+  test("refuses external and traversal asset paths for allowed hosts", async () => {
+    const attempts = [
+      "/_board_asset/https://evil.example/x.js",
+      "/_board_asset//evil.example/x.js",
+      "/_board_asset/_bun/../api/items.js",
+      "/_board_asset/%2e%2e/%2e%2e/api/items.js",
+      "/_board_asset/_bun/%2e%2e/api/items.js",
+    ];
+    for (const path of attempts) {
+      expect((await get(path, `localhost:${PORT}`)).status).toBe(404);
+      expect((await get(path, `${TS_HOST}:4317`)).status).toBe(404);
+    }
+  });
+
+  test("refuses external asset paths for unknown hosts", async () => {
+    const { status, body } = await get("/_board_asset//evil.example/x.js", "evil.example");
+    expect(status).toBe(403);
+    expect(body).toBe("Forbidden host");
+  });
+});
+
+describe("Own-asset fetch against a stub upstream", () => {
+  test("does not follow a redirect to another host", async () => {
+    let evilHits = 0;
+    const evil = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        evilHits += 1;
+        return new Response("evil", { status: 200 });
+      },
+    });
+    const redirector = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return Response.redirect(`http://127.0.0.1:${evil.port}/x.js`, 302);
+      },
+    });
+    try {
+      const url = new URL(`http://127.0.0.1:${redirector.port}/_bun/client/x.js`);
+      await expect(fetchOwnAsset(url)).rejects.toThrow();
+      expect(evilHits).toBe(0);
+    } finally {
+      redirector.stop(true);
+      evil.stop(true);
+    }
+  });
+
+  test("returns a plain own-origin asset", async () => {
+    const stub = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return new Response("asset-body", { headers: { "content-type": "text/css" } });
+      },
+    });
+    try {
+      const res = await fetchOwnAsset(new URL(`http://127.0.0.1:${stub.port}/_bun/asset/x.css`));
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe("asset-body");
+    } finally {
+      stub.stop(true);
+    }
   });
 });
