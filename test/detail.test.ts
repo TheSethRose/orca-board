@@ -42,8 +42,34 @@ describe("parseItemDetail", () => {
         },
       ],
       links: [
-        { kind: "dispatch", label: "Draft headline options", state: "completed", url: null },
-        { kind: "automation", label: "Daily copy check", state: "active", url: null },
+        {
+          kind: "dispatch",
+          label: "Draft headline options",
+          state: "completed",
+          url: null,
+          automationId: null,
+        },
+        {
+          kind: "automation",
+          label: "Daily copy check",
+          state: "active",
+          url: null,
+          automationId: "fake-2",
+        },
+        {
+          kind: "automation",
+          label: "Weekly inbox sweep",
+          state: "active",
+          url: null,
+          automationId: "fake-missing",
+        },
+        {
+          kind: "automation",
+          label: "Monthly tidy",
+          state: "active",
+          url: null,
+          automationId: "fake-quiet",
+        },
       ],
     });
     expect(item.history).toEqual([
@@ -148,6 +174,8 @@ describe("parseItemDetail with partial data", () => {
           links: [
             { kind: "pr", pr: { number: 1, url: "javascript:alert(1)" } },
             { kind: "note", ref: "note:1", url: "file:///etc/passwd" },
+            { kind: "automation", ref: "automation:atm_42", name: "Nightly check", active: false },
+            { kind: "automation", ref: "not-an-automation-ref", name: "Quiet one" },
           ],
         },
         [
@@ -163,7 +191,17 @@ describe("parseItemDetail with partial data", () => {
       ),
     );
     expect(item.prs).toEqual([]);
-    expect(item.links).toEqual([{ kind: "note", label: "note:1", state: null, url: null }]);
+    expect(item.links).toEqual([
+      { kind: "note", label: "note:1", state: null, url: null, automationId: null },
+      {
+        kind: "automation",
+        label: "Nightly check",
+        state: "paused",
+        url: null,
+        automationId: "atm_42",
+      },
+      { kind: "automation", label: "Quiet one", state: null, url: null, automationId: null },
+    ]);
     expect(item.history.map((h) => [h.kind, h.author, h.text])).toEqual([
       ["other", "Bot", "snoozed"],
       ["edited", "You", "Edited done means"],

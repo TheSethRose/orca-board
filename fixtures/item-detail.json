@@ -76,6 +76,20 @@
             "name": "Daily copy check",
             "active": true,
             "wakesAt": 1800050000000
+          },
+          {
+            "kind": "automation",
+            "ref": "automation:fake-missing",
+            "name": "Weekly inbox sweep",
+            "active": true,
+            "wakesAt": 1800400000000
+          },
+          {
+            "kind": "automation",
+            "ref": "automation:fake-quiet",
+            "name": "Monthly tidy",
+            "active": true,
+            "wakesAt": 1800500000000
           }
         ],
         "version": 6,

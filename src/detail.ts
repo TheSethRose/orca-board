@@ -7,6 +7,7 @@ import {
   type Status,
   validTime,
 } from "./board";
+import type { Runner } from "./orca";
 
 /** Item uids are lowercase UUIDs from the CLI (fixtures use `itm_101`). A leading letter or digit keeps a uid from reading as a flag. */
 const UID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -20,12 +21,16 @@ export interface DetailPr {
   title: string | null;
 }
 
-/** A link that is not a PR, such as a dispatch or an automation. `url` is set only for http(s). */
+/**
+ * A link that is not a PR, such as a dispatch or an automation. `url` is set only for http(s).
+ * `automationId` is set only for an automation link whose id could be read, so its runs can load.
+ */
 export interface DetailLink {
   kind: string;
   label: string;
   state: string | null;
   url: string | null;
+  automationId: string | null;
 }
 
 export type HistoryKind =
@@ -105,6 +110,14 @@ function toPr(raw: unknown): DetailPr | null {
   return { number: num(raw.number) ?? 0, url, state: str(raw.state), title: str(raw.title) };
 }
 
+/** The automation id a link carries: an explicit id field, else the `automation:<id>` ref. */
+function automationIdOf(link: Raw): string | null {
+  const ref = str(link.ref);
+  const fromRef = ref?.startsWith("automation:") ? ref.slice("automation:".length) : null;
+  const id = str(link.automationId) ?? str(link.id) ?? fromRef;
+  return id && isValidUid(id) ? id : null;
+}
+
 function readLinks(raw: unknown): { prs: DetailPr[]; links: DetailLink[] } {
   const prs: DetailPr[] = [];
   const links: DetailLink[] = [];
@@ -129,6 +142,7 @@ function readLinks(raw: unknown): { prs: DetailPr[]; links: DetailLink[] } {
       label: str(link.title) ?? str(link.name) ?? str(link.ref) ?? kind,
       state,
       url: isHttp(url) ? url : null,
+      automationId: kind === "automation" ? automationIdOf(link) : null,
     });
   }
   return { prs, links };
@@ -330,5 +344,347 @@ export function readDetailFixture(text: string, uid: string, changedAt: number |
     ...detail,
     changedAt,
     history: detail.history.map((entry) => ({ ...entry, at: entry.at + shift })),
+  };
+}
+
+export interface AutomationInfo {
+  id: string;
+  name: string;
+  enabled: boolean | null;
+  /** Plain schedule words like "Daily at 9:30", or null when the reply names no schedule. */
+  schedule: string | null;
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+}
+
+/** One run in an automation's recent history, newest first. `error` is the failure summary, when present. */
+export interface AutomationRun {
+  status: string;
+  at: number | null;
+  error: string | null;
+}
+
+export interface AutomationDetail {
+  automation: AutomationInfo;
+  runs: AutomationRun[];
+}
+
+/**
+ * Body of GET /api/automations/:id. A missing automation is `code: "not_found"`; an existing
+ * automation with no runs is still `ok` with an empty run list, so the two read differently.
+ */
+export type AutomationResponse =
+  { ok: true; detail: AutomationDetail } | { ok: false; error: string; code?: "not_found" };
+
+/** The CLI said the automation does not exist. */
+export class AutomationNotFoundError extends ParseError {}
+
+/**
+ * A CLI failure while loading an automation. `stage` and `code` are short safe names for the
+ * log; the message never carries CLI text, so nothing raw can reach the client through it.
+ */
+export class AutomationFetchError extends Error {
+  readonly stage: "show" | "runs";
+  readonly code: string;
+
+  constructor(stage: "show" | "runs", code: string) {
+    super("Could not load the automation.");
+    this.stage = stage;
+    this.code = code;
+  }
+}
+
+/** How many recent runs one automation read asks the CLI for. */
+export const AUTOMATION_RUN_LIMIT = 5;
+
+const AUTOMATION_DEADLINE_MS = 10_000;
+
+function automationResult(stdout: string, fallback: string): Raw {
+  let data: unknown;
+  try {
+    data = JSON.parse(stdout);
+  } catch {
+    throw new ParseError("The Orca CLI returned output that is not JSON.");
+  }
+  if (!isObject(data)) throw new ParseError("The Orca CLI returned an unexpected shape.");
+  if (data.ok === false) {
+    const error = isObject(data.error) ? data.error : {};
+    const message = str(error.message);
+    if (error.code === "not_found" || (message && /not found/i.test(message))) {
+      throw new AutomationNotFoundError("That automation is no longer available.");
+    }
+    throw new ParseError(fallback);
+  }
+  if (data.ok !== true || !isObject(data.result)) {
+    throw new ParseError("The Orca CLI returned a reply without a result.");
+  }
+  return data.result;
+}
+
+const WEEKDAYS: Record<string, string> = {
+  MO: "Mon",
+  TU: "Tue",
+  WE: "Wed",
+  TH: "Thu",
+  FR: "Fri",
+  SA: "Sat",
+  SU: "Sun",
+};
+
+const CRON_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function clock(hour: number, minute: number): string {
+  return `${hour}:${String(minute).padStart(2, "0")}`;
+}
+
+function intList(value: string | undefined): number[] | null {
+  if (!value) return null;
+  const parts = value.split(",").map((part) => part.trim());
+  if (!parts.length || parts.some((part) => !/^\d+$/.test(part))) return null;
+  const nums = parts.map(Number);
+  return nums.every((n) => Number.isSafeInteger(n)) ? nums : null;
+}
+
+function timesAt(hours: number[] | null, minutes: number[] | null): string {
+  if (!hours?.length) return "";
+  const mins = minutes?.length ? minutes : [0];
+  return ` at ${hours.flatMap((hour) => mins.map((minute) => clock(hour, minute))).join(", ")}`;
+}
+
+const every = (n: number, one: string, many: string) => (n === 1 ? one : `Every ${n} ${many}`);
+
+/** Plain words for a five-field cron string, or null when it is not one this board can phrase. */
+function cronSchedule(rrule: string): string | null {
+  const fields = rrule.trim().split(/\s+/);
+  if (fields.length !== 5) return null;
+  const [minField = "", hourField = "", domField = "", monField = "", dowField = ""] = fields;
+  const mins = intList(minField);
+  const hours = intList(hourField);
+  if (mins && hours && domField === "*" && monField === "*") {
+    if (dowField === "*") return `Daily${timesAt(hours, mins)}`;
+    const days = intList(dowField);
+    if (days) {
+      const words = days.flatMap((day) => {
+        const word = CRON_WEEKDAYS[day === 7 ? 0 : day];
+        return word ? [word] : [];
+      });
+      if (words.length) return `Weekly on ${words.join(", ")}${timesAt(hours, mins)}`;
+    }
+    return null;
+  }
+  if (hourField === "*" && mins) return `Every hour at minute ${mins.join(", ")}`;
+  return null;
+}
+
+/** Plain words for an RRULE (or cron) string; anything unrecognized comes back as the raw string. */
+function rruleSchedule(rrule: string): string {
+  if (rrule.trim().split(/\s+/).length === 5) {
+    const cron = cronSchedule(rrule);
+    if (cron) return cron;
+  }
+  const parts = new Map<string, string>();
+  for (const piece of rrule.split(";")) {
+    const eq = piece.indexOf("=");
+    if (eq > 0) parts.set(piece.slice(0, eq).trim().toUpperCase(), piece.slice(eq + 1).trim());
+  }
+  const freq = parts.get("FREQ")?.toUpperCase();
+  const interval = intList(parts.get("INTERVAL"))?.[0] ?? 1;
+  const times = timesAt(intList(parts.get("BYHOUR")), intList(parts.get("BYMINUTE")));
+  switch (freq) {
+    case "YEARLY":
+      return `Yearly${times}`;
+    case "MONTHLY": {
+      const days = intList(parts.get("BYMONTHDAY"));
+      return `Monthly${days ? ` on day ${days.join(", ")}` : ""}${times}`;
+    }
+    case "WEEKLY": {
+      const days = (parts.get("BYDAY") ?? "")
+        .split(",")
+        .map((day) => WEEKDAYS[day.replace(/^[-+0-9]+/, "").toUpperCase() ?? ""] ?? "")
+        .filter(Boolean);
+      return `${every(interval, "Weekly", "weeks")}${days.length ? ` on ${days.join(", ")}` : ""}${times}`;
+    }
+    case "DAILY":
+      return `${every(interval, "Daily", "days")}${times}`;
+    case "HOURLY":
+      return every(interval, "Hourly", "hours");
+    case "MINUTELY":
+      return every(interval, "Every minute", "minutes");
+    default:
+      return rrule;
+  }
+}
+
+function triggerSchedule(raw: unknown): string | null {
+  if (!Array.isArray(raw)) return null;
+  const parts = raw.flatMap((trigger) => {
+    if (!isObject(trigger)) return [];
+    const text = [str(trigger.source), str(trigger.event)].filter(Boolean).join(" ");
+    return text ? [text] : [];
+  });
+  return parts.length ? `Runs on ${parts.join(", ")}` : null;
+}
+
+function scheduleOf(raw: Raw): string | null {
+  const rrule = str(raw.rrule);
+  if (rrule) return rruleSchedule(rrule);
+  return triggerSchedule(raw.on);
+}
+
+/**
+ * Parses the stdout of `orca automations show --id <id> --json`. Throws ParseError on bad JSON, a
+ * malformed reply, or a CLI error, and AutomationNotFoundError when the CLI says it is missing.
+ */
+export function parseAutomationShow(stdout: string): AutomationInfo {
+  const result = automationResult(stdout, "The Orca CLI could not show the automation.");
+  if (!isObject(result.automation))
+    throw new ParseError("The Orca CLI returned a reply without an automation.");
+  const raw = result.automation;
+  const id = str(raw.id);
+  if (!id) throw new ParseError("The Orca CLI returned an automation without an id.");
+  return {
+    id,
+    name: str(raw.name) ?? "Automation",
+    enabled: typeof raw.enabled === "boolean" ? raw.enabled : null,
+    schedule: scheduleOf(raw),
+    nextRunAt: validTime(raw.nextRunAt),
+    lastRunAt: validTime(raw.lastRunAt),
+  };
+}
+
+/**
+ * Parses the stdout of `orca automations runs --id <id> --limit 5 --json`, newest first as sent.
+ * Throws like parseAutomationShow.
+ */
+export function parseAutomationRuns(stdout: string): AutomationRun[] {
+  const result = automationResult(stdout, "The Orca CLI could not list the automation runs.");
+  if (!Array.isArray(result.runs))
+    throw new ParseError("The Orca CLI returned a reply without runs.");
+  return result.runs.flatMap((raw) => {
+    if (!isObject(raw)) return [];
+    const error =
+      typeof raw.error === "string"
+        ? str(raw.error)
+        : isObject(raw.error)
+          ? str(raw.error.message)
+          : null;
+    return [
+      {
+        status: str(raw.status)?.toLowerCase() ?? "unknown",
+        at:
+          validTime(raw.startedAt) ??
+          validTime(raw.createdAt) ??
+          validTime(raw.scheduledFor) ??
+          validTime(raw.dispatchedAt),
+        error,
+      },
+    ];
+  });
+}
+
+/** The spawn errno when it is a short plain token, else a fixed name. */
+function safeCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && /^[A-Za-z0-9_]+$/.test(code) && code.length <= 20
+    ? code
+    : "unavailable";
+}
+
+async function callAutomation<T>(
+  run: Runner,
+  args: string[],
+  parse: (stdout: string) => T,
+  stage: "show" | "runs",
+  signal: AbortSignal,
+): Promise<T> {
+  let out: Awaited<ReturnType<Runner>>;
+  try {
+    out = await run(args, signal);
+  } catch (error) {
+    throw new AutomationFetchError(stage, signal.aborted ? "timeout" : safeCode(error));
+  }
+  if (out.code !== 0) {
+    // The CLI prints its JSON error on stdout even when it exits non-zero; only a
+    // not-found answer is read from it, everything else stays a plain failure.
+    if (out.stdout.trim()) {
+      try {
+        parse(out.stdout);
+      } catch (error) {
+        if (error instanceof AutomationNotFoundError) throw error;
+        throw new AutomationFetchError(stage, "cli_failed");
+      }
+    }
+    throw new AutomationFetchError(stage, "cli_failed");
+  }
+  try {
+    return parse(out.stdout);
+  } catch (error) {
+    if (error instanceof AutomationNotFoundError) throw error;
+    throw new AutomationFetchError(stage, "bad_reply");
+  }
+}
+
+/**
+ * Reads one automation and its recent runs with two read-only commands. The id is checked
+ * before anything runs, so it can never reach the CLI as a flag. A failure that is not a
+ * not-found answer throws AutomationFetchError with a safe stage and code only.
+ */
+export async function fetchAutomationDetail(
+  run: Runner,
+  id: string,
+  { deadlineMs = AUTOMATION_DEADLINE_MS }: { deadlineMs?: number } = {},
+): Promise<AutomationDetail> {
+  if (!isValidUid(id)) throw new AutomationFetchError("show", "invalid_id");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), deadlineMs);
+  try {
+    const automation = await callAutomation(
+      run,
+      ["automations", "show", "--id", id, "--json"],
+      parseAutomationShow,
+      "show",
+      controller.signal,
+    );
+    const runs = await callAutomation(
+      run,
+      ["automations", "runs", "--id", id, "--limit", String(AUTOMATION_RUN_LIMIT), "--json"],
+      parseAutomationRuns,
+      "runs",
+      controller.signal,
+    );
+    return { automation, runs };
+  } catch (error) {
+    if (controller.signal.aborted && !(error instanceof AutomationNotFoundError)) {
+      if (error instanceof AutomationFetchError)
+        throw new AutomationFetchError(error.stage, "timeout");
+      throw new AutomationFetchError("show", "timeout");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Reads one automation from the automations fixture: CLI-shaped show and runs replies keyed by
+ * id. An id with no entry reads as not found, exactly like the CLI answer.
+ */
+export function readAutomationFixture(text: string, id: string): AutomationDetail {
+  let entries: unknown;
+  try {
+    entries = JSON.parse(text);
+  } catch {
+    throw new ParseError("The automations fixture is not JSON.");
+  }
+  if (!isObject(entries))
+    throw new ParseError("The automations fixture must be an object keyed by automation id.");
+  if (!Object.hasOwn(entries, id))
+    throw new AutomationNotFoundError("That automation is no longer available.");
+  const entry = entries[id];
+  if (!isObject(entry) || !("show" in entry) || !("runs" in entry))
+    throw new ParseError("The automations fixture entry is missing its show or runs reply.");
+  return {
+    automation: parseAutomationShow(JSON.stringify(entry.show)),
+    runs: parseAutomationRuns(JSON.stringify(entry.runs)),
   };
 }

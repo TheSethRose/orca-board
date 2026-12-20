@@ -1,5 +1,11 @@
 import { type Item, itemLabel } from "../board";
-import type { ItemDetail, ItemDetailResponse } from "../detail";
+import type {
+  AutomationDetail,
+  AutomationResponse,
+  DetailLink,
+  ItemDetail,
+  ItemDetailResponse,
+} from "../detail";
 import { historyRows, safeHref } from "../detail-view";
 import { renderMarkdown } from "../markdown";
 import { answerFeedback, renderAnswerControls } from "./answer";
@@ -96,6 +102,111 @@ function summary(
   return row;
 }
 
+const outcomeLabel = (status: string) => status.replaceAll("_", " ");
+
+function automationRunRow(run: AutomationDetail["runs"][number]): HTMLElement {
+  const row = el("li", {}, [outcomeLabel(run.status)]);
+  if (run.at !== null) row.append(" · ", time(run.at));
+  if (run.error) row.append(el("span", { className: "automation-run-error" }, [` — ${run.error}`]));
+  return row;
+}
+
+function automationPanel(detail: AutomationDetail): Node[] {
+  const info = detail.automation;
+  const schedule = el("p", { className: "automation-line" }, [
+    el("span", { className: "automation-key" }, ["Schedule"]),
+    info.schedule ?? "Not scheduled",
+  ]);
+  if (info.enabled !== null) {
+    schedule.append(el("span", { className: "tag" }, [info.enabled ? "Active" : "Paused"]));
+  }
+  const parts: Node[] = [schedule];
+  if (!detail.runs.length) {
+    parts.push(el("p", { className: "automation-state" }, ["No runs yet."]));
+    return parts;
+  }
+  const latest = detail.runs[0] as AutomationDetail["runs"][number];
+  const latestLine = el("p", { className: "automation-line" }, [
+    el("strong", {}, ["Latest run:"]),
+    outcomeLabel(latest.status),
+  ]);
+  if (latest.at !== null) latestLine.append(" · ", time(latest.at));
+  parts.push(latestLine);
+  if (latest.error) {
+    parts.push(el("p", { className: "automation-failure" }, [latest.error]));
+  }
+  if (detail.runs.length > 1) {
+    parts.push(
+      el(
+        "ul",
+        { className: "automation-runs" },
+        detail.runs.slice(1).map((run) => automationRunRow(run)),
+      ),
+    );
+  }
+  return parts;
+}
+
+/**
+ * One linked automation: its name and state, with a control that loads its runs only when
+ * expanded. Opening the details never fetches this; a missing automation and one with no
+ * runs each get their own plain line.
+ */
+function automationRow(itemId: string, entry: DetailLink & { automationId: string }): HTMLElement {
+  const id = entry.automationId;
+  const mode = el("span", { className: "automation-mode" }, ["Show runs"]);
+  const toggle = el("button", { type: "button", className: "automation-toggle" }, [
+    el("span", { className: "automation-name" }, [entry.label]),
+    ...(entry.state ? [el("span", { className: "tag" }, [entry.state])] : []),
+    mode,
+  ]);
+  toggle.setAttribute("aria-expanded", "false");
+  const panel = el("div", { className: "automation-panel" });
+  panel.hidden = true;
+  let loaded = false;
+  let loading = false;
+  toggle.addEventListener("click", async () => {
+    const expanding = panel.hidden;
+    panel.hidden = !expanding;
+    toggle.setAttribute("aria-expanded", String(expanding));
+    mode.textContent = expanding ? "Hide runs" : "Show runs";
+    if (!expanding || loaded || loading) return;
+    loading = true;
+    toggle.disabled = true;
+    panel.replaceChildren(el("p", { className: "automation-state" }, ["Loading"]));
+    const fail = () =>
+      panel.replaceChildren(
+        el("p", { className: "automation-state automation-error", role: "alert" }, [
+          "Could not load the automation.",
+        ]),
+      );
+    try {
+      const response = await fetch(`/api/automations/${encodeURIComponent(id)}`, {
+        cache: "no-store",
+      });
+      const body = (await response.json().catch(() => null)) as AutomationResponse | null;
+      if (current !== itemId) return;
+      if (body?.ok) {
+        loaded = true;
+        panel.replaceChildren(...automationPanel(body.detail));
+      } else if (body !== null && !body.ok && body.code === "not_found") {
+        loaded = true;
+        panel.replaceChildren(
+          el("p", { className: "automation-state" }, ["Automation not found."]),
+        );
+      } else {
+        fail();
+      }
+    } catch {
+      if (current === itemId) fail();
+    } finally {
+      loading = false;
+      toggle.disabled = false;
+    }
+  });
+  return el("li", { className: "automation" }, [toggle, panel]);
+}
+
 function renderDetail(item: ItemDetail, onAnswered?: () => void, onUncertain?: () => void): Node[] {
   const parts: Node[] = [
     summary(item.statusLabel, item.status, item.owner, item.number, item.assignee, item.changedAt),
@@ -130,8 +241,15 @@ function renderDetail(item: ItemDetail, onAnswered?: () => void, onUncertain?: (
     });
     parts.push(section("Pull requests", [el("ul", { className: "detail-list" }, rows)]));
   }
-  if (item.links.length) {
-    const rows = item.links.map((entry) => {
+  const automations = item.links.filter(
+    (entry): entry is DetailLink & { automationId: string } =>
+      entry.kind === "automation" && entry.automationId !== null,
+  );
+  const plainLinks = item.links.filter(
+    (entry) => !(entry.kind === "automation" && entry.automationId !== null),
+  );
+  if (plainLinks.length) {
+    const rows = plainLinks.map((entry) => {
       const row = el("li", { className: "detail-row" }, [
         link(entry.url, [entry.label]),
         el("span", { className: "tag" }, [entry.kind]),
@@ -140,6 +258,17 @@ function renderDetail(item: ItemDetail, onAnswered?: () => void, onUncertain?: (
       return row;
     });
     parts.push(section("Links", [el("ul", { className: "detail-list" }, rows)]));
+  }
+  if (automations.length) {
+    parts.push(
+      section("Automations", [
+        el(
+          "ul",
+          { className: "detail-list automation-list" },
+          automations.map((entry) => automationRow(item.id, entry)),
+        ),
+      ]),
+    );
   }
   const history = historyRows(item.history);
   if (history.length) {

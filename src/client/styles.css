@@ -1098,3 +1098,123 @@ svg {
     transition: none;
   }
 }
+
+/* Linked automations in item details */
+
+.automation-toggle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  width: 100%;
+  min-height: 36px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.automation-toggle:hover {
+  border-color: var(--line-strong);
+}
+
+.automation-toggle:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.automation-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.automation-mode {
+  margin-left: auto;
+  color: var(--primary);
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.automation-panel {
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--column);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.automation-panel[hidden] {
+  display: none;
+}
+
+.automation-line {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.automation-key {
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+.automation-state {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+}
+
+.automation-error {
+  color: var(--urgent);
+}
+
+.automation-failure {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--urgent-line);
+  border-radius: 8px;
+  background: var(--urgent-wash);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.automation-runs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+}
+
+.automation-runs li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.automation-run-error {
+  color: var(--urgent);
+}
+
+@media (pointer: coarse) {
+  .automation-toggle {
+    min-height: 44px;
+  }
+}

@@ -130,3 +130,12 @@ bun run lint
 ```
 
 The tests use only the fake fixture and a fake CLI runner, so they do not need Orca. Parsing, grouping and filtering live in `src/board.ts`, apart from the server (`src/server.ts`) and the UI (`src/client/`).
+
+## Automation runs
+
+Open an item whose links include an automation and expand its row in the details. Nothing loads until you expand it. The panel shows the automation's schedule and state, its latest run's outcome and time, and the failure summary when the latest run failed:
+
+```sh
+orca automations show --id <id> --json
+orca automations runs --id <id> --limit 5 --json
+```

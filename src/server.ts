@@ -13,10 +13,16 @@ import {
 import type { Item, ItemsResponse } from "./board";
 import index from "./client/index.html";
 import {
+  type AutomationDetail,
+  AutomationFetchError,
+  AutomationNotFoundError,
+  type AutomationResponse,
+  fetchAutomationDetail,
   type ItemDetail,
   type ItemDetailResponse,
   ItemNotFoundError,
   isValidUid,
+  readAutomationFixture,
   readDetailFixture,
 } from "./detail";
 import { readFixture } from "./fixture";
@@ -49,6 +55,10 @@ const FIXTURE = process.env.ORCA_BOARD_FIXTURE && resolve(process.env.ORCA_BOARD
 const DETAIL_FIXTURE =
   FIXTURE &&
   resolve(process.env.ORCA_BOARD_DETAIL_FIXTURE || join(dirname(FIXTURE), "item-detail.json"));
+/** Fake automations for fixture mode; defaults to automations.json next to the list fixture. */
+const AUTOMATION_FIXTURE =
+  FIXTURE &&
+  resolve(process.env.ORCA_BOARD_AUTOMATION_FIXTURE || join(dirname(FIXTURE), "automations.json"));
 /** Where the wake URL lives; read again on every new card, so a change needs no restart. */
 const WAKE_URL_FILE = process.env.ORCA_BOARD_WAKE_URL_FILE
   ? resolve(process.env.ORCA_BOARD_WAKE_URL_FILE)
@@ -187,6 +197,44 @@ async function loadDetail(uid: string): Promise<ItemDetail> {
       : detail;
   }
   return fetchItemDetail(run, uid, { deadlineMs: TIMEOUT_MS });
+}
+
+async function loadAutomation(id: string): Promise<AutomationDetail> {
+  if (FIXTURE && AUTOMATION_FIXTURE) {
+    return readAutomationFixture(await Bun.file(AUTOMATION_FIXTURE).text(), id);
+  }
+  return fetchAutomationDetail(run, id, { deadlineMs: TIMEOUT_MS });
+}
+
+interface AutomationReply {
+  status: number;
+  body: AutomationResponse;
+}
+
+/**
+ * One automation's detail and recent runs for GET /api/automations/:id. A missing automation is
+ * a 404 with code "not_found"; an existing one with no runs is still ok:true with an empty list.
+ * Any other failure is a plain 502: the client sees one fixed sentence, and the log carries only
+ * the fixed stage and code, never CLI text.
+ */
+async function automationReply(id: string): Promise<AutomationReply> {
+  try {
+    const detail = await loadAutomation(id);
+    return { status: 200, body: { ok: true, detail } };
+  } catch (error) {
+    if (error instanceof AutomationNotFoundError) {
+      return {
+        status: 404,
+        body: { ok: false, code: "not_found", error: "That automation is no longer available." },
+      };
+    }
+    if (error instanceof AutomationFetchError) {
+      console.error(`[orca-board] automation_failed stage=${error.stage} code=${error.code}`);
+    } else {
+      console.error("[orca-board] automation_failed stage=unknown code=unavailable");
+    }
+    return { status: 502, body: { ok: false, error: "Could not load the automation. Try again." } };
+  }
 }
 
 interface DetailReply {
@@ -899,6 +947,19 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
           return Response.json(body, { status: 400, headers });
         }
         const { status, body } = await itemDetail(uid);
+        return Response.json(body, { status, headers });
+      },
+    },
+    "/api/automations/:id": {
+      GET: async (req: BunRequest<string>) => {
+        if (!isLoopbackHost(req)) return forbidden();
+        const headers = { "cache-control": "no-store" };
+        const id = req.params.id ?? "";
+        if (!isValidUid(id)) {
+          const body: AutomationResponse = { ok: false, error: "That automation id is not valid." };
+          return Response.json(body, { status: 400, headers });
+        }
+        const { status, body } = await automationReply(id);
         return Response.json(body, { status, headers });
       },
     },
