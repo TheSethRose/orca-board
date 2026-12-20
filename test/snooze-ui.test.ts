@@ -1,15 +1,23 @@
-import { afterAll, describe, expect, mock, test } from "bun:test";
-import type { Item, ItemsResponse } from "../src/board";
+import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 /**
  * End-to-end UI proof for snooze snapshot consistency, through the real client entry.
- * main.ts is the board script itself: it registers the bot-filter, Clear Done, picker,
- * and refresh handlers on import and loads once. This harness gives it a small fake DOM
- * (in the spirit of the messages-panel handler tests), a stubbed fetch queue, and a
- * clock the test advances by hand, then fires those real handlers: a valuechange on
- * the filter, a click on the real Clear button, a click on the Snoozed button, Escape,
- * and a click on the real refresh button delivering the second payload.
+ * The driver below runs in a child Bun process on purpose: the board entry and the
+ * detail module read their DOM elements at import time, and bun test shares one
+ * module registry across test files by default, so importing the board entry in this
+ * process would bind the detail module to this harness's fake dialog elements for
+ * every later test file. In the child, the driver gives the real entry a small fake
+ * DOM, a stubbed fetch queue, and a clock advanced by hand, then fires the real
+ * handlers: a valuechange on the bot filter, a click on the real Clear button, a
+ * click on the Snoozed button, Escape, and a click on the real refresh button
+ * delivering the second payload. It prints one STEP line per stage; the test asserts
+ * on those markers and the child exit code.
  */
+const driverSource = `
+import { mock } from "bun:test";
 
 type Listener = (event: never) => void;
 
@@ -19,10 +27,10 @@ class FakeElement {
   children: FakeElement[] = [];
   dataset: Record<string, string> = {};
   style: Record<string, string> & { setProperty: (name: string, value: string) => void } =
-    Object.assign(
-      { setProperty: (_name: string, _value: string) => {} },
-      {} as Record<string, string>,
-    );
+    Object.assign({ setProperty: (_name: string, _value: string) => {} }, {} as Record<
+      string,
+      string
+    >);
   hidden = false;
   open = false;
   disabled = false;
@@ -46,7 +54,7 @@ class FakeElement {
   }
 
   set className(value: string) {
-    this.classes = new Set(value.split(/\s+/).filter(Boolean));
+    this.classes = new Set(value.split(/\\s+/).filter(Boolean));
   }
 
   get classList() {
@@ -227,7 +235,7 @@ class FakeElement {
         (this.parentNode?.matches(childParts[0] as string) ?? false)
       );
     }
-    const parts = trimmed.split(/\s+/);
+    const parts = trimmed.split(/\\s+/);
     if (parts.length > 1) {
       if (!this.matches(parts[parts.length - 1] as string)) return false;
       let wanted = parts.length - 2;
@@ -242,17 +250,16 @@ class FakeElement {
   }
 
   private matchesCompound(compound: string): boolean {
-    const match = /^([a-zA-Z][\w-]*)?((?:\.[\w-]+|\[[^\]]+\])*)$/.exec(compound);
+    const match = /^([a-zA-Z][\\w-]*)?((?:\\.[\\w-]+|\\[[^\\]]+\\])*)$/.exec(compound);
     if (!match) return false;
     if (match[1] && this.tagName !== match[1].toUpperCase()) return false;
-    for (const part of match[2]?.match(/\.[\w-]+|\[[^\]]+\]/g) ?? []) {
+    for (const part of match[2]?.match(/\\.[\\w-]+|\\[[^\\]]+\\]/g) ?? []) {
       if (part.startsWith(".")) {
         if (!this.classes.has(part.slice(1))) return false;
       } else {
-        const attr = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(part);
+        const attr = /^\\[([\\w-]+)(?:="([^"]*)")?\\]$/.exec(part);
         if (!attr) return false;
         const name = attr[1] as string;
-        // dataset.key is the data-key attribute, as in a browser.
         const bare = name.startsWith("data-") ? name.slice(5) : name;
         const camel = bare.replace(/-([a-z])/g, (_dash, ch: string) => ch.toUpperCase());
         const actual = this.attributes.get(name) ?? this.dataset[camel];
@@ -344,25 +351,9 @@ class FakeDocument {
 }
 
 const globals = globalThis as unknown as Record<string, unknown>;
-const previous = {
-  document: globals.document,
-  window: globals.window,
-  localStorage: globals.localStorage,
-  location: globals.location,
-  history: globals.history,
-  customElements: globals.customElements,
-  CSS: globals.CSS,
-  fetch: globals.fetch,
-  setTimeout: globals.setTimeout,
-  clearTimeout: globals.clearTimeout,
-  setInterval: globals.setInterval,
-  clearInterval: globals.clearInterval,
-  now: Date.now,
-};
-
-const T0 = 1_800_000_000_000;
+const T0 = 1800000000000;
 let fakeNow = T0;
-const fetchQueue: ItemsResponse[] = [];
+const fetchQueue: unknown[] = [];
 const scheduled: { callback: () => void }[] = [];
 
 const doc = new FakeDocument();
@@ -400,11 +391,23 @@ globals.window = {
 globals.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 globals.location = { search: "", pathname: "/", hash: "" };
 globals.history = { replaceState: () => {} };
-globals.customElements = { whenDefined: async () => {}, define: () => {} };
+globals.customElements = {
+  whenDefined: async () => {},
+  define: () => {},
+  get: () => undefined,
+};
+// The UI SDK entry files extend these at import time; the fake DOM above is what
+// the board code actually renders into, so inert stand-ins are enough here.
+globals.HTMLElement = class HTMLElement {};
+globals.HTMLButtonElement = class HTMLButtonElement {};
+globals.HTMLInputElement = class HTMLInputElement {};
+globals.HTMLSelectElement = class HTMLSelectElement {};
+globals.HTMLTextAreaElement = class HTMLTextAreaElement {};
+globals.HTMLFormElement = class HTMLFormElement {};
 globals.CSS = { escape: (value: string) => value };
 globals.fetch = async () => {
   const body = fetchQueue.shift();
-  if (!body) throw new Error("no stubbed payload left");
+  if (body === undefined) throw new Error("no stubbed payload left");
   return { ok: true, status: 200, json: async () => body };
 };
 globals.setTimeout = (callback: () => void) => {
@@ -419,48 +422,45 @@ globals.setInterval = (callback: () => void) => {
 globals.clearInterval = () => {};
 Date.now = () => fakeNow;
 
-const item = (over: Partial<Item>): Item => ({
-  id: "itm",
-  number: null,
-  title: "Card",
-  status: "planned",
-  owner: "atlas",
-  assignee: null,
-  doneMeans: null,
-  description: null,
-  snoozedUntil: null,
-  changedAt: T0 - 3_600_000,
-  closedAt: null,
-  pr: null,
-  questions: [],
-  wait: null,
-  ...over,
-});
+function makeItem(over: Record<string, unknown>) {
+  return {
+    id: "itm",
+    number: null,
+    title: "Card",
+    status: "planned",
+    owner: "atlas",
+    assignee: null,
+    doneMeans: null,
+    description: null,
+    snoozedUntil: null,
+    changedAt: T0 - 3600000,
+    closedAt: null,
+    pr: null,
+    questions: [],
+    wait: null,
+    ...over,
+  };
+}
 
-const firstPayload: ItemsResponse = {
+const firstPayload = {
   ok: true,
   fetchedAt: T0,
   items: [
-    item({
+    makeItem({
       id: "itm_snoozed",
       number: 201,
       title: "Snoozed planned work",
-      snoozedUntil: T0 + 60_000,
-      changedAt: T0 - 3_600_000,
+      snoozedUntil: T0 + 60000,
+      changedAt: T0 - 3600000,
     }),
-    item({
-      id: "itm_normal",
-      number: 202,
-      title: "Normal planned work",
-      changedAt: T0 - 7_200_000,
-    }),
-    item({
+    makeItem({ id: "itm_normal", number: 202, title: "Normal planned work", changedAt: T0 - 7200000 }),
+    makeItem({
       id: "itm_done",
       number: 203,
       title: "Done card",
       status: "done",
-      changedAt: T0 - 1_800_000,
-      closedAt: T0 - 1_800_000,
+      changedAt: T0 - 1800000,
+      closedAt: T0 - 1800000,
     }),
   ],
 };
@@ -471,97 +471,123 @@ mock.module("@ui-sdk/web/collapsible", () => ({}));
 mock.module("@ui-sdk/web/dialog", () => ({}));
 mock.module("@ui-sdk/web/toggle", () => ({}));
 
-// The real board entry: registers its handlers and loads the first payload.
-await import("../src/client/main");
+function check(label: string, actual: unknown, expected: unknown) {
+  if (actual !== expected) {
+    throw new Error(label + ": expected " + JSON.stringify(expected) + " got " + JSON.stringify(actual));
+  }
+}
 
-afterAll(() => {
-  globals.document = previous.document;
-  globals.window = previous.window;
-  globals.localStorage = previous.localStorage;
-  globals.location = previous.location;
-  globals.history = previous.history;
-  globals.customElements = previous.customElements;
-  globals.CSS = previous.CSS;
-  globals.fetch = previous.fetch;
-  globals.setTimeout = previous.setTimeout;
-  globals.clearTimeout = previous.clearTimeout;
-  globals.setInterval = previous.setInterval;
-  globals.clearInterval = previous.clearInterval;
-  Date.now = previous.now;
-});
-
-const flush = async () => {
+async function flush() {
   for (let i = 0; i < 40; i++) await Promise.resolve();
-};
+}
 
 const byId = (id: string) => doc.getElementById(id) as FakeElement;
 const click = { type: "click", preventDefault() {}, stopPropagation() {} };
 
 function section(key: string): FakeElement {
-  const found = byId("board").querySelector(`section[data-key="${key}"]`);
-  if (!found) throw new Error(`no section for ${key}`);
+  const found = byId("board").querySelector('section[data-key="' + key + '"]');
+  if (!found) throw new Error("no section for " + key);
   return found;
 }
 
 const countOf = (key: string) => section(key).dataset.count ?? "";
 const titlesOf = (key: string) =>
-  section(key)
-    .querySelectorAll(".card-title")
-    .map((node) => node.textContent);
+  section(key).querySelectorAll(".card-title").map((node) => node.textContent);
+
+try {
+  await import("__MAIN_PATH__");
+  await flush();
+  check("load planned count", countOf("planned"), "1");
+  check("load planned titles", titlesOf("planned").join(","), "Normal planned work");
+  check("load done count", countOf("done"), "1");
+  check("load snoozed button", byId("snoozed-open").textContent, "Snoozed 1");
+  console.log("STEP load planned=1 done=1 snoozed=1");
+
+  fakeNow = T0 + 120000;
+
+  byId("bot-filter").dispatchEvent({
+    type: "valuechange",
+    detail: { value: ["atlas"] },
+    preventDefault() {},
+  });
+  await flush();
+  check("filter planned count", countOf("planned"), "1");
+  check("filter planned titles", titlesOf("planned").join(","), "Normal planned work");
+  check("filter snoozed button", byId("snoozed-open").textContent, "Snoozed 1");
+  console.log("STEP filter-toggle planned=1 snoozed=1");
+
+  const clear = section("done").querySelector(".column-clear");
+  if (!clear) throw new Error("no Clear button in the Done section");
+  clear.dispatchEvent(click);
+  await flush();
+  check("clear done count", countOf("done"), "0");
+  check("clear planned count", countOf("planned"), "1");
+  check("clear planned titles", titlesOf("planned").join(","), "Normal planned work");
+  check("clear snoozed button", byId("snoozed-open").textContent, "Snoozed 1");
+  console.log("STEP clear-done planned=1 done=0 snoozed=1");
+
+  byId("snoozed-open").dispatchEvent(click);
+  await flush();
+  check("panel open", byId("snoozed-panel").hidden, false);
+  if (!byId("snoozed-list").textContent.includes("Snoozed planned work")) {
+    throw new Error("snoozed list missing the snoozed card: " + byId("snoozed-list").textContent);
+  }
+  if (!byId("snoozed-list").textContent.includes("Return due")) {
+    throw new Error("snoozed list missing Return due: " + byId("snoozed-list").textContent);
+  }
+  console.log("STEP snoozed-list overdue=Return due");
+  doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  check("panel closed by Escape", byId("snoozed-panel").hidden, true);
+  check("planned count after close", countOf("planned"), "1");
+
+  fetchQueue.push({ ...firstPayload, fetchedAt: fakeNow });
+  byId("board-refresh").dispatchEvent(click);
+  await flush();
+  check("refresh planned count", countOf("planned"), "2");
+  if (!titlesOf("planned").includes("Snoozed planned work")) {
+    throw new Error("refreshed board missing the restored card: " + titlesOf("planned").join(","));
+  }
+  check("refresh snoozed button", byId("snoozed-open").textContent, "Snoozed");
+  console.log("STEP refresh planned=2 snoozed=0");
+
+  byId("snoozed-open").dispatchEvent(click);
+  await flush();
+  if (!byId("snoozed-list").textContent.includes("No snoozed cards")) {
+    throw new Error("snoozed list not empty after refresh: " + byId("snoozed-list").textContent);
+  }
+  console.log("DONE");
+} catch (error) {
+  console.error(error instanceof Error ? error.stack : String(error));
+  process.exitCode = 1;
+}
+`;
 
 describe("snooze snapshot through the real client handlers", () => {
   test("filter, Clear Done, and refresh handlers keep an expired snooze hidden until the refresh", async () => {
-    await flush();
-    expect(countOf("planned")).toBe("1");
-    expect(titlesOf("planned")).toEqual(["Normal planned work"]);
-    expect(countOf("done")).toBe("1");
-    expect(byId("snoozed-open").textContent).toBe("Snoozed 1");
-
-    // The clock moves past the deadline with no new payload delivered.
-    fakeNow = T0 + 120_000;
-
-    // The real bot-filter handler redraws from the loaded payload.
-    byId("bot-filter").dispatchEvent({
-      type: "valuechange",
-      detail: { value: ["atlas"] },
-      preventDefault() {},
-    });
-    await flush();
-    expect(countOf("planned")).toBe("1");
-    expect(titlesOf("planned")).toEqual(["Normal planned work"]);
-    expect(byId("snoozed-open").textContent).toBe("Snoozed 1");
-
-    // The real Clear Done button redraws the same way.
-    const clear = section("done").querySelector(".column-clear");
-    if (!clear) throw new Error("no Clear button in the Done section");
-    clear.dispatchEvent(click);
-    await flush();
-    expect(countOf("done")).toBe("0");
-    expect(countOf("planned")).toBe("1");
-    expect(titlesOf("planned")).toEqual(["Normal planned work"]);
-    expect(byId("snoozed-open").textContent).toBe("Snoozed 1");
-
-    // The Snoozed list opened in this window still shows the snapshot row, overdue.
-    byId("snoozed-open").dispatchEvent(click);
-    await flush();
-    expect(byId("snoozed-panel").hidden).toBe(false);
-    expect(byId("snoozed-list").textContent).toContain("Snoozed planned work");
-    expect(byId("snoozed-list").textContent).toContain("Return due");
-    doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
-    expect(byId("snoozed-panel").hidden).toBe(true);
-    expect(countOf("planned")).toBe("1");
-
-    // The real refresh button delivers the second payload, fetchedAt past the
-    // deadline with the same return time now expired in the payload.
-    fetchQueue.push({ ...firstPayload, fetchedAt: fakeNow });
-    byId("board-refresh").dispatchEvent(click);
-    await flush();
-    expect(countOf("planned")).toBe("2");
-    expect(titlesOf("planned")).toContain("Snoozed planned work");
-    expect(byId("snoozed-open").textContent).toBe("Snoozed");
-
-    byId("snoozed-open").dispatchEvent(click);
-    await flush();
-    expect(byId("snoozed-list").textContent).toContain("No snoozed cards");
-  });
+    const dir = await mkdtemp(join(tmpdir(), "snooze-ui-"));
+    try {
+      const driver = join(dir, "driver.ts");
+      const mainPath = join(import.meta.dir, "../src/client/main.ts");
+      await writeFile(driver, driverSource.replace("__MAIN_PATH__", mainPath));
+      const proc = Bun.spawn([process.execPath, driver], {
+        cwd: join(import.meta.dir, ".."),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]);
+      expect(code, stderr || stdout).toBe(0);
+      expect(stdout).toContain("STEP load planned=1 done=1 snoozed=1");
+      expect(stdout).toContain("STEP filter-toggle planned=1 snoozed=1");
+      expect(stdout).toContain("STEP clear-done planned=1 done=0 snoozed=1");
+      expect(stdout).toContain("STEP snoozed-list overdue=Return due");
+      expect(stdout).toContain("STEP refresh planned=2 snoozed=0");
+      expect(stdout).toContain("DONE");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });
