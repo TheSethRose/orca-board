@@ -43,10 +43,14 @@ import {
   type AutomationResponse,
   fetchAutomationDetail,
   findAttachment,
+  HistoryPageError,
+  type HistoryPageQuery,
   type ItemDetail,
   type ItemDetailResponse,
   ItemNotFoundError,
   isValidUid,
+  pageHistory,
+  parseHistoryPageQuery,
   publicItemDetail,
   readAutomationFixture,
   readDetailFixture,
@@ -605,7 +609,7 @@ interface DetailReply {
 const detailCache = new Map<string, { at: number; reply: DetailReply }>();
 const detailInFlight = new Map<string, Promise<DetailReply>>();
 
-async function itemDetail(uid: string): Promise<DetailReply> {
+async function itemDetail(uid: string, query?: HistoryPageQuery): Promise<DetailReply> {
   const now = Date.now();
   for (const [key, entry] of detailCache) {
     if (now - entry.at >= DETAIL_CACHE_MS) detailCache.delete(key);
@@ -646,16 +650,34 @@ async function itemDetail(uid: string): Promise<DetailReply> {
   // read is needed at all, and a valid line resolves against the same shared list
   // snapshot the board serves, outside the detail cache above. A list failure keeps
   // the detail as read rather than failing the open.
-  const item = alignedFixtureDetail(reply.body.item);
-  if (!parseDependsOnLine(item.description).refs.length) {
-    return { status: 200, body: { ok: true, item: publicItemDetail(item) } };
+  const aligned = alignedFixtureDetail(reply.body.item);
+  let resolved = aligned;
+  if (parseDependsOnLine(aligned.description).refs.length) {
+    const list = await items();
+    if (list.ok) resolved = withDependencyChain(aligned, list.items);
   }
-  const list = await items();
-  if (!list.ok) return { status: 200, body: { ok: true, item: publicItemDetail(item) } };
-  return {
-    status: 200,
-    body: { ok: true, item: publicItemDetail(withDependencyChain(item, list.items)) },
-  };
+  const item = publicItemDetail(resolved);
+  if (!query?.paging) return { status: 200, body: { ok: true, item } };
+  // One page of older history. The full detail stays cached above; the page is cut from the
+  // public copy per reply, so a paged reply never changes what an unpaged reply serves, and
+  // store paths stay stripped on every entry in the page.
+  try {
+    const page = pageHistory(item.history, query);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        item: { ...item, history: page.entries },
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor,
+      },
+    };
+  } catch (error) {
+    if (error instanceof HistoryPageError) {
+      return { status: 400, body: { ok: false, error: error.message } };
+    }
+    throw error;
+  }
 }
 
 /** A browser save must come from this board's own origin. No Origin header (curl) is fine. */
@@ -1716,7 +1738,15 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
           const body: ItemDetailResponse = { ok: false, error: "That item id is not valid." };
           return Response.json(body, { status: 400, headers });
         }
-        const { status, body } = await itemDetail(uid);
+        let query: HistoryPageQuery;
+        try {
+          query = parseHistoryPageQuery(new URL(req.url, "http://127.0.0.1").searchParams);
+        } catch (error) {
+          if (!(error instanceof HistoryPageError)) throw error;
+          const body: ItemDetailResponse = { ok: false, error: error.message };
+          return Response.json(body, { status: 400, headers });
+        }
+        const { status, body } = await itemDetail(uid, query);
         return Response.json(body, { status, headers });
       },
     },

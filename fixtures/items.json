@@ -181,6 +181,28 @@
           "closedAt": null,
           "lastEventId": "e2",
           "othersLastEventId": "e2"
+        },
+        {
+          "uid": "itm_hist51",
+          "number": 951,
+          "owner": {
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "name": "atlas"
+          },
+          "title": "Item with a long history",
+          "description": "Fifty-one events. The oldest comment carries the early file.",
+          "doneMeans": "Every event loads, down to the first comment and its file.",
+          "status": "in_progress",
+          "links": [],
+          "lastActivityAt": 1799999900000,
+          "createdAt": 1799996900000,
+          "updatedAt": 1799999900000,
+          "closedAt": null
         }
       ]
     }

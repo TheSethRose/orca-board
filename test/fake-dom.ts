@@ -116,6 +116,16 @@ export class FakeElement {
     this.doc.clearFocusWithin(this);
   }
 
+  replaceWith(item: FakeElement) {
+    const parent = this.parentNode;
+    if (!parent) return;
+    const index = parent.children.indexOf(this);
+    this.remove();
+    item.remove();
+    item.parentNode = parent;
+    parent.children.splice(index, 0, item);
+  }
+
   contains(node: FakeElement | null): boolean {
     let current: FakeElement | null = node;
     while (current) {
