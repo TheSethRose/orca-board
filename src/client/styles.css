@@ -1707,3 +1707,82 @@ button {
     min-height: var(--control-height-coarse);
   }
 }
+
+/* Separate pending questions: read-only blocks for complex items, plus the
+   context, detail and recommended markings the answer controls add. */
+
+.answer-context {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}
+
+.question-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.question-block + .question-block {
+  margin-top: var(--space-1);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+
+.question-multiple {
+  margin-left: var(--space-2);
+  vertical-align: middle;
+}
+
+.question-options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.question-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-height: var(--control-height);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}
+
+.question-option-label {
+  font-weight: 550;
+}
+
+.question-option-detail {
+  color: var(--ink-soft);
+  font-size: var(--text-caption);
+  overflow-wrap: anywhere;
+}
+
+.question-recommended {
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  border: 1px solid var(--primary);
+  background: color-mix(in oklch, var(--primary) 14%, var(--surface));
+  color: var(--primary);
+  font-size: var(--text-caption);
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.answer-option .question-option-detail {
+  margin-left: var(--space-2);
+}
+
+.answer-in-orca {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}

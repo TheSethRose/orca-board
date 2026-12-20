@@ -168,7 +168,7 @@ describe("parseItemDetail with partial data", () => {
         snoozed: false,
         readyNext: true,
       },
-      question: null,
+      questions: [],
       version: null,
       prs: [],
       links: [],

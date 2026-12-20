@@ -345,11 +345,12 @@ function renderDetail(
   const parts: Node[] = [
     summary(item.statusLabel, item.status, item.owner, item.number, item.assignee, item.changedAt),
   ];
-  if (answerFeedback(item.id) || (item.status === "needs_you" && item.question)) {
+  if (answerFeedback(item.id) || (item.status === "needs_you" && item.questions.length > 0)) {
     parts.push(
       renderAnswerControls({
         itemId: item.id,
-        question: item.status === "needs_you" ? item.question : null,
+        questions: item.status === "needs_you" ? item.questions : [],
+        variant: "detail",
         onSent: () => onAnswered?.(),
         onUncertain: () => onUncertain?.(),
         onSendingChange: (sending) => setDetailLocked(sending),

@@ -401,7 +401,7 @@ describe("hidden bots in the shared settings", () => {
     changedAt: now,
     closedAt: null,
     pr: null,
-    question: null,
+    questions: [],
   });
   const botItems = [
     botItem("a", "atlas"),

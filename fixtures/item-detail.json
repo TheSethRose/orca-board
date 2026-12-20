@@ -437,5 +437,204 @@
         }
       ]
     }
+  },
+  "itm_501": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_501",
+        "number": 501,
+        "owner": {
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "assignee": {
+          "kind": "owner"
+        },
+        "title": "Pick the launch copy settings",
+        "description": "Two launch copy choices are ready. Answer both and the page ships.",
+        "doneMeans": "You pick a tone and a first placement for the launch copy.",
+        "status": "needs_you",
+        "chat": null,
+        "madeBy": null,
+        "question": {
+          "eventId": "e701",
+          "text": "Launch copy choices\n\n1. Which tone should the launch copy use?\n   - Option A (recommended): Short and direct\n   - Option B: Warm and friendly\n\n2. Where should it run first?\n   - Option A: Homepage hero\n   - Option B (recommended): Email header",
+          "gist": "Launch copy choices",
+          "decisions": [
+            {
+              "question": "Which tone should the launch copy use?",
+              "replies": [
+                { "label": "Option A", "detail": "Short and direct", "recommended": true },
+                { "label": "Option B", "detail": "Warm and friendly", "recommended": false }
+              ]
+            },
+            {
+              "question": "Where should it run first?",
+              "replies": [
+                { "label": "Option A", "detail": "Homepage hero", "recommended": false },
+                { "label": "Option B", "detail": "Email header", "recommended": true }
+              ]
+            }
+          ]
+        },
+        "closeNote": null,
+        "wait": null,
+        "links": [],
+        "version": 3,
+        "lastEventId": "e701",
+        "othersLastEventId": "e701",
+        "snoozedUntil": null,
+        "lastActivityAt": 1799999900000,
+        "createdAt": 1799910000000,
+        "updatedAt": 1799999900000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "title": "Pick the launch copy settings",
+            "status": "planned",
+            "doneMeans": "You pick a tone and a first placement for the launch copy."
+          },
+          "at": 1799910000000
+        },
+        {
+          "id": "e701",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "text": "Launch copy choices",
+            "ask": {
+              "context": "Launch copy choices",
+              "questions": [
+                {
+                  "prompt": "Which tone should the launch copy use?",
+                  "options": [
+                    { "label": "Option A", "detail": "Short and direct" },
+                    { "label": "Option B", "detail": "Warm and friendly" }
+                  ],
+                  "recommended": 0
+                },
+                {
+                  "prompt": "Where should it run first?",
+                  "options": [
+                    { "label": "Option A", "detail": "Homepage hero" },
+                    { "label": "Option B", "detail": "Email header" }
+                  ],
+                  "recommended": 1
+                }
+              ]
+            }
+          },
+          "at": 1799999900000
+        }
+      ]
+    }
+  },
+  "itm_502": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_502",
+        "number": 502,
+        "owner": {
+          "botId": "bot_nova",
+          "name": "nova"
+        },
+        "assignee": {
+          "kind": "owner"
+        },
+        "title": "Choose announcement channels",
+        "description": "The announcement copy is ready. Pick every channel it should run on.",
+        "doneMeans": "You pick every channel the announcement should run on.",
+        "status": "needs_you",
+        "chat": null,
+        "madeBy": null,
+        "question": {
+          "eventId": "e702",
+          "text": "Announcement channels\n\nWhich channels should the announcement run on?\n   - Email (recommended): Weekly digest\n   - Homepage banner\n   - Social post",
+          "gist": "Announcement channels",
+          "decisions": [
+            {
+              "question": "Which channels should the announcement run on?",
+              "multi": true,
+              "replies": [
+                { "label": "Email", "detail": "Weekly digest", "recommended": true },
+                { "label": "Homepage banner", "recommended": false },
+                { "label": "Social post", "recommended": false }
+              ]
+            }
+          ]
+        },
+        "closeNote": null,
+        "wait": null,
+        "links": [],
+        "version": 2,
+        "lastEventId": "e702",
+        "othersLastEventId": "e702",
+        "snoozedUntil": null,
+        "lastActivityAt": 1799999800000,
+        "createdAt": 1799910100000,
+        "updatedAt": 1799999800000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "title": "Choose announcement channels",
+            "status": "planned",
+            "doneMeans": "You pick every channel the announcement should run on."
+          },
+          "at": 1799910100000
+        },
+        {
+          "id": "e702",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "chatId": "fake-chat-nova"
+          },
+          "data": {
+            "text": "Announcement channels",
+            "ask": {
+              "context": "Announcement channels",
+              "questions": [
+                {
+                  "prompt": "Which channels should the announcement run on?",
+                  "options": [
+                    { "label": "Email", "detail": "Weekly digest" },
+                    { "label": "Homepage banner" },
+                    { "label": "Social post" }
+                  ],
+                  "recommended": 0,
+                  "multi": true
+                }
+              ]
+            }
+          },
+          "at": 1799999800000
+        }
+      ]
+    }
   }
 }

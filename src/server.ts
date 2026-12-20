@@ -10,7 +10,13 @@ import {
   recordAnswer,
   wakeItemOwner,
 } from "./answer";
-import { type Item, type ItemsResponse, parseDependsOnLine, resolveDependencyChain } from "./board";
+import {
+  boardAnswerableQuestion,
+  type Item,
+  type ItemsResponse,
+  parseDependsOnLine,
+  resolveDependencyChain,
+} from "./board";
 import index from "./client/index.html";
 import {
   type AutomationDetail,
@@ -88,7 +94,7 @@ async function load(): Promise<ReadResult> {
     const base = await readFixture(await Bun.file(FIXTURE).text(), Date.now());
     const items = base.items.map((item) =>
       fixtureAnswered.has(item.id)
-        ? { ...item, status: "in_progress" as const, question: null }
+        ? { ...item, status: "in_progress" as const, questions: [] }
         : item,
     );
     return { ...base, items: [...items, ...fixtureCreated] };
@@ -113,7 +119,7 @@ function createFixtureItem(input: NewCardInput): number {
     changedAt,
     closedAt: null,
     pr: null,
-    question: null,
+    questions: [],
   });
   fixtureCreatedDetails.set(uid, {
     id: uid,
@@ -138,7 +144,7 @@ function createFixtureItem(input: NewCardInput): number {
       [],
       changedAt,
     ),
-    question: null,
+    questions: [],
     version: 1,
     prs: [],
     links: [],
@@ -234,7 +240,7 @@ async function loadDetail(uid: string): Promise<ItemDetail> {
     const details = await Bun.file(DETAIL_FIXTURE).text();
     const detail = readDetailFixture(details, uid, null);
     return fixtureAnswered.has(uid)
-      ? { ...detail, status: "in_progress" as const, statusLabel: "In progress", question: null }
+      ? { ...detail, status: "in_progress" as const, statusLabel: "In progress", questions: [] }
       : detail;
   }
   return fetchItemDetail(run, uid, { deadlineMs: TIMEOUT_MS });
@@ -556,14 +562,19 @@ function issueWakeReceipt(binding: WakeReceipt): string {
 const UNCERTAIN_MESSAGE =
   "This answer may already have been recorded. Check the board before trying again.";
 
-/** The pending question is bound to this submission only when both ids are present and equal. */
+/**
+ * The pending question is bound to this submission only when the item is board-answerable
+ * (exactly one single-selection question, bindable by id) and both ids are present and
+ * equal. A complex item — several questions, a pick-several question, or no id to bind
+ * to — never takes a board answer, so it is never moved by one.
+ */
 function isBound(detail: ItemDetail, questionId: string | null, requireVersion: boolean): boolean {
+  const question = boardAnswerableQuestion(detail.questions);
   return (
     detail.status === "needs_you" &&
-    detail.question !== null &&
-    detail.question.id !== null &&
+    question !== null &&
     questionId !== null &&
-    questionId === detail.question.id &&
+    questionId === question.id &&
     (!requireVersion || detail.version !== null)
   );
 }

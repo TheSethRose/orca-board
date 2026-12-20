@@ -18,56 +18,95 @@ export interface Item {
   /** When the item was closed (moved to Done or Canceled), or null when the CLI gives no time. */
   closedAt: number | null;
   pr: { number: number; url: string } | null;
-  /** The bot's pending question on a Needs-you item, or null when none is waiting. */
-  question: PendingQuestion | null;
+  /** The bot's pending questions on a Needs-you item, each kept separate, or none. */
+  questions: PendingQuestion[];
+}
+
+/** One quick-reply option of a pending question: its label, any detail text, and whether it is the recommended pick. */
+export interface QuestionOption {
+  label: string;
+  detail: string | null;
+  recommended: boolean;
 }
 
 /**
- * A bot's pending question: its id (the ask event's id, or null when the CLI gives
- * none), the prompt text, and the quick-reply option labels in reply order.
+ * One pending question (one decision of an ask): its id (the ask event's id, shared by
+ * every decision of that ask, or null when the CLI gives none), its prompt, the ask's
+ * context text when the CLI gives one, its options in reply order, and whether picking
+ * several options is allowed.
  */
 export interface PendingQuestion {
   id: string | null;
   prompt: string;
-  options: string[];
+  context: string | null;
+  options: QuestionOption[];
+  multiple: boolean;
 }
 
 /** Longest answer the box accepts, shared by the server check and the client box. */
 export const MAX_ANSWER_LENGTH = 1_000;
 
 /**
- * Reads the `question` field the CLI puts on a Needs-you item in list and detail replies:
- * `eventId` names the question, `decisions[].question` is the prompt and
- * `decisions[].replies[].label` each option. Every reply in a decision stays, in
- * order; a label repeated by a later decision is dropped so merged decisions show
- * each distinct choice once. Anything else (no question, a shape without a prompt)
- * reads as no pending question.
+ * Reads the `question` field the CLI puts on a Needs-you item in list and detail replies,
+ * one entry per decision, never merged: `eventId` names the ask, `decisions[].question`
+ * is a prompt, `decisions[].replies[]` are that decision's own options (`label`, plus
+ * `detail` and `recommended` when given), `decisions[].multi` marks a pick-several
+ * decision, and the ask's context text rides as `context` (or `gist` on list replies).
+ * Choices never cross decisions: a label repeated by another decision stays in both,
+ * under its own question. A decision with no replies keeps its prompt with no options.
+ * Anything else (no question, a shape without a prompt) reads as no pending questions.
  */
-export function parsePendingQuestion(raw: unknown): PendingQuestion | null {
-  if (!isObject(raw) || !Array.isArray(raw.decisions)) return null;
-  const prompts: string[] = [];
-  const options: string[] = [];
-  const seenInEarlier = new Set<string>();
+export function parsePendingQuestions(raw: unknown): PendingQuestion[] {
+  if (!isObject(raw) || !Array.isArray(raw.decisions)) return [];
+  const id = str(raw.eventId);
+  const context = str(raw.context) ?? str(raw.gist);
+  const questions: PendingQuestion[] = [];
   for (const decision of raw.decisions) {
     if (!isObject(decision)) continue;
     const prompt = str(decision.question);
     if (!prompt) continue;
-    prompts.push(prompt);
-    if (!Array.isArray(decision.replies)) continue;
-    const labels: string[] = [];
-    for (const reply of decision.replies) {
-      const label =
-        typeof reply === "string" ? str(reply) : isObject(reply) ? str(reply.label) : null;
-      if (label) labels.push(label);
+    const options: QuestionOption[] = [];
+    if (Array.isArray(decision.replies)) {
+      for (const reply of decision.replies) {
+        if (typeof reply === "string") {
+          const label = str(reply);
+          if (label) options.push({ label, detail: null, recommended: false });
+        } else if (isObject(reply)) {
+          const label = str(reply.label);
+          if (label) {
+            options.push({
+              label,
+              detail: str(reply.detail),
+              recommended: reply.recommended === true,
+            });
+          }
+        }
+      }
     }
-    for (const label of labels) {
-      if (!seenInEarlier.has(label)) options.push(label);
-    }
-    for (const label of labels) seenInEarlier.add(label);
+    questions.push({ id, prompt, context, options, multiple: decision.multi === true });
   }
-  if (!prompts.length) return null;
-  return { id: str(raw.eventId), prompt: prompts.join("\n"), options };
+  return questions;
 }
+
+/**
+ * The one question an item may be answered from the board, or null when it is not
+ * board-answerable: exactly one pending question, single-selection, and bindable to
+ * its question id. A question with no structured replies still counts (the free-text
+ * shape); anything else — several questions, a pick-several question, or no id to
+ * bind to — routes to Orca instead.
+ */
+export function boardAnswerableQuestion(
+  questions: readonly PendingQuestion[],
+): PendingQuestion | null {
+  if (questions.length !== 1) return null;
+  const question = questions[0] as PendingQuestion;
+  if (question.multiple || question.id === null) return null;
+  return question;
+}
+
+/** Whether the item's pending questions may be answered from the board. */
+export const isBoardAnswerable = (questions: readonly PendingQuestion[]): boolean =>
+  boardAnswerableQuestion(questions) !== null;
 
 export interface Page {
   items: Item[];
@@ -153,7 +192,7 @@ export function normalizeItem(raw: unknown): Item | null {
       validTime(raw.lastActivityAt) ?? validTime(raw.updatedAt) ?? validTime(raw.createdAt) ?? 0,
     closedAt: validTime(raw.closedAt),
     pr: toPr(raw.links),
-    question: parsePendingQuestion(raw.question),
+    questions: parsePendingQuestions(raw.question),
   };
 }
 
@@ -515,7 +554,7 @@ export function chainOpenTarget(items: readonly Item[], prerequisite: ResolvedDe
     changedAt: 0,
     closedAt: null,
     pr: null,
-    question: null,
+    questions: [],
   };
 }
 

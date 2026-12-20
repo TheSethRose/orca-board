@@ -139,7 +139,7 @@ const signature = (item: Item, dependencies?: DependencyState) =>
     item.number,
     item.assignee,
     item.pr,
-    item.question,
+    item.questions,
     // Dependency state decides the group, the blocked appearance and the waiting-on
     // line, so any change to it must count as a card change and force a re-render:
     // a promotion or demotion moves the card between groups with a fresh look.
@@ -203,11 +203,11 @@ function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
       ]),
     );
   }
-  if (answerFeedback(item.id) || (item.status === "needs_you" && item.question)) {
+  if (answerFeedback(item.id) || (item.status === "needs_you" && item.questions.length > 0)) {
     card.append(
       renderAnswerControls({
         itemId: item.id,
-        question: item.status === "needs_you" ? item.question : null,
+        questions: item.status === "needs_you" ? item.questions : [],
         onSent: () => refresh(),
         onUncertain: () => refresh(),
       }),

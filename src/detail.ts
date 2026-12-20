@@ -5,7 +5,7 @@ import {
   normalizeItem,
   ParseError,
   type PendingQuestion,
-  parsePendingQuestion,
+  parsePendingQuestions,
   resolveDependencyChain,
   type Status,
   validTime,
@@ -65,8 +65,8 @@ export interface ItemDetail {
   description: string | null;
   /** The Depends on chain resolved against the full list, or against no list when read alone. */
   dependencies: DependencyState;
-  /** The bot's pending question on a Needs-you item, or null when none is waiting. */
-  question: PendingQuestion | null;
+  /** The bot's pending questions on a Needs-you item, each kept separate, or none. */
+  questions: PendingQuestion[];
   /** The item's version from the detail reply, for a version-checked answer write. */
   version: number | null;
   prs: DetailPr[];
@@ -326,7 +326,7 @@ export function parseItemDetail(stdout: string): ItemDetail {
     description: str(rawItem.description),
     // Read alone there is no list to resolve against; the server re-resolves for the reply.
     dependencies: resolveDependencyChain(item, []),
-    question: parsePendingQuestion(rawItem.question),
+    questions: parsePendingQuestions(rawItem.question),
     version: itemVersion(rawItem.version),
     ...readLinks(rawItem.links),
     history: readHistory(rawEvents, botNames),
