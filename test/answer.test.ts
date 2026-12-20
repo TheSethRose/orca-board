@@ -900,6 +900,9 @@ async function writeStatefulOrca(
   dir: string,
   opts: {
     setSleepSec?: number;
+    setSleepBeforeMarkerSec?: number;
+    setReturnsEvents?: boolean;
+    repending?: boolean;
     wakeFailures?: number;
     wakeSleepSec?: number;
     slowFirstShowSec?: number;
@@ -1021,6 +1024,9 @@ async function writeStatefulOrca(
           },
         ])
       : null;
+  // After the first write and its failed wake, the same question is pending again
+  // at version 5, so a resubmission starts a newer attempt under the same key.
+  const rependingDetail = fakeDetail(item("needs_you", colourQuestion, 5), [askEvent]);
   const cli = join(dir, "fake-orca");
   await writeFile(
     cli,
@@ -1046,10 +1052,17 @@ async function writeStatefulOrca(
             "    exit 1",
           ]
         : []),
+      ...(opts.setSleepBeforeMarkerSec ? [`    sleep ${opts.setSleepBeforeMarkerSec}`] : []),
       `    touch '${answeredFile}'`,
       `    for a in "$@"; do case "$a" in --comment=*) printf '%s' "\${a#--comment=}" > '${answerFile}' ;; esac; done`,
       ...(opts.setSleepSec ? [`    sleep ${opts.setSleepSec}`] : []),
-      `    printf '%s\\n' '{"ok":true,"result":{"item":{"uid":"itm_ans","status":"in_progress"}}}'`,
+      ...(opts.setReturnsEvents
+        ? [
+            `    printf '%s\\n' '{"ok":true,"result":{"item":{"uid":"itm_ans","status":"in_progress"},"events":[{"id":"e1","kind":"commented"},{"id":"e2","kind":"commented"}]}}'`,
+          ]
+        : [
+            `    printf '%s\\n' '{"ok":true,"result":{"item":{"uid":"itm_ans","status":"in_progress"}}}'`,
+          ]),
       "    ;;",
       '  *" item show "*)',
       `    n=$(cat '${showCount}' 2>/dev/null || echo 0)`,
@@ -1063,6 +1076,12 @@ async function writeStatefulOrca(
         : [
             `    if [ -f '${racedFile}' ]; then`,
             `      printf '%s\\n' '${racedDetail}'`,
+            ...(opts.repending
+              ? [
+                  `    elif [ -f '${answeredFile}' ] && [ "$(cat '${wakeCount}' 2>/dev/null || echo 0)" -ge 1 ]; then`,
+                  `      printf '%s\\n' '${rependingDetail}'`,
+                ]
+              : []),
             `    elif [ -f '${answeredFile}' ]; then`,
             `      ans=$(cat '${answerFile}' 2>/dev/null)`,
             `      printf '{"ok":true,"result":{"item":%s,"events":[%s,{"id":"e2","kind":"commented","actor":{"kind":"bot","botId":"bot_atlas"},"data":{"text":"%s"},"at":1700000001000},{"id":"e3","kind":"status","actor":{"kind":"bot","botId":"bot_atlas"},"data":{"from":"needs_you","to":"in_progress"},"at":1700000002000}]}}' '${doneItem}' '${JSON.stringify(askEvent)}' "$ans"`,
@@ -1371,18 +1390,16 @@ describe("POST answers retries with a stateful stubbed orca", () => {
         (await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" })).body,
       ) as { state: string; receipt: string };
       expect(first.state).toBe("recorded_not_woken");
-      // Repeating the original POST: no second write, no wake from this route, only
-      // a fresh receipt (the earlier one is replaced).
+      // Repeating the original POST: no second write, no wake from this route, and
+      // the entry's existing live receipt comes back unchanged (never replaced).
       const retry = JSON.parse(
         (await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" })).body,
       ) as { state: string; receipt: string };
       expect(retry.state).toBe("recorded_not_woken");
-      expect(retry.receipt).not.toBe(first.receipt);
+      expect(retry.receipt).toBe(first.receipt);
       let text = await readFile(argsFile, "utf8");
       expect(setBlocks(text)).toHaveLength(1);
       expect(wakeBlocks(text)).toHaveLength(1);
-      // The superseded receipt is dead; the fresh one wakes with no item write.
-      expect((await postWake(board, "itm_ans", first.receipt)).status).toBe(404);
       const woke = await postWake(board, "itm_ans", retry.receipt);
       expect(woke.status).toBe(200);
       expect(JSON.parse(woke.body)).toEqual({ ok: true, state: "answered" });
@@ -1499,21 +1516,127 @@ describe("POST answers retries with a stateful stubbed orca", () => {
         await Bun.sleep(25);
       }
       expect(board.stderrText()).toContain(expected);
-      // The retry POST establishes the specific recorded comment from a fresh read:
-      // no second write and no wake from this route, only a wake receipt.
+      // The record call timed out before returning anything, so the attempt knows
+      // no event ID: the retry stays uncertain even though the write committed.
+      // No second write, no wake, no receipt.
+      const retry = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(retry.status).toBe(502);
+      expect(JSON.parse(retry.body).code).toBe("uncertain");
+      const text = await readFile(argsFile, "utf8");
+      expect(setBlocks(text)).toHaveLength(1);
+      expect(wakeBlocks(text)).toHaveLength(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an independent same-text answer does not authorize a timed-out attempt", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeStatefulOrca(dir, { setSleepBeforeMarkerSec: 2 });
+      const board = await startBoard({ ORCA_CLI: cli, ORCA_CLI_TIMEOUT_MS: "400" });
+      const first = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(JSON.parse(first.body).code).toBe("uncertain");
+      // An independent actor answers with the same text at the same starting
+      // version (comment + move, landing at version 5): still not this attempt's
+      // proven write, because the attempt knows no event ID of its own.
+      await writeFile(join(dir, "answered.txt"), "");
+      await writeFile(join(dir, "answer.txt"), "Red");
+      const retry = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(retry.status).toBe(502);
+      expect(JSON.parse(retry.body).code).toBe("uncertain");
+      const text = await readFile(argsFile, "utf8");
+      expect(setBlocks(text)).toHaveLength(1);
+      expect(wakeBlocks(text)).toHaveLength(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a wake timeout after a captured event ID keeps the receipt bound to that event", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeStatefulOrca(dir, {
+        setReturnsEvents: true,
+        wakeSleepSec: 2,
+      });
+      const board = await startBoard({ ORCA_CLI: cli, ORCA_CLI_TIMEOUT_MS: "400" });
+      // The record returns event e2; the wake then times out. The receipt is bound
+      // to that captured event and to this ledger attempt.
+      const first = JSON.parse(
+        (await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" })).body,
+      ) as { state: string; receipt: string };
+      expect(first.state).toBe("recorded_not_woken");
+      // A retry POST returns the same live receipt, never a replacement.
       const retry = JSON.parse(
         (await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" })).body,
       ) as { state: string; receipt: string };
       expect(retry.state).toBe("recorded_not_woken");
-      let text = await readFile(argsFile, "utf8");
+      expect(retry.receipt).toBe(first.receipt);
+      // The wake retry is accepted against the entry (its mail times out again, so
+      // a fresh receipt comes back) — proof the entry check passed with event e2.
+      const woke = JSON.parse((await postWake(board, "itm_ans", first.receipt)).body) as {
+        state: string;
+        receipt: string;
+      };
+      expect(woke.state).toBe("recorded_not_woken");
+      expect(woke.receipt).not.toBe(first.receipt);
+      const text = await readFile(argsFile, "utf8");
       expect(setBlocks(text)).toHaveLength(1);
-      expect(wakeBlocks(text)).toHaveLength(0);
-      const woke = await postWake(board, "itm_ans", retry.receipt);
-      expect(woke.status).toBe(200);
-      expect(JSON.parse(woke.body)).toEqual({ ok: true, state: "answered" });
-      text = await readFile(argsFile, "utf8");
+      expect(wakeBlocks(text)).toHaveLength(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("overlapping identical POSTs share one write, one wake, and the same receipt", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeStatefulOrca(dir, {
+        setSleepSec: 1,
+        wakeFailures: 1,
+      });
+      const board = await startBoard({ ORCA_CLI: cli });
+      const [a, b] = await Promise.all([
+        postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" }),
+        postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" }),
+      ]);
+      expect(a.status).toBe(200);
+      expect(b.status).toBe(200);
+      const bodyA = JSON.parse(a.body) as { state: string; receipt: string };
+      const bodyB = JSON.parse(b.body) as { state: string; receipt: string };
+      expect(bodyA.state).toBe("recorded_not_woken");
+      expect(bodyB).toEqual(bodyA);
+      const text = await readFile(argsFile, "utf8");
       expect(setBlocks(text)).toHaveLength(1);
       expect(wakeBlocks(text)).toHaveLength(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a receipt from a superseded attempt sends nothing", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeStatefulOrca(dir, {
+        repending: true,
+        wakeFailures: 1,
+      });
+      const board = await startBoard({ ORCA_CLI: cli });
+      const first = JSON.parse(
+        (await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" })).body,
+      ) as { state: string; receipt: string };
+      expect(first.state).toBe("recorded_not_woken");
+      // The same question is pending again at version 5: a resubmission starts a
+      // newer attempt, writes again, and wakes successfully.
+      const second = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(JSON.parse(second.body)).toEqual({ ok: true, state: "answered" });
+      expect(setBlocks(await readFile(argsFile, "utf8"))).toHaveLength(2);
+      expect(wakeBlocks(await readFile(argsFile, "utf8"))).toHaveLength(2);
+      // The first attempt's receipt no longer matches the live entry: no mail.
+      const stale = await postWake(board, "itm_ans", first.receipt);
+      expect(stale.status).toBe(404);
+      expect(wakeBlocks(await readFile(argsFile, "utf8"))).toHaveLength(2);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

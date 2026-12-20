@@ -338,8 +338,10 @@ function specificRecordedComment(
   return null;
 }
 
-/** One wake-retry receipt: bound to one recorded answer, single-use, short-lived. */
+/** One wake-retry receipt: bound to one recorded answer and its ledger attempt. */
 interface WakeReceipt {
+  /** The ledger attempt this receipt was issued from; the wake sends only for it. */
+  attemptId: string;
   uid: string;
   questionId: string;
   answerHash: string;
@@ -381,19 +383,30 @@ const answerFlights = new Map<string, Promise<unknown>>();
 
 /**
  * The exact recorded comment for one ledgered attempt, when a fresh read proves
- * it: the specific comment after the attempt's ask, followed by the move out of
- * Needs you, at the version that write produces, and with the event id the write
- * returned when one is known. Version arithmetic: a version-checked record write
- * emits two events (the answer comment, then the move), each bumping the item
- * version by one, so a committed write lands at attempt.version + 2 (observed on
- * real CLI data: version 4 -> 6 across the comment and status events).
+ * it by identity: the specific comment after the attempt's ask, followed by the
+ * move out of Needs you, whose event id equals the id the attempt's own write
+ * returned. Version equality is not proof — an independent same-text answer
+ * starting from the same item version produces the same comment, transition, and
+ * resulting version — so a timed-out attempt with no known event ID can never
+ * correlate and stays uncertain.
  */
-function correlatedRecordedComment(entry: WriteAttempt, detail: ItemDetail): string | null {
+function exactRecordedComment(entry: WriteAttempt, detail: ItemDetail): string | null {
+  if (entry.commentEventId === null) return null;
   const commentId = specificRecordedComment(detail, entry.questionId, entry.answer);
-  if (commentId === null) return null;
-  if (detail.version !== entry.version + 2) return null;
-  if (entry.commentEventId !== null && commentId !== entry.commentEventId) return null;
-  return commentId;
+  return commentId !== null && commentId === entry.commentEventId ? commentId : null;
+}
+
+/** The live receipt already issued for this attempt, if one is still unexpired. */
+function liveReceiptFor(entry: WriteAttempt): string | null {
+  const now = Date.now();
+  for (const [token, receipt] of wakeReceipts) {
+    if (receipt.expiresAt <= now) {
+      wakeReceipts.delete(token);
+      continue;
+    }
+    if (receipt.attemptId === entry.id) return token;
+  }
+  return null;
 }
 
 const attemptKey = (uid: string, questionId: string, answerHash: string) =>
@@ -413,14 +426,16 @@ function hashAnswer(answer: string): string {
 }
 
 /**
- * Issues a fresh wake receipt for one recorded answer, replacing any earlier
- * receipt for the same binding so only the newest retry link works.
+ * Issues a fresh wake receipt for one ledger attempt, replacing any earlier
+ * receipt for the same attempt or binding so only the newest retry link works.
+ * The receipt never outlives its ledger entry: it carries the entry's expiry.
  */
-function issueWakeReceipt(binding: Omit<WakeReceipt, "expiresAt">): string {
+function issueWakeReceipt(binding: WakeReceipt): string {
   const now = Date.now();
   for (const [token, receipt] of wakeReceipts) {
     if (
       receipt.expiresAt <= now ||
+      receipt.attemptId === binding.attemptId ||
       (receipt.uid === binding.uid &&
         receipt.questionId === binding.questionId &&
         receipt.answerHash === binding.answerHash)
@@ -429,7 +444,7 @@ function issueWakeReceipt(binding: Omit<WakeReceipt, "expiresAt">): string {
     }
   }
   const token = crypto.randomUUID();
-  wakeReceipts.set(token, { ...binding, expiresAt: now + WAKE_RECEIPT_TTL_MS });
+  wakeReceipts.set(token, binding);
   return token;
 }
 
@@ -485,19 +500,19 @@ async function answerCard(req: Request, uid: string): Promise<Response> {
     detailCache.delete(uid);
     detailInFlight.delete(uid);
   };
-  const recordedNotWoken = (
-    commentEventId: string | null,
-    owner: string,
-    number: number | null,
-  ) => {
+  // Issues a receipt bound to this ledger attempt (never from history alone),
+  // expiring with the entry. Callers mint only for recorded-unwoken entries.
+  const recordedNotWoken = (entry: WriteAttempt) => {
     const receipt = issueWakeReceipt({
-      uid,
-      questionId: input.questionId as string,
-      answerHash: hashAnswer(input.answer),
-      commentEventId,
-      owner,
-      number,
-      answer: input.answer,
+      attemptId: entry.id,
+      uid: entry.uid,
+      questionId: entry.questionId,
+      answerHash: entry.answerHash,
+      commentEventId: entry.commentEventId,
+      owner: entry.owner,
+      number: entry.number,
+      answer: entry.answer,
+      expiresAt: entry.expiresAt,
     });
     invalidate();
     return json(200, { ok: true, state: "recorded_not_woken", receipt });
@@ -523,9 +538,10 @@ async function answerCard(req: Request, uid: string): Promise<Response> {
     return json(200, { ok: true, state: "answered" });
   }
 
-  // Single-flight identical submissions: a concurrent duplicate joins the attempt
-  // already running for this exact item, question, and answer, then re-reads
-  // fresh and answers from the completed outcome instead of writing again.
+  // Single-flight identical submissions: a concurrent duplicate awaits the flight
+  // already running for this exact item, question, and answer and receives its
+  // outcome unchanged (same state, same receipt string), with no rerun of the
+  // write path and no second wake. Its next chance is a fresh POST afterwards.
   const attemptReal = async (): Promise<Response> => {
     let detail: ItemDetail;
     try {
@@ -544,28 +560,27 @@ async function answerCard(req: Request, uid: string): Promise<Response> {
         // The wake for this exact answer is already sending; mint nothing.
         return json(409, { ok: false, error: "That answer is already sending." });
       }
-      const commentEventId = specificRecordedComment(detail, input.questionId, input.answer);
-      if (commentEventId !== null && entry?.outcome === "woken") {
+      if (entry?.outcome === "woken") {
         // This process recorded and already woke for this exact answer: already-sent,
         // with no new receipt and no second wake mail.
         invalidate();
         return json(200, { ok: true, state: "answered" });
       }
-      // A timed-out attempt may borrow only its own exact write (correlated version
-      // and event); a proven recorded-but-unwoken attempt needs only its specific
-      // recorded comment established.
-      const correlated =
-        entry?.outcome === "uncertain" ? correlatedRecordedComment(entry, detail) : commentEventId;
-      if (
-        correlated !== null &&
-        entry &&
-        (entry.outcome === "uncertain" || entry.outcome === "recorded_unwoken")
-      ) {
-        // A ledgered attempt by this process, with its specific recorded comment
-        // established: no write and no wake from this route, only a wake receipt
-        // bound to that entry (and its comment event where known).
-        entry.commentEventId = entry.commentEventId ?? correlated;
-        return recordedNotWoken(entry.commentEventId, entry.owner, entry.number);
+      if (entry?.outcome === "recorded_unwoken") {
+        // Proven recorded by this attempt's completed write: hand back its existing
+        // live receipt when one is still valid, else issue one from the entry.
+        // No write and no wake happens on this route either way.
+        const live = liveReceiptFor(entry);
+        if (live !== null) {
+          invalidate();
+          return json(200, { ok: true, state: "recorded_not_woken", receipt: live });
+        }
+        return recordedNotWoken(entry);
+      }
+      if (entry?.outcome === "uncertain" && exactRecordedComment(entry, detail) !== null) {
+        // The timed-out attempt's own exact write, proven by its known event ID:
+        // no write and no wake from this route, only a receipt bound to the entry.
+        return recordedNotWoken(entry);
       }
       if (
         input.questionId !== null &&
@@ -668,7 +683,7 @@ async function answerCard(req: Request, uid: string): Promise<Response> {
         established = null;
       }
       entry.commentEventId = entry.commentEventId ?? established;
-      return recordedNotWoken(entry.commentEventId, detail.owner, detail.number);
+      return recordedNotWoken(entry);
     }
     entry.outcome = "woken";
     invalidate();
@@ -677,18 +692,27 @@ async function answerCard(req: Request, uid: string): Promise<Response> {
 
   if (input.questionId === null) return attemptReal();
   const flightKey = attemptKey(uid, input.questionId, hashAnswer(input.answer));
-  const existingFlight = answerFlights.get(flightKey);
+  const existingFlight = answerFlights.get(flightKey) as Promise<FlightOutcome> | undefined;
   if (existingFlight) {
-    await existingFlight.catch(() => undefined);
-    return attemptReal();
+    const outcome = await existingFlight;
+    return Response.json(outcome.body, { status: outcome.status, headers });
   }
-  const flight = attemptReal();
+  const flight: Promise<FlightOutcome> = attemptReal().then(async (response) => ({
+    status: response.status,
+    body: (await response.clone().json()) as AnswerResponse,
+  }));
   answerFlights.set(flightKey, flight);
   try {
-    return await flight;
+    const outcome = await flight;
+    return Response.json(outcome.body, { status: outcome.status, headers });
   } finally {
     if (answerFlights.get(flightKey) === flight) answerFlights.delete(flightKey);
   }
+}
+
+interface FlightOutcome {
+  status: number;
+  body: AnswerResponse;
 }
 
 /**
@@ -719,7 +743,25 @@ async function wakeCard(req: Request, uid: string): Promise<Response> {
     if (record && record.expiresAt <= Date.now()) wakeReceipts.delete(receipt);
     return invalid();
   }
-  const entry = writeAttempts.get(attemptKey(record.uid, record.questionId, record.answerHash));
+  // The receipt sends only against its live ledger entry: the exact attempt it
+  // was issued from, still recorded-unwoken and matching on every bound field.
+  // A gone, expired, superseded, or already-woken entry sends nothing.
+  const entry = ledgerEntry(record.uid, record.questionId, record.answer);
+  const exactEntry =
+    entry !== null &&
+    entry.id === record.attemptId &&
+    entry.uid === record.uid &&
+    entry.questionId === record.questionId &&
+    entry.answerHash === record.answerHash &&
+    (record.commentEventId === null || entry.commentEventId === record.commentEventId);
+  if (
+    !exactEntry ||
+    entry?.outcome === "woken" ||
+    entry?.outcome === "pending" ||
+    entry?.outcome === "uncertain"
+  ) {
+    return invalid();
+  }
   if (entry?.outcome === "waking") {
     // A wake for this exact answer is already sending; consume nothing, send nothing.
     return json(409, { ok: false, error: "That answer is already sending." });
@@ -728,7 +770,8 @@ async function wakeCard(req: Request, uid: string): Promise<Response> {
   // concurrent wake call or answer POST can neither mint a second live receipt
   // nor send a second mail while this delivery is in flight.
   wakeReceipts.delete(receipt);
-  if (entry) entry.outcome = "waking";
+  const locked = entry as WriteAttempt;
+  locked.outcome = "waking";
   const invalidate = () => {
     invalidateReads();
     detailCache.delete(uid);
@@ -742,9 +785,10 @@ async function wakeCard(req: Request, uid: string): Promise<Response> {
     });
   } catch (error) {
     if (!(error instanceof AnswerWakeError)) throw error;
-    if (entry) entry.outcome = "recorded_unwoken";
+    locked.outcome = "recorded_unwoken";
     logAnswerFailure("answer_wake_failed", error);
     const fresh = issueWakeReceipt({
+      attemptId: locked.id,
       uid: record.uid,
       questionId: record.questionId,
       answerHash: record.answerHash,
@@ -752,11 +796,12 @@ async function wakeCard(req: Request, uid: string): Promise<Response> {
       owner: record.owner,
       number: record.number,
       answer: record.answer,
+      expiresAt: locked.expiresAt,
     });
     invalidate();
     return json(200, { ok: true, state: "recorded_not_woken", receipt: fresh });
   }
-  if (entry) entry.outcome = "woken";
+  locked.outcome = "woken";
   invalidate();
   return json(200, { ok: true, state: "answered" });
 }
