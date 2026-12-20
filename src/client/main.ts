@@ -43,6 +43,7 @@ import { readOnlyDetail, restoreBoardPosition, restoredBoardState } from "../dec
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
+import { lastViewed } from "../unseen";
 import { answerFeedback, renderAnswerControls } from "./answer";
 import { initDecisions } from "./decisions";
 import { openDetail, openDetailReadOnly } from "./detail";
@@ -199,6 +200,8 @@ const signature = (item: Item, dependencies?: DependencyState, messageCount = 0)
       : null,
     // Answer feedback survives redraws, so it is part of what the card shows.
     answerFeedback(item.id),
+    // The new-since-you-looked dot changes sight unseen, so it counts as a card change.
+    lastViewed.hasUnseen(item),
   ]);
 
 /** A wait time that the board ticker keeps current: started times read back, wakes read as "in ...". */
@@ -253,6 +256,13 @@ function renderCard(item: Item, dependencies?: DependencyState, messageCount = 0
       ]),
     );
   }
+  const unseen = lastViewed.hasUnseen(item);
+  if (unseen) {
+    meta.append(
+      el("span", { className: "card-unseen-dot", ariaHidden: "true" }),
+      el("span", { className: "sr-only" }, ["New activity since you last looked"]),
+    );
+  }
   const time = document.createElement("time");
   setTime(time, item.changedAt);
   meta.append(time);
@@ -261,7 +271,9 @@ function renderCard(item: Item, dependencies?: DependencyState, messageCount = 0
   const card = el(
     "article",
     {
-      className: blocked ? "card is-blocked" : "card",
+      className: ["card", blocked ? "is-blocked" : "", unseen ? "has-unseen" : ""]
+        .filter(Boolean)
+        .join(" "),
       dataset: { id: item.id, sig: signature(item, dependencies, messageCount) },
     },
     [
@@ -819,6 +831,11 @@ function setBots(next: string[]) {
   tick();
 }
 
+/** Re-renders the loaded board in place, for a details load that just cleared a card's dot. */
+function rerenderBoard() {
+  if (loadedAt !== null) renderColumns();
+}
+
 /**
  * Opens a chain prerequisite by its item id. The loaded card is used when the client list
  * has it; when it does not, a stub from the resolved prerequisite still opens that id, so
@@ -826,7 +843,14 @@ function setBots(next: string[]) {
  */
 function openPrerequisite(prerequisite: ResolvedDependency) {
   const target = chainOpenTarget(items, prerequisite);
-  openDetail(target, statusDisplayLabel(target.status), () => refresh(), openPrerequisite, items);
+  openDetail(
+    target,
+    statusDisplayLabel(target.status),
+    () => refresh(),
+    openPrerequisite,
+    items,
+    () => rerenderBoard(),
+  );
 }
 
 // A click anywhere on a card opens its details, except on the PR link, the item ID (which
@@ -852,6 +876,7 @@ boardEl.addEventListener("click", (event) => {
       () => refresh(),
       openPrerequisite,
       items,
+      () => rerenderBoard(),
     );
 });
 
