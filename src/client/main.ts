@@ -33,6 +33,7 @@ import {
   setBotHidden,
   setColumnHidden,
   setPlannedBlockedOpen,
+  snoozedListLabel,
   statusDisplayLabel,
   untilLabel,
   waitingOnLabels,
@@ -82,6 +83,9 @@ const columnsListEl = document.getElementById("columns-list") as HTMLElement;
 const hideBotsButtonEl = document.getElementById("hide-bots-open") as HTMLButtonElement;
 const hideBotsPanelEl = document.getElementById("hide-bots-panel") as HTMLElement;
 const hideBotsListEl = document.getElementById("hide-bots-list") as HTMLElement;
+const snoozedButtonEl = document.getElementById("snoozed-open") as HTMLButtonElement;
+const snoozedPanelEl = document.getElementById("snoozed-panel") as HTMLElement;
+const snoozedListEl = document.getElementById("snoozed-list") as HTMLElement;
 const messagesButtonEl = document.getElementById("messages-open") as HTMLButtonElement;
 const messagesPanelEl = document.getElementById("messages-panel") as HTMLElement;
 const messagesBackdropEl = document.getElementById("messages-backdrop") as HTMLElement;
@@ -94,12 +98,21 @@ const messagesListEl = document.getElementById("messages-list") as HTMLElement;
 
 let items: Item[] = [];
 let loadedAt: number | null = null;
+/**
+ * The instant the current items payload was loaded, used only to judge snooze
+ * visibility. Every render from that payload shares it, so a local redraw cannot
+ * resurrect a card whose snooze expired after the load; the next successful refresh
+ * replaces payload and instant together. List labels keep using the live clock.
+ */
+let snoozedAt: number | null = null;
 let failedAt: number | null = null;
 let bots = initialBots(location.search, readLocal(BOTS_KEY));
 /** The bots the chips show as chosen: `bots` minus names no item has. Empty means All. */
 let shownBots = bots;
 /** Every bot that owned a visible item at the last render, for the Hide bots picker. */
 let knownBots: string[] = [];
+/** The cards snoozed into the future at the last render, soonest return first. */
+let snoozedItems: Item[] = [];
 
 /** The last good bot messages, refreshed on the board's own cycle. */
 let boardMessages: BotMessage[] = [];
@@ -508,8 +521,19 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
 function renderColumns() {
   const spot = focusSpot();
   const before = document.activeElement;
-  const board = buildBoard(items, { now: Date.now(), bots, doneClear, columnSettings });
+  const board = buildBoard(items, {
+    now: Date.now(),
+    snoozeNow: snoozedAt ?? undefined,
+    bots,
+    doneClear,
+    columnSettings,
+  });
   knownBots = board.bots;
+  snoozedItems = board.snoozed;
+  snoozedButtonEl.textContent = board.snoozed.length
+    ? `Snoozed ${board.snoozed.length}`
+    : "Snoozed";
+  if (!snoozedPanelEl.hidden) renderSnoozedList();
   renderChips(board.bots, board.selected);
   // Badge counts are worked out once per render, not once per column.
   const messageCounts = recentMessageCounts(boardMessages, items, Date.now());
@@ -644,7 +668,9 @@ function tick() {
   for (const time of document.querySelectorAll<HTMLElement>("time[data-ts]")) {
     time.textContent = time.classList.contains("wait-wake")
       ? untilLabel(Number(time.dataset.ts), now)
-      : timeLabel(Number(time.dataset.ts), now);
+      : time.classList.contains("snoozed-return")
+        ? (snoozedListLabel({ snoozedUntil: Number(time.dataset.ts) }, now) ?? "")
+        : timeLabel(Number(time.dataset.ts), now);
   }
   if (loadedAt === null) {
     updatedEl.textContent = failedAt ? "Not loaded" : "Loading";
@@ -715,6 +741,7 @@ async function refresh() {
     if (!body.ok) throw new Error(body.error);
     items = body.items;
     loadedAt = body.fetchedAt;
+    snoozedAt = body.fetchedAt;
     failedAt = null;
     showError(null);
     showWarning(body.warning);
@@ -905,6 +932,44 @@ function renderHideBotsPicker() {
   );
 }
 
+/**
+ * The Snoozed list: each snoozed card with its owner, status, and return time, soonest
+ * return first. It only fills its own panel, so opening and closing it leaves the board
+ * beneath it exactly as it was. Rows come from the last board snapshot, the same one
+ * that hid them from the columns, so a return time that passes between refreshes reads
+ * as overdue here instead of dropping the row while the board still hides the card.
+ */
+function renderSnoozedList() {
+  const now = Date.now();
+  const rows: HTMLElement[] = [];
+  for (const item of snoozedItems) {
+    if (item.snoozedUntil === null) continue;
+    const label = snoozedListLabel(item, now);
+    if (label === null) continue;
+    const returns = document.createElement("time");
+    returns.className = "snoozed-return";
+    setTime(returns, item.snoozedUntil);
+    returns.textContent = label;
+    const metaParts: (Node | string)[] = [
+      renderAvatar(item.owner),
+      el("span", { className: "owner" }, [item.owner]),
+    ];
+    const shortLabel = cardNumberLabel(item);
+    if (shortLabel) metaParts.push(el("span", { className: "item-id" }, [shortLabel]));
+    metaParts.push(el("span", { className: "snoozed-status" }, [statusDisplayLabel(item.status)]));
+    metaParts.push(returns);
+    rows.push(
+      el("div", { className: "snoozed-row" }, [
+        el("p", { className: "snoozed-title" }, [item.title]),
+        el("div", { className: "card-meta snoozed-meta" }, metaParts),
+      ]),
+    );
+  }
+  snoozedListEl.replaceChildren(
+    ...(rows.length ? rows : [el("p", { className: "snoozed-empty" }, ["No snoozed cards"])]),
+  );
+}
+
 interface Picker {
   panel: HTMLElement;
   button: HTMLButtonElement;
@@ -1008,6 +1073,12 @@ createPicker({
   button: hideBotsButtonEl,
   list: hideBotsListEl,
   render: renderHideBotsPicker,
+});
+createPicker({
+  panel: snoozedPanelEl,
+  button: snoozedButtonEl,
+  list: snoozedListEl,
+  render: renderSnoozedList,
 });
 
 function clearDropIndicator() {
