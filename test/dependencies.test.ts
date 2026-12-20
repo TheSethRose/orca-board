@@ -373,8 +373,9 @@ describe("Planned ordering", () => {
     expect(board.dependencies.get("snoozed")?.snoozed).toBe(true);
     expect(board.dependencies.get("snoozed")?.readyNext).toBe(false);
     // Unsnoozed Ready next first (the scramble-free blocker then the rank 9 card);
-    // the snoozed card is not among them and follows with the blocked card.
-    expect(plannedIds(items)).toEqual(["blocker", "ready", "snoozed", "blocked"]);
+    // the snoozed card leaves the column and waits in the snoozed list.
+    expect(plannedIds(items)).toEqual(["blocker", "ready", "blocked"]);
+    expect(board.snoozed.map((entry) => entry.id)).toEqual(["snoozed"]);
   });
 
   test("other columns keep newest-first order", () => {

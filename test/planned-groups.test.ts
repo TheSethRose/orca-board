@@ -234,8 +234,11 @@ describe("Planned Ready/Blocked partition", () => {
     const board = buildBoard(items, { now });
     const planned = board.columns.find((column) => column.key === "planned")?.items ?? [];
     const { ready, blocked } = partitionPlanned(planned, board.dependencies);
-    expect(ready.map((entry) => entry.id)).toEqual(["blocker", "ready1", "readySnoozed"]);
+    // The snoozed ready card leaves the column while snoozed, so the group order
+    // here covers the unsnoozed cards; it waits in the snoozed list instead.
+    expect(ready.map((entry) => entry.id)).toEqual(["blocker", "ready1"]);
     expect(blocked.map((entry) => entry.id)).toEqual(["blocked2", "blocked4"]);
+    expect(board.snoozed.map((entry) => entry.id)).toEqual(["readySnoozed"]);
   });
 });
 
