@@ -1,6 +1,15 @@
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { BunRequest } from "bun";
+import {
+  AnswerFailedError,
+  type AnswerResponse,
+  AnswerValidationError,
+  AnswerWakeError,
+  parseAnswerInput,
+  recordAnswer,
+  wakeItemOwner,
+} from "./answer";
 import type { Item, ItemsResponse } from "./board";
 import index from "./client/index.html";
 import {
@@ -58,11 +67,20 @@ const run = spawnRunner(CLI, TIMEOUT_MS);
 const fixtureCreated: Item[] = [];
 /** Details for fixture-created cards, keyed by uid, so their detail modal works too. */
 const fixtureCreatedDetails = new Map<string, ItemDetail>();
+/** Fixture items answered in memory: they read as In progress with no pending question. */
+const fixtureAnswered = new Set<string>();
+/** Fixture answers by uid, so a retry of the same submission is wake-only, never a conflict. */
+const fixtureAnswers = new Map<string, { answer: string; questionId: string | null }>();
 
 async function load(): Promise<ReadResult> {
   if (FIXTURE) {
     const base = await readFixture(await Bun.file(FIXTURE).text(), Date.now());
-    return { ...base, items: [...base.items, ...fixtureCreated] };
+    const items = base.items.map((item) =>
+      fixtureAnswered.has(item.id)
+        ? { ...item, status: "in_progress" as const, question: null }
+        : item,
+    );
+    return { ...base, items: [...items, ...fixtureCreated] };
   }
   return fetchAllItems(run, { deadlineMs: READ_TIMEOUT_MS });
 }
@@ -82,6 +100,7 @@ function createFixtureItem(input: NewCardInput): number {
     changedAt,
     closedAt: null,
     pr: null,
+    question: null,
   });
   fixtureCreatedDetails.set(uid, {
     id: uid,
@@ -94,6 +113,8 @@ function createFixtureItem(input: NewCardInput): number {
     changedAt,
     doneMeans: CHIEF_DONE_MEANS,
     description: input.details.trim() ? input.details : null,
+    question: null,
+    version: 1,
     prs: [],
     links: [],
     history: [
@@ -160,7 +181,10 @@ async function loadDetail(uid: string): Promise<ItemDetail> {
     // The cached list read gives the card's shifted time, so the details match the card.
     const [list, details] = await Promise.all([items(), Bun.file(DETAIL_FIXTURE).text()]);
     const card = list.ok ? list.items.find((item) => item.id === uid) : undefined;
-    return readDetailFixture(details, uid, card?.changedAt ?? null);
+    const detail = readDetailFixture(details, uid, card?.changedAt ?? null);
+    return fixtureAnswered.has(uid)
+      ? { ...detail, status: "in_progress" as const, statusLabel: "In progress", question: null }
+      : detail;
   }
   return fetchItemDetail(run, uid, { deadlineMs: TIMEOUT_MS });
 }
@@ -193,8 +217,13 @@ async function itemDetail(uid: string): Promise<DetailReply> {
         return { status: 502, body: { ok: false, error: message } };
       })
       .then((reply) => {
-        detailCache.set(uid, { at: Date.now(), reply });
-        detailInFlight.delete(uid);
+        // Only the current in-flight read may fill the cache: an answer invalidates
+        // mid-read by dropping the entry, and this older completion must not then
+        // serve its pre-answer reply as fresh.
+        if (detailInFlight.get(uid) === pending) {
+          detailCache.set(uid, { at: Date.now(), reply });
+          detailInFlight.delete(uid);
+        }
         return reply;
       });
     detailInFlight.set(uid, pending);
@@ -277,6 +306,534 @@ async function createCard(req: Request): Promise<Response> {
   return json(201, { ok: true, number, title: input.title, woken });
 }
 
+/** The one log format for the answer path: fixed stage and code only, never CLI text. */
+function logAnswerFailure(
+  prefix: "answer_failed" | "answer_wake_failed",
+  error: AnswerFailedError | AnswerWakeError,
+) {
+  const exit = error.exitCode !== undefined ? ` exit=${error.exitCode}` : "";
+  console.error(`[orca-board] ${prefix} stage=${error.stage} code=${error.code}${exit}`);
+}
+
+/**
+ * The specific recorded-answer comment event for a question, when a fresh read
+ * establishes one: the comment after the ask event carrying the answer text and
+ * immediately followed by the move out of Needs you. A lookalike comment (before
+ * the ask, or with no such move after it) never counts. Returns its event id.
+ */
+function specificRecordedComment(
+  detail: ItemDetail,
+  questionId: string | null,
+  answer: string,
+): string | null {
+  if (questionId === null) return null;
+  const askAt = detail.history.findIndex((entry) => entry.id === questionId);
+  if (askAt < 0) return null;
+  for (let i = askAt + 1; i < detail.history.length; i++) {
+    const entry = detail.history[i] as ItemDetail["history"][number];
+    if (entry.kind !== "comment" || entry.text.trim() !== answer) continue;
+    const next = detail.history[i + 1];
+    if (next?.kind === "status" && next.text.startsWith("Needs you →")) return entry.id;
+  }
+  return null;
+}
+
+/** One wake-retry receipt: bound to one recorded answer and its ledger attempt. */
+interface WakeReceipt {
+  /** The ledger attempt this receipt was issued from; the wake sends only for it. */
+  attemptId: string;
+  uid: string;
+  questionId: string;
+  answerHash: string;
+  commentEventId: string | null;
+  owner: string;
+  number: number | null;
+  answer: string;
+  expiresAt: number;
+}
+
+const wakeReceipts = new Map<string, WakeReceipt>();
+const WAKE_RECEIPT_TTL_MS = 10 * 60_000;
+
+/**
+ * One actual write attempt by this process, ledgered from the moment the record
+ * call starts: the item version used, the outcome, and the recorded comment's
+ * event id once the write reply provides one. Wake receipts are issued only for
+ * ledger entries, never from history scanning alone, so a lookalike comment or a
+ * restarted process cannot mint one. Entries expire with the receipts.
+ */
+interface WriteAttempt {
+  /** Unique per attempt, so overlapping submissions never mutate each other's entry. */
+  id: string;
+  uid: string;
+  questionId: string;
+  answerHash: string;
+  answer: string;
+  owner: string;
+  number: number | null;
+  version: number;
+  commentEventId: string | null;
+  outcome: "pending" | "uncertain" | "recorded_unwoken" | "waking" | "woken";
+  expiresAt: number;
+}
+
+const writeAttempts = new Map<string, WriteAttempt>();
+/** Identical submissions in flight server-side: joiners await, then re-read fresh. */
+const answerFlights = new Map<string, Promise<unknown>>();
+
+/**
+ * The exact recorded comment for one ledgered attempt, when a fresh read proves
+ * it by identity: the specific comment after the attempt's ask, followed by the
+ * move out of Needs you, whose event id equals the id the attempt's own write
+ * returned. Version equality is not proof — an independent same-text answer
+ * starting from the same item version produces the same comment, transition, and
+ * resulting version — so a timed-out attempt with no known event ID can never
+ * correlate and stays uncertain.
+ */
+function exactRecordedComment(entry: WriteAttempt, detail: ItemDetail): string | null {
+  if (entry.commentEventId === null) return null;
+  const commentId = specificRecordedComment(detail, entry.questionId, entry.answer);
+  return commentId !== null && commentId === entry.commentEventId ? commentId : null;
+}
+
+/** The live receipt already issued for this attempt, if one is still unexpired. */
+function liveReceiptFor(entry: WriteAttempt): string | null {
+  const now = Date.now();
+  for (const [token, receipt] of wakeReceipts) {
+    if (receipt.expiresAt <= now) {
+      wakeReceipts.delete(token);
+      continue;
+    }
+    if (receipt.attemptId === entry.id) return token;
+  }
+  return null;
+}
+
+const attemptKey = (uid: string, questionId: string, answerHash: string) =>
+  `${uid}|${questionId}|${answerHash}`;
+
+function ledgerEntry(uid: string, questionId: string | null, answer: string): WriteAttempt | null {
+  if (questionId === null) return null;
+  const now = Date.now();
+  for (const [key, entry] of writeAttempts) {
+    if (entry.expiresAt <= now) writeAttempts.delete(key);
+  }
+  return writeAttempts.get(attemptKey(uid, questionId, hashAnswer(answer))) ?? null;
+}
+
+function hashAnswer(answer: string): string {
+  return new Bun.CryptoHasher("sha256").update(answer).digest("hex");
+}
+
+/**
+ * Issues a fresh wake receipt for one ledger attempt, replacing any earlier
+ * receipt for the same attempt or binding so only the newest retry link works.
+ * The receipt never outlives its ledger entry: it carries the entry's expiry.
+ */
+function issueWakeReceipt(binding: WakeReceipt): string {
+  const now = Date.now();
+  for (const [token, receipt] of wakeReceipts) {
+    if (
+      receipt.expiresAt <= now ||
+      receipt.attemptId === binding.attemptId ||
+      (receipt.uid === binding.uid &&
+        receipt.questionId === binding.questionId &&
+        receipt.answerHash === binding.answerHash)
+    ) {
+      wakeReceipts.delete(token);
+    }
+  }
+  const token = crypto.randomUUID();
+  wakeReceipts.set(token, binding);
+  return token;
+}
+
+const UNCERTAIN_MESSAGE =
+  "This answer may already have been recorded. Check the board before trying again.";
+
+/** The pending question is bound to this submission only when both ids are present and equal. */
+function isBound(detail: ItemDetail, questionId: string | null, requireVersion: boolean): boolean {
+  return (
+    detail.status === "needs_you" &&
+    detail.question !== null &&
+    detail.question.id !== null &&
+    questionId !== null &&
+    questionId === detail.question.id &&
+    (!requireVersion || detail.version !== null)
+  );
+}
+
+/**
+ * Handles POST /api/items/:uid/answers with the same guards as a save: rejects foreign
+ * origins and non-JSON bodies before reading the body. The item is then re-read fresh
+ * (never from cache) and the submission must name the currently pending question by
+ * id, with the write version-checked against that same read: a missing id, a stale
+ * or already-answered question is a plain conflict with no write. This route never
+ * wakes by itself on a retry: when the specific recorded comment for the named
+ * question is established, it issues a wake receipt for the wake-only endpoint and
+ * writes nothing. Records through the CLI (or, in fixture mode, in memory only) and
+ * drops every cached read of the item.
+ */
+async function answerCard(req: Request, uid: string): Promise<Response> {
+  const headers = { "cache-control": "no-store" };
+  const json = (status: number, body: AnswerResponse) => Response.json(body, { status, headers });
+  const conflict = () => json(409, { ok: false, error: "That item is not waiting for an answer." });
+  const uncertain = () => json(502, { ok: false, error: UNCERTAIN_MESSAGE, code: "uncertain" });
+  if (hasForeignOrigin(req)) {
+    return json(403, { ok: false, error: "This answer did not come from the board page." });
+  }
+  if (!isJsonRequest(req)) {
+    return json(415, { ok: false, error: "Send the answer as JSON." });
+  }
+  let input: { answer: string; questionId: string | null };
+  try {
+    input = parseAnswerInput(await req.json().catch(() => null));
+  } catch (error) {
+    const message =
+      error instanceof AnswerValidationError ? error.message : "Send the answer as JSON.";
+    return json(400, { ok: false, error: message });
+  }
+
+  const invalidate = () => {
+    // The board refreshes right after an answer, so never serve a pre-answer read again.
+    invalidateReads();
+    detailCache.delete(uid);
+    detailInFlight.delete(uid);
+  };
+  // Issues a receipt bound to this ledger attempt (never from history alone),
+  // expiring with the entry. Callers mint only for recorded-unwoken entries.
+  const recordedNotWoken = (entry: WriteAttempt) => {
+    const receipt = issueWakeReceipt({
+      attemptId: entry.id,
+      uid: entry.uid,
+      questionId: entry.questionId,
+      answerHash: entry.answerHash,
+      commentEventId: entry.commentEventId,
+      owner: entry.owner,
+      number: entry.number,
+      answer: entry.answer,
+      expiresAt: entry.expiresAt,
+    });
+    invalidate();
+    return json(200, { ok: true, state: "recorded_not_woken", receipt });
+  };
+
+  if (FIXTURE) {
+    // In fixture mode the recorded answer needs no wake and this route is never a
+    // wake retry: a second submission for the item is a plain conflict.
+    if (fixtureAnswers.has(uid)) return conflict();
+    let detail: ItemDetail;
+    try {
+      detail = await loadDetail(uid);
+    } catch (error) {
+      if (error instanceof ItemNotFoundError) {
+        return json(404, { ok: false, error: "That item is no longer on the board." });
+      }
+      throw error;
+    }
+    if (!isBound(detail, input.questionId, false)) return conflict();
+    fixtureAnswers.set(uid, { answer: input.answer, questionId: input.questionId });
+    fixtureAnswered.add(uid);
+    invalidate();
+    return json(200, { ok: true, state: "answered" });
+  }
+
+  // Single-flight identical submissions: a concurrent duplicate awaits the flight
+  // already running for this exact item, question, and answer and receives its
+  // outcome unchanged (same state, same receipt string), with no rerun of the
+  // write path and no second wake. Its next chance is a fresh POST afterwards.
+  const attemptReal = async (): Promise<Response> => {
+    let detail: ItemDetail;
+    try {
+      detail = await loadDetail(uid);
+    } catch (error) {
+      if (error instanceof ItemNotFoundError) {
+        return json(404, { ok: false, error: "That item is no longer on the board." });
+      }
+      console.error("[orca-board] answer_failed stage=lookup code=unavailable");
+      return json(502, { ok: false, error: "Could not send the answer. Try again." });
+    }
+
+    if (!isBound(detail, input.questionId, true)) {
+      const entry = ledgerEntry(uid, input.questionId, input.answer);
+      if (entry?.outcome === "waking") {
+        // The wake for this exact answer is already sending; mint nothing.
+        return json(409, { ok: false, error: "That answer is already sending." });
+      }
+      if (entry?.outcome === "woken") {
+        // This process recorded and already woke for this exact answer: already-sent,
+        // with no new receipt and no second wake mail.
+        invalidate();
+        return json(200, { ok: true, state: "answered" });
+      }
+      if (entry?.outcome === "recorded_unwoken") {
+        // Proven recorded by this attempt's completed write: hand back its existing
+        // live receipt when one is still valid, else issue one from the entry.
+        // No write and no wake happens on this route either way.
+        const live = liveReceiptFor(entry);
+        if (live !== null) {
+          invalidate();
+          return json(200, { ok: true, state: "recorded_not_woken", receipt: live });
+        }
+        return recordedNotWoken(entry);
+      }
+      if (entry?.outcome === "uncertain" && exactRecordedComment(entry, detail) !== null) {
+        // The timed-out attempt's own exact write, proven by its known event ID:
+        // promote the entry to recorded-unwoken first, then issue its receipt.
+        // No write and no wake happens on this route either way.
+        entry.outcome = "recorded_unwoken";
+        return recordedNotWoken(entry);
+      }
+      if (entry?.outcome === "uncertain") {
+        // A live unproven attempt stays uncertain directly, entry intact: no
+        // write, no wake, no receipt, whatever the fresh history shows.
+        invalidate();
+        return uncertain();
+      }
+      if (
+        input.questionId !== null &&
+        detail.history.some((entry) => entry.id === input.questionId)
+      ) {
+        // The named question exists in history but no ledgered, specifically-recorded
+        // answer can be established: stay uncertain rather than waking on a lookalike
+        // comment or minting a receipt from history alone.
+        invalidate();
+        return uncertain();
+      }
+      return conflict();
+    }
+
+    // Consult the ledger before the write branch: an uncertain entry for this
+    // exact attempt whose outcome is unproven (no event-ID-verified recorded
+    // comment) keeps its provenance — return uncertain with the existing entry
+    // intact, no replacement entry, no second write, no wake, no receipt. A
+    // proven exact match promotes the entry first, and only then issues.
+    const prior = ledgerEntry(uid, input.questionId, input.answer);
+    if (prior?.outcome === "uncertain") {
+      if (exactRecordedComment(prior, detail) !== null) {
+        prior.outcome = "recorded_unwoken";
+        return recordedNotWoken(prior);
+      }
+      invalidate();
+      return uncertain();
+    }
+
+    const version = detail.version as number;
+    const questionId = input.questionId as string;
+    const answerHash = hashAnswer(input.answer);
+    const entry: WriteAttempt = {
+      id: crypto.randomUUID(),
+      uid,
+      questionId,
+      answerHash,
+      answer: input.answer,
+      owner: detail.owner,
+      number: detail.number,
+      version,
+      commentEventId: null,
+      outcome: "pending",
+      expiresAt: Date.now() + WAKE_RECEIPT_TTL_MS,
+    };
+    writeAttempts.set(attemptKey(uid, questionId, answerHash), entry);
+    // Cleanup removes only this attempt's entry, never a newer attempt's.
+    const dropEntry = () => {
+      if (writeAttempts.get(attemptKey(uid, questionId, answerHash)) === entry) {
+        writeAttempts.delete(attemptKey(uid, questionId, answerHash));
+      }
+    };
+    try {
+      entry.commentEventId = await recordAnswer(run, {
+        uid,
+        owner: detail.owner,
+        number: detail.number,
+        answer: input.answer,
+        expectedVersion: version,
+      });
+    } catch (error) {
+      if (!(error instanceof AnswerFailedError)) throw error;
+      logAnswerFailure("answer_failed", error);
+      if (error.stage === "record" && error.code === "timeout") {
+        // The write may have committed before the CLI stopped answering. Keep any
+        // event ID the collected output provably carried, and keep the ledgered
+        // attempt so a retry can prove its exact comment and wake only, never
+        // write twice. Refresh the board behind the client's draft.
+        if (error.commentEventId !== null) entry.commentEventId = error.commentEventId;
+        entry.outcome = "uncertain";
+        invalidate();
+        return uncertain();
+      }
+      dropEntry();
+      if (error.stage === "record") {
+        // A failed write may mean the question or version moved under the fresh read.
+        // Re-read: still bound at the same version is a plain failure; anything else
+        // (new question, moved status, bumped version) is the conflict path.
+        let moved = false;
+        try {
+          const fresh = await loadDetail(uid);
+          moved = !isBound(fresh, input.questionId, true) || fresh.version !== version;
+        } catch {
+          moved = false;
+        }
+        if (moved) {
+          invalidate();
+          return conflict();
+        }
+      }
+      return json(502, { ok: false, error: "Could not send the answer. Try again." });
+    }
+    // Lock the wake to this attempt before any await: a concurrent POST or wake
+    // call sees "waking" and can neither mint a second receipt nor send twice.
+    entry.outcome = "waking";
+    try {
+      await wakeItemOwner(run, {
+        owner: detail.owner,
+        number: detail.number,
+        answer: input.answer,
+      });
+    } catch (error) {
+      if (!(error instanceof AnswerWakeError)) throw error;
+      // Recorded by this attempt, but the wake mail failed: issue a wake receipt
+      // bound to the ledger entry (its write-result comment event where known, else
+      // the specific comment a fresh read establishes) and log only fixed codes.
+      logAnswerFailure("answer_wake_failed", error);
+      entry.outcome = "recorded_unwoken";
+      let established: string | null = null;
+      try {
+        established = specificRecordedComment(
+          await loadDetail(uid),
+          input.questionId,
+          input.answer,
+        );
+      } catch {
+        established = null;
+      }
+      entry.commentEventId = entry.commentEventId ?? established;
+      return recordedNotWoken(entry);
+    }
+    entry.outcome = "woken";
+    invalidate();
+    return json(200, { ok: true, state: "answered" });
+  };
+
+  if (input.questionId === null) return attemptReal();
+  const flightKey = attemptKey(uid, input.questionId, hashAnswer(input.answer));
+  const existingFlight = answerFlights.get(flightKey) as Promise<FlightOutcome> | undefined;
+  if (existingFlight) {
+    const outcome = await existingFlight;
+    return Response.json(outcome.body, { status: outcome.status, headers });
+  }
+  const flight: Promise<FlightOutcome> = attemptReal().then(async (response) => ({
+    status: response.status,
+    body: (await response.clone().json()) as AnswerResponse,
+  }));
+  answerFlights.set(flightKey, flight);
+  try {
+    const outcome = await flight;
+    return Response.json(outcome.body, { status: outcome.status, headers });
+  } finally {
+    if (answerFlights.get(flightKey) === flight) answerFlights.delete(flightKey);
+  }
+}
+
+interface FlightOutcome {
+  status: number;
+  body: AnswerResponse;
+}
+
+/**
+ * Handles POST /api/items/:uid/answers/wake behind the same guards as an answer:
+ * the only authorised wake retry. It needs a live receipt issued by the answers
+ * route for this exact recorded answer; the receipt is single-use, so a failed
+ * delivery consumes it and the reply carries a fresh one. It can send the wake
+ * mail and nothing else: no item write is reachable from this route.
+ */
+async function wakeCard(req: Request, uid: string): Promise<Response> {
+  const headers = { "cache-control": "no-store" };
+  const json = (status: number, body: AnswerResponse) => Response.json(body, { status, headers });
+  const invalid = () => json(404, { ok: false, error: "That wake link is no longer valid." });
+  if (hasForeignOrigin(req)) {
+    return json(403, { ok: false, error: "This answer did not come from the board page." });
+  }
+  if (!isJsonRequest(req)) {
+    return json(415, { ok: false, error: "Send the answer as JSON." });
+  }
+  const body: unknown = await req.json().catch(() => null);
+  const receipt =
+    isRecord(body) && typeof body.receipt === "string" && body.receipt.trim() !== ""
+      ? body.receipt.trim()
+      : null;
+  if (receipt === null || receipt.length > 128) return invalid();
+  const record = wakeReceipts.get(receipt);
+  if (!record || record.expiresAt <= Date.now() || record.uid !== uid) {
+    if (record && record.expiresAt <= Date.now()) wakeReceipts.delete(receipt);
+    return invalid();
+  }
+  // The receipt sends only against its live ledger entry: the exact attempt it
+  // was issued from, still recorded-unwoken and matching on every bound field.
+  // A gone, expired, superseded, or already-woken entry sends nothing.
+  const entry = ledgerEntry(record.uid, record.questionId, record.answer);
+  const exactEntry =
+    entry !== null &&
+    entry.id === record.attemptId &&
+    entry.uid === record.uid &&
+    entry.questionId === record.questionId &&
+    entry.answerHash === record.answerHash &&
+    (record.commentEventId === null || entry.commentEventId === record.commentEventId);
+  if (
+    !exactEntry ||
+    entry?.outcome === "woken" ||
+    entry?.outcome === "pending" ||
+    entry?.outcome === "uncertain"
+  ) {
+    return invalid();
+  }
+  if (entry?.outcome === "waking") {
+    // A wake for this exact answer is already sending; consume nothing, send nothing.
+    return json(409, { ok: false, error: "That answer is already sending." });
+  }
+  // Lock the attempt and consume the receipt synchronously, before any await: a
+  // concurrent wake call or answer POST can neither mint a second live receipt
+  // nor send a second mail while this delivery is in flight.
+  wakeReceipts.delete(receipt);
+  const locked = entry as WriteAttempt;
+  locked.outcome = "waking";
+  const invalidate = () => {
+    invalidateReads();
+    detailCache.delete(uid);
+    detailInFlight.delete(uid);
+  };
+  try {
+    await wakeItemOwner(run, {
+      owner: record.owner,
+      number: record.number,
+      answer: record.answer,
+    });
+  } catch (error) {
+    if (!(error instanceof AnswerWakeError)) throw error;
+    locked.outcome = "recorded_unwoken";
+    logAnswerFailure("answer_wake_failed", error);
+    const fresh = issueWakeReceipt({
+      attemptId: locked.id,
+      uid: record.uid,
+      questionId: record.questionId,
+      answerHash: record.answerHash,
+      commentEventId: record.commentEventId,
+      owner: record.owner,
+      number: record.number,
+      answer: record.answer,
+      expiresAt: locked.expiresAt,
+    });
+    invalidate();
+    return json(200, { ok: true, state: "recorded_not_woken", receipt: fresh });
+  }
+  locked.outcome = "woken";
+  invalidate();
+  return json(200, { ok: true, state: "answered" });
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 /**
  * Blocks DNS rebinding: a page on another site can point its own hostname at 127.0.0.1, but the
  * browser still sends that hostname in the Host header, so only loopback names are served.
@@ -343,6 +900,28 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
         }
         const { status, body } = await itemDetail(uid);
         return Response.json(body, { status, headers });
+      },
+    },
+    "/api/items/:uid/answers": {
+      POST: async (req: BunRequest<string>) => {
+        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        const uid = req.params.uid ?? "";
+        if (!isValidUid(uid)) {
+          const body: AnswerResponse = { ok: false, error: "That item id is not valid." };
+          return Response.json(body, { status: 400, headers: { "cache-control": "no-store" } });
+        }
+        return answerCard(req, uid);
+      },
+    },
+    "/api/items/:uid/answers/wake": {
+      POST: async (req: BunRequest<string>) => {
+        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        const uid = req.params.uid ?? "";
+        if (!isValidUid(uid)) {
+          const body: AnswerResponse = { ok: false, error: "That item id is not valid." };
+          return Response.json(body, { status: 400, headers: { "cache-control": "no-store" } });
+        }
+        return wakeCard(req, uid);
       },
     },
   },

@@ -9,7 +9,8 @@ A kanban board of Orca bot items for your own machine. It shows what every bot i
 - Click a card, or focus its title and press Enter or Space, to open its details: status, owner and the item's ID, assignee, done means, description, linked PRs and other links, and the history and comments, newest first. Close it with Esc, the close button or a click outside. The PR link on a card opens the PR instead.
 - Filter by one or more bots, or pick All to see every bot. Column counts follow the filter. The choice is kept in the URL (`?bot=atlas,nova`) and in localStorage, so it stays after a reload. When both are set, the URL wins. Old `?bot=<name>` links still work, and names of bots that no longer have items are ignored.
 - Click **New card** (top right) to add a card for Chief: a title (required) and optional details in markdown. On save the server creates the item for Chief and tries to wake Chief straight away (see [Adding a card](#adding-a-card)). Editing or closing an existing item still isn't possible from the board.
-- The server runs the Orca CLI. The browser only calls `/api/items` and `/api/items/<id>`; the one write is the `POST /api/items` above, and it only accepts requests from your own machine.
+- When a card is in Needs you and the bot asked a question, you can answer right on the card or in its details: pick one of the option buttons, or type a short answer and click **Submit**. The answer is recorded on the item, the item moves to In progress, and the bot picks it up (see [Answering a card](#answering-a-card)).
+- The server runs the Orca CLI. The browser only calls `/api/items` and `/api/items/<id>`; the writes are the `POST /api/items` above and posting an answer to `/api/items/<id>/answers`, and they only accept requests from your own machine.
 
 The screenshot uses the fake data in `fixtures/items.json`.
 
@@ -110,6 +111,16 @@ It then reads the wake URL from `~/.config/orca-board/wake-url` (read fresh on e
 - If the wake file is missing or empty, or the POST fails or times out, the card is still saved and the board says: "Saved. Chief will pick it up at the next sweep."
 
 The server listens on 127.0.0.1 only, and the save endpoint also rejects any request that did not come from this machine. The wake URL itself lives only in that file on this machine; it is never shown on the board.
+
+## Answering a card
+
+On a Needs you card with a pending question, the card and its details show the question, a button for each option the bot offered, and a short text box. Picking an option sends that option's text; typing and clicking **Submit** sends the typed text. The server records it as a comment on the item and moves the item to In progress, the same end state as answering in Orca, so the owning bot picks the answer up:
+
+```sh
+orca bot item set --id <uid> --comment <answer> --status in-progress --json
+```
+
+Like a save, the write runs as the owning bot's home chat (its id passed only to that CLI call), and the endpoint only accepts requests from your own machine. An answer sent from the board is recorded on the item as a comment by the owning bot's session and moves the item to In progress, so the item history credits the bot rather than naming you as the comment author. In fixture mode the answer is kept in memory only: nothing is written and no bot is woken.
 
 ## Tests
 

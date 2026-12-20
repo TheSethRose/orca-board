@@ -14,6 +14,55 @@ export interface Item {
   /** When the item was closed (moved to Done or Canceled), or null when the CLI gives no time. */
   closedAt: number | null;
   pr: { number: number; url: string } | null;
+  /** The bot's pending question on a Needs-you item, or null when none is waiting. */
+  question: PendingQuestion | null;
+}
+
+/**
+ * A bot's pending question: its id (the ask event's id, or null when the CLI gives
+ * none), the prompt text, and the quick-reply option labels in reply order.
+ */
+export interface PendingQuestion {
+  id: string | null;
+  prompt: string;
+  options: string[];
+}
+
+/** Longest answer the box accepts, shared by the server check and the client box. */
+export const MAX_ANSWER_LENGTH = 1_000;
+
+/**
+ * Reads the `question` field the CLI puts on a Needs-you item in list and detail replies:
+ * `eventId` names the question, `decisions[].question` is the prompt and
+ * `decisions[].replies[].label` each option. Every reply in a decision stays, in
+ * order; a label repeated by a later decision is dropped so merged decisions show
+ * each distinct choice once. Anything else (no question, a shape without a prompt)
+ * reads as no pending question.
+ */
+export function parsePendingQuestion(raw: unknown): PendingQuestion | null {
+  if (!isObject(raw) || !Array.isArray(raw.decisions)) return null;
+  const prompts: string[] = [];
+  const options: string[] = [];
+  const seenInEarlier = new Set<string>();
+  for (const decision of raw.decisions) {
+    if (!isObject(decision)) continue;
+    const prompt = str(decision.question);
+    if (!prompt) continue;
+    prompts.push(prompt);
+    if (!Array.isArray(decision.replies)) continue;
+    const labels: string[] = [];
+    for (const reply of decision.replies) {
+      const label =
+        typeof reply === "string" ? str(reply) : isObject(reply) ? str(reply.label) : null;
+      if (label) labels.push(label);
+    }
+    for (const label of labels) {
+      if (!seenInEarlier.has(label)) options.push(label);
+    }
+    for (const label of labels) seenInEarlier.add(label);
+  }
+  if (!prompts.length) return null;
+  return { id: str(raw.eventId), prompt: prompts.join("\n"), options };
 }
 
 export interface Page {
@@ -98,6 +147,7 @@ export function normalizeItem(raw: unknown): Item | null {
       validTime(raw.lastActivityAt) ?? validTime(raw.updatedAt) ?? validTime(raw.createdAt) ?? 0,
     closedAt: validTime(raw.closedAt),
     pr: toPr(raw.links),
+    question: parsePendingQuestion(raw.question),
   };
 }
 

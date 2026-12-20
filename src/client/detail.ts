@@ -2,6 +2,7 @@ import { type Item, itemLabel } from "../board";
 import type { ItemDetail, ItemDetailResponse } from "../detail";
 import { historyRows, safeHref } from "../detail-view";
 import { renderMarkdown } from "../markdown";
+import { answerFeedback, renderAnswerControls } from "./answer";
 import { el, renderAvatar, renderCopyButton, setTime } from "./dom";
 import { ARROW_ICON, CLOSE_ICON, PR_ICON } from "./icons";
 
@@ -11,7 +12,22 @@ const dialogEl = document.getElementById("detail") as Dialog;
 const titleEl = document.getElementById("detail-title") as HTMLElement;
 const bodyEl = document.getElementById("detail-body") as HTMLElement;
 
-(document.getElementById("detail-close") as HTMLElement).innerHTML = CLOSE_ICON;
+const closeEl = document.getElementById("detail-close") as HTMLButtonElement;
+closeEl.innerHTML = CLOSE_ICON;
+
+/**
+ * Locks the modal while an answer submission is in flight, so it cannot be dismissed
+ * mid-send and lose its feedback or draft: the same dismissible=false plus disabled
+ * controls pattern as the New card modal.
+ */
+let detailLocked = false;
+function setDetailLocked(locked: boolean) {
+  if (detailLocked === locked) return;
+  detailLocked = locked;
+  closeEl.toggleAttribute("disabled", locked);
+  if (locked) dialogEl.setAttribute("dismissible", "false");
+  else dialogEl.removeAttribute("dismissible");
+}
 
 /** The item the modal shows. A newer open makes older replies stale. */
 let current: string | null = null;
@@ -80,10 +96,21 @@ function summary(
   return row;
 }
 
-function renderDetail(item: ItemDetail): Node[] {
+function renderDetail(item: ItemDetail, onAnswered?: () => void, onUncertain?: () => void): Node[] {
   const parts: Node[] = [
     summary(item.statusLabel, item.status, item.owner, item.number, item.assignee, item.changedAt),
   ];
+  if (answerFeedback(item.id) || (item.status === "needs_you" && item.question)) {
+    parts.push(
+      renderAnswerControls({
+        itemId: item.id,
+        question: item.status === "needs_you" ? item.question : null,
+        onSent: () => onAnswered?.(),
+        onUncertain: () => onUncertain?.(),
+        onSendingChange: (sending) => setDetailLocked(sending),
+      }),
+    );
+  }
   if (item.doneMeans) {
     parts.push(section("Done means", [markdown("detail-text", item.doneMeans)]));
   }
@@ -130,14 +157,14 @@ function renderDetail(item: ItemDetail): Node[] {
   return parts;
 }
 
-async function load(id: string) {
+async function load(id: string, onAnswered?: () => void, onUncertain?: () => void) {
   let message: string;
   try {
     const response = await fetch(`/api/items/${encodeURIComponent(id)}`, { cache: "no-store" });
     const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
     if (current !== id) return;
     if (body?.ok) {
-      bodyEl.replaceChildren(...renderDetail(body.item));
+      bodyEl.replaceChildren(...renderDetail(body.item, onAnswered, onUncertain));
       titleEl.textContent = body.item.title;
       bodyEl.removeAttribute("aria-busy");
       return;
@@ -157,8 +184,12 @@ async function load(id: string) {
   );
 }
 
-/** Opens the details modal for a card: the list data shows at once, then the full details load. */
-export function openDetail(item: Item, columnTitle: string) {
+/**
+ * Opens the details modal for a card: the list data shows at once, then the full details load.
+ * `onAnswered` runs after an answer sent from the modal, so the board behind can refresh.
+ */
+export function openDetail(item: Item, columnTitle: string, onAnswered?: () => void) {
+  setDetailLocked(false);
   current = item.id;
   titleEl.textContent = item.title;
   bodyEl.setAttribute("aria-busy", "true");
@@ -167,7 +198,8 @@ export function openDetail(item: Item, columnTitle: string) {
     el("p", { className: "detail-loading" }, ["Loading"]),
   );
   if (!dialogEl.open) dialogEl.api.open();
-  load(item.id);
+  // An uncertain outcome refreshes the board behind the modal, like a confirmed one.
+  load(item.id, onAnswered, onAnswered);
 }
 
 // If the card was redrawn while the modal was open, the dialog can't return focus to the old

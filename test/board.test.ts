@@ -151,6 +151,7 @@ describe("parsePage", () => {
         changedAt: 2_000,
         closedAt: null,
         pr: { number: 12, url: "https://github.com/acme/web/pull/12" },
+        question: null,
       },
     ]);
   });
@@ -174,6 +175,7 @@ describe("parsePage edge cases", () => {
         changedAt: 0,
         closedAt: null,
         pr: null,
+        question: null,
       },
     ]);
   });
@@ -274,6 +276,7 @@ const item = (over: Partial<Item>): Item => ({
   changedAt: 0,
   closedAt: null,
   pr: null,
+  question: null,
   ...over,
 });
 

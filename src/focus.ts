@@ -1,5 +1,5 @@
 /** The card controls a keyboard user can land on. */
-export type Control = "pr" | "open" | "copy";
+export type Control = "pr" | "open" | "copy" | "answer";
 
 /** Where focus was before a re-render. */
 export interface FocusSpot {
