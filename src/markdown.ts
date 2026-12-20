@@ -16,6 +16,8 @@ const LINK = /^\[([^\]]+)\]\(((?:[^()\s]|\([^()]*\))+)\)/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
 const FENCE = /^\s*```/;
+/** A task marker at the very start of a list item's text: "[ ] ", "[x] ", or "[X] ". */
+const TASK_ITEM = /^\[([ xX])\](?:[ \t]+(.*)|[ \t]*)$/;
 
 function renderInline(text: string): string {
   let html = "";
@@ -65,6 +67,19 @@ function renderInline(text: string): string {
   return html;
 }
 
+/**
+ * Renders one list item. A task marker at the start of the item text becomes a disabled
+ * checkbox (in place of the bullet marker) followed by the rest of the text, rendered inline
+ * as usual so HTML stays escaped and code spans stay literal. A marker anywhere else is text.
+ */
+function renderListItem(content: string): string {
+  const task = TASK_ITEM.exec(content);
+  if (!task) return `<li>${renderInline(content)}</li>`;
+  const checked = task[1] !== " ";
+  const checkbox = `<input type="checkbox"${checked ? " checked" : ""} disabled class="task-list-checkbox" style="margin:0 0.4em 0 0;vertical-align:-0.15em">`;
+  return `<li style="list-style:none">${checkbox}${renderInline(task[2] ?? "")}</li>`;
+}
+
 function isBlockStart(line: string): boolean {
   return FENCE.test(line) || BULLET.test(line) || NUMBERED.test(line);
 }
@@ -100,7 +115,7 @@ export function renderMarkdown(input: string): string {
       while (i < lines.length) {
         const match = BULLET.exec(lines[i] ?? "");
         if (!match) break;
-        items.push(`<li>${renderInline(match[1] ?? "")}</li>`);
+        items.push(renderListItem(match[1] ?? ""));
         i += 1;
       }
       blocks.push(`<ul>\n${items.join("\n")}\n</ul>`);
@@ -111,7 +126,7 @@ export function renderMarkdown(input: string): string {
       while (i < lines.length) {
         const match = NUMBERED.exec(lines[i] ?? "");
         if (!match) break;
-        items.push(`<li>${renderInline(match[1] ?? "")}</li>`);
+        items.push(renderListItem(match[1] ?? ""));
         i += 1;
       }
       blocks.push(`<ol>\n${items.join("\n")}\n</ol>`);
