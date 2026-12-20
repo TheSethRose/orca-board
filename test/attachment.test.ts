@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,6 +21,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   parseAttachmentUpload,
   recordAttachment,
+  resolveStoredAttachment,
   sanitizeFilename,
   storeAttachment,
 } from "../src/attachment";
@@ -1053,12 +1063,46 @@ describe("forged attachment references read no bytes", () => {
       for (const id of ["e5__0", "e5__1"]) {
         const read = await getRaw(board, `/api/items/itm_forged/attachments/${id}`);
         expect(read.status).toBe(404);
+        expect(read.headers["x-content-type-options"]).toBe("nosniff");
         expect(read.body.toString()).not.toContain("SECRET-OUTSIDE");
       }
       // An attachment id minted under one item reads nothing under another item.
       const cross = await getRaw(board, "/api/items/itm_other/attachments/e5__0");
       expect(cross.status).toBe(404);
     } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("resolveStoredAttachment", () => {
+  test("a missing root retries next read, and dot-segment paths never qualify", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-attach-"));
+    const root = join(dir, "agent-session-attachments");
+    const uuid = "11111111-2222-4333-8444-555555555555";
+    const candidate = `${root}/${uuid}/shot.png`;
+    const previous = process.env.ORCA_BOARD_ATTACHMENT_STORE;
+    process.env.ORCA_BOARD_ATTACHMENT_STORE = root;
+    try {
+      // Root does not exist yet: plain failure, and the failure is not cached.
+      await expect(resolveStoredAttachment(candidate)).resolves.toBeNull();
+      await mkdir(join(root, uuid), { recursive: true });
+      await writeFile(candidate, PNG_BYTES);
+      // The same lookup now succeeds with no restart.
+      await expect(resolveStoredAttachment(candidate)).resolves.toBe(await realpath(candidate));
+      // Dot segments and relative paths never qualify, even resolving inside the root.
+      for (const bad of [
+        `${root}/${uuid}/./shot.png`,
+        `${root}/${uuid}/../${uuid}/shot.png`,
+        `${root}/${uuid}/shot.png/.`,
+        `${root}/./${uuid}/shot.png`,
+        `agent-session-attachments/${uuid}/shot.png`,
+      ]) {
+        await expect(resolveStoredAttachment(bad)).resolves.toBeNull();
+      }
+    } finally {
+      if (previous === undefined) delete process.env.ORCA_BOARD_ATTACHMENT_STORE;
+      else process.env.ORCA_BOARD_ATTACHMENT_STORE = previous;
       await rm(dir, { recursive: true, force: true });
     }
   });
@@ -1086,6 +1130,34 @@ describe("unicode attachment names", () => {
       const disposition = String(read.headers["content-disposition"]);
       expect(disposition).toContain('filename="caf_-__.png"');
       expect(disposition).toContain("filename*=UTF-8''caf%C3%A9-%E6%97%A5%E6%9C%AC.png");
+      expect([...read.body]).toEqual([...PNG_BYTES]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a lone-surrogate host filename reads back with safe header forms", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-attach-"));
+    try {
+      const root = join(dir, "agent-session-attachments");
+      const stored = join(root, "33333333-4444-4555-8666-777777777777", "shot.png");
+      await mkdir(dirname(stored), { recursive: true });
+      await writeFile(stored, PNG_BYTES);
+      const name = "bad\uD800.png";
+      const show = showReply("itm_uni", [
+        commentedEvent({ text: "shot", images: [{ path: stored, name, bytes: PNG_BYTES.length }] }),
+      ]);
+      const fake = await writeStaticOrca(dir, { itm_uni: show });
+      const board = await startBoard({
+        ORCA_CLI: fake.cli,
+        ORCA_BOARD_ATTACHMENT_STORE: root,
+      });
+      const read = await getRaw(board, "/api/items/itm_uni/attachments/e5__0");
+      expect(read.status).toBe(200);
+      const disposition = String(read.headers["content-disposition"]);
+      expect(disposition).toContain('filename="bad_.png"');
+      expect(disposition).toContain("filename*=UTF-8''bad%EF%BF%BD.png");
+      expect(read.headers["x-content-type-options"]).toBe("nosniff");
       expect([...read.body]).toEqual([...PNG_BYTES]);
     } finally {
       await rm(dir, { recursive: true, force: true });

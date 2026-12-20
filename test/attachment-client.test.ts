@@ -8,6 +8,7 @@ import {
   filesOf,
   formatBytes,
   pasteAttaches,
+  renderAttachControls,
   runAttachBatch,
   uploadOne,
 } from "../src/client/attachment";
@@ -111,6 +112,86 @@ describe("runAttachBatch", () => {
   });
 });
 
+describe("picker change binding", () => {
+  /** The smallest element stand-in renderAttachControls and el() need. */
+  class FakeEl {
+    children: unknown[] = [];
+    listeners = new Map<string, (() => void)[]>();
+    dataset: Record<string, string> = {};
+    className = "";
+    type = "";
+    multiple = false;
+    hidden = false;
+    disabled = false;
+    value = "";
+    files: unknown[] | null = null;
+    innerHTML = "";
+    append(...kids: unknown[]) {
+      this.children.push(...kids);
+    }
+    replaceChildren(...kids: unknown[]) {
+      this.children = kids;
+    }
+    setAttribute() {}
+    removeAttribute() {}
+    addEventListener(type: string, fn: () => void) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    click() {}
+    dispatch(type: string) {
+      for (const fn of this.listeners.get(type) ?? []) fn();
+    }
+  }
+
+  test("a stale picker's change posts nothing; the live controls' change uploads once", async () => {
+    const globals = globalThis as { document?: unknown; fetch?: unknown };
+    const prevDocument = globals.document;
+    const prevFetch = globals.fetch;
+    globals.document = { createElement: () => new FakeEl() };
+    const seenUrls: string[] = [];
+    globals.fetch = (async (url: string) => {
+      seenUrls.push(String(url));
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          ok: true,
+          eventId: "e9",
+          attachmentId: "e9__0",
+          filename: "a.txt",
+          type: "text/plain",
+          size: 5,
+        }),
+      } as Response;
+    }) as typeof fetch;
+    const file = new File(["x"], "a.txt", { type: "text/plain" });
+    try {
+      // Rendered for the card, then detached by a switch away and back (fresh controls
+      // for the same item replace it, exactly like a re-render after openDetail).
+      const stale = renderAttachControls({ itemId: "itm_a", onAttached: () => {} });
+      stale.detach();
+      const staleInput = stale.root.children[1] as unknown as FakeEl;
+      staleInput.files = [file];
+      staleInput.dispatch("change");
+      await Bun.sleep(20);
+      expect(seenUrls).toEqual([]);
+
+      const live = renderAttachControls({ itemId: "itm_a", onAttached: () => {} });
+      const liveInput = live.root.children[1] as unknown as FakeEl;
+      liveInput.files = [file];
+      liveInput.dispatch("change");
+      const deadline = Date.now() + 5000;
+      while (seenUrls.length === 0 && Date.now() < deadline) await Bun.sleep(10);
+      expect(seenUrls).toEqual(["/api/items/itm_a/attachments"]);
+    } finally {
+      globals.document = prevDocument;
+      globals.fetch = prevFetch;
+    }
+  });
+});
+
 describe("contentDisposition", () => {
   test("unicode names carry an ASCII fallback plus the UTF-8 form", () => {
     const value = contentDisposition("café-日本.png", false);
@@ -123,6 +204,14 @@ describe("contentDisposition", () => {
     expect(contentDisposition("shot.png", true)).toBe(
       "inline; filename=\"shot.png\"; filename*=UTF-8''shot.png",
     );
+  });
+
+  test("a lone-surrogate filename encodes without throwing", () => {
+    const name = "bad\uD800name.png";
+    expect(() => contentDisposition(name, false)).not.toThrow();
+    const value = contentDisposition(name, false);
+    expect(value).toContain('filename="bad_name.png"');
+    expect(value).toContain("filename*=UTF-8''bad%EF%BF%BDname.png");
   });
 });
 

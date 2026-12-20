@@ -1188,7 +1188,9 @@ const ATTACHMENT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
  * the bytes are the in-memory upload or made-up fixture bytes, with no CLI call or disk read.
  */
 async function readAttachment(uid: string, attachmentId: string): Promise<Response> {
-  const headers = { "cache-control": "no-store" };
+  // One header set for every response this endpoint returns, errors included: nosniff
+  // is always present exactly once.
+  const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
   const fail = (status: number, error: string) =>
     Response.json({ ok: false, error }, { status, headers });
   if (!ATTACHMENT_ID.test(attachmentId)) {
@@ -1249,10 +1251,9 @@ async function readAttachment(uid: string, attachmentId: string): Promise<Respon
   return new Response(body, {
     status: 200,
     headers: {
-      "cache-control": "no-store",
+      ...headers,
       "content-type": inlineType ?? "application/octet-stream",
       "content-disposition": contentDisposition(filename, inlineType !== null),
-      "x-content-type-options": "nosniff",
     },
   });
 }

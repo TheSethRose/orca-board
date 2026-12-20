@@ -198,6 +198,12 @@ export interface AttachControls {
   /** Attaches one batch in order. While a batch runs, later calls do nothing. */
   attach: (files: Iterable<File>) => Promise<void>;
   isBusy: () => boolean;
+  /**
+   * Detaches these controls: the detail calls it when they are replaced or cleared, after
+   * which their picker and attach calls start nothing. Identity, not just the item id, so
+   * a stale input firing after a switch away and back (fresh controls, same item) is inert.
+   */
+  detach: () => void;
 }
 
 /**
@@ -223,6 +229,7 @@ export function renderAttachControls(options: {
   button.setAttribute("aria-label", "Attach file");
   const root = el("div", { className: "attach-controls" }, [button, input, errors]);
   let busy = false;
+  let detached = false;
 
   function setBusy(next: boolean) {
     busy = next;
@@ -233,16 +240,19 @@ export function renderAttachControls(options: {
   }
 
   button.addEventListener("click", () => {
-    if (!busy) input.click();
+    if (!busy && !detached) input.click();
   });
   input.addEventListener("change", () => {
     const chosen = [...(input.files ?? [])];
     input.value = "";
-    if (chosen.length) void attach(chosen);
+    // A change from detached (superseded) controls posts nothing: the live-controls
+    // check runs before any request, not just before reporting the result.
+    if (detached || !chosen.length) return;
+    void attach(chosen);
   });
 
   async function attach(files: Iterable<File>) {
-    if (busy) return;
+    if (busy || detached) return;
     const batch = [...files];
     if (!batch.length) return;
     setBusy(true);
@@ -266,7 +276,15 @@ export function renderAttachControls(options: {
     setBusy(false);
   }
 
-  return { root, itemId, attach, isBusy: () => busy };
+  return {
+    root,
+    itemId,
+    attach,
+    isBusy: () => busy,
+    detach: () => {
+      detached = true;
+    },
+  };
 }
 
 /** Full-size image view: an overlay dialog; Escape or the close button returns focus. */

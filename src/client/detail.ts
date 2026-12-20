@@ -63,6 +63,12 @@ function hideDropOverlay() {
   if (dropOverlay) dropOverlay.hidden = true;
 }
 
+/** Detaches and drops the current attach controls, so their picker can start nothing. */
+function clearAttachControls() {
+  attachControls?.detach();
+  attachControls = null;
+}
+
 /**
  * The controls paste and drop may dispatch to right now: only the ones rendered for the
  * item that is still open. Dispatch reads the binding at event time, never a uid captured
@@ -471,6 +477,7 @@ function renderDetail(
     // and these are still its live controls; a switch makes its completion stale.
     isCurrent: () => current === item.id && attachControls?.itemId === item.id,
   });
+  clearAttachControls();
   attachControls = controls;
   parts.push(controls.root);
   if (item.doneMeans) {
@@ -630,7 +637,7 @@ async function load(
     if (current !== id) return;
     message = "The board server is not reachable.";
   }
-  attachControls = null;
+  clearAttachControls();
   bodyEl.removeAttribute("aria-busy");
   bodyEl.querySelector(".detail-loading")?.remove();
   bodyEl.append(
@@ -656,7 +663,7 @@ export function openDetail(
   current = item.id;
   // Detach the previous card's attach controls synchronously, before the new detail
   // loads: paste or drop landing during the switch must not reach the old item.
-  attachControls = null;
+  clearAttachControls();
   titleEl.textContent = item.title;
   bodyEl.setAttribute("aria-busy", "true");
   bodyEl.replaceChildren(
@@ -673,7 +680,7 @@ export function openDetail(
 dialogEl.addEventListener("openchangecomplete", (event) => {
   if ((event as CustomEvent<{ value: boolean }>).detail.value) return;
   hideDropOverlay();
-  attachControls = null;
+  clearAttachControls();
   if (!current) return;
   const id = current;
   current = null;

@@ -364,7 +364,10 @@ export function inlineImageType(bytes: Uint8Array): string | null {
  * UTF-8 `filename*` form, percent-encoded to attribute characters.
  */
 export function contentDisposition(filename: string, inline: boolean): string {
-  const name = sanitizeFilename(filename);
+  // Host metadata can carry lone surrogates, which make encodeURIComponent throw.
+  // Normalize to a well-formed string first (lone surrogates become U+FFFD), then both
+  // forms below are built from the same safe name.
+  const name = sanitizeFilename(filename).toWellFormed();
   const ascii = [...name]
     .map((char) => {
       const code = char.codePointAt(0) ?? 0;
@@ -394,22 +397,38 @@ export function attachmentStoreRoot(): string {
     : join(homedir(), ".config", "orca", dir);
 }
 
-let storeRootReal: Promise<string | null> | null = null;
+/** The real store root, cached only once a lookup succeeds; failures retry next read. */
+let storeRootReal: string | null = null;
+
+async function resolvedStoreRoot(): Promise<string | null> {
+  if (storeRootReal !== null) return storeRootReal;
+  try {
+    storeRootReal = await realpath(attachmentStoreRoot());
+    return storeRootReal;
+  } catch {
+    return null;
+  }
+}
 
 /** The `<upload id>` segment shape of a committed store path. */
 const UPLOAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Resolves a candidate attachment path to the real file to serve, or null when the
- * candidate is not a committed file inside the real store. The candidate must already
- * have the committed `<store>/<upload id>/<name>` shape; its realpath must then live
- * directly inside the store root (so symlinks or `..` segments escaping the root, and
- * store-named directories anywhere else, never serve bytes) and name a regular file.
+ * candidate is not a committed file inside the real store. The candidate must be an
+ * absolute path with no `.` or `..` segments at all and already have the committed
+ * `<store>/<upload id>/<name>` shape; its realpath must then live directly inside the
+ * store root (so a symlink escaping the root, and store-named directories anywhere
+ * else, never serve bytes) and name a regular file.
  */
 export async function resolveStoredAttachment(candidate: string): Promise<string | null> {
+  const segments = candidate.split(/[\\/]/);
+  const absolute = candidate.startsWith("/") || /^[A-Za-z]:[\\/]/.test(candidate);
+  if (!absolute || segments.some((segment) => segment === "." || segment === "..")) {
+    return null;
+  }
   if (!isStoredAttachmentPath(candidate)) return null;
-  storeRootReal ??= realpath(attachmentStoreRoot()).catch(() => null);
-  const root = await storeRootReal;
+  const root = await resolvedStoreRoot();
   if (root === null) return null;
   let real: string;
   try {
