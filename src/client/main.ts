@@ -24,6 +24,7 @@ import {
   NO_ACTIVE_WAIT_LABEL,
   NO_DEADLINE_LABEL,
   nextWakeAt,
+  type OrphanReport,
   parseColumnOrder,
   parseDoneClear,
   partitionPlanned,
@@ -42,7 +43,13 @@ import {
   waitState,
   workerCardIdentity,
 } from "../board";
-import { readOnlyDetail, restoreBoardPosition, restoredBoardState } from "../decisions";
+import {
+  type BoardViewSnapshot,
+  type BoardViewState,
+  readOnlyDetail,
+  restoreBoardPosition,
+  restoredBoardState,
+} from "../decisions";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
@@ -63,6 +70,7 @@ import {
 } from "./icons";
 import { createMessagesPanel } from "./messages-panel";
 import { initNewCard } from "./new-card";
+import { initOrphans } from "./orphans";
 import { initSearch } from "./search";
 
 const POLL_MS = 12_000;
@@ -162,6 +170,16 @@ let decisionsView: ReturnType<typeof initDecisions> | null = null;
 
 /** The header search, wired at startup; renderColumns refreshes its open results. */
 let searchView: ReturnType<typeof initSearch> | null = null;
+
+/**
+ * The latest orphan report from the board payload. Undefined until the first
+ * comparison lands (paint-first), which the workers view reads as checking,
+ * never as zero orphans. Kept across failed refreshes like the items.
+ */
+let orphanReport: OrphanReport | undefined;
+
+/** The workers-without-a-card view, wired at startup; renderColumns refreshes its count. */
+let orphansView: ReturnType<typeof initOrphans> | null = null;
 
 function readLocal(key: string): string | null {
   try {
@@ -684,6 +702,13 @@ function renderColumns() {
   } catch {
     // The view itself also guards its update; this keeps the board rendering regardless.
   }
+  // The workers-without-a-card count refreshes the same way, from the report
+  // this payload carried. A failure here never breaks the board render.
+  try {
+    orphansView?.update();
+  } catch {
+    // The view itself also guards its update; this keeps the board rendering regardless.
+  }
 }
 
 /** How many leading name characters fit the box (ellipsis width reserved), by range. */
@@ -864,6 +889,9 @@ async function refresh() {
     items = body.items;
     loadedAt = body.fetchedAt;
     snoozedAt = body.fetchedAt;
+    // Absent on early payloads until the comparison lands; the view reads
+    // that as checking, never as zero orphans.
+    orphanReport = body.orphans;
     failedAt = null;
     showError(null);
     showWarning(body.warning);
@@ -1461,63 +1489,100 @@ initNewCard(
   () => knownBots,
 );
 
+/** Disables the header controls a full overlay view replaces, closing any open picker. Shared by decisions and orphans. */
+function setViewControlsDisabled(disabled: boolean) {
+  filterEl.toggleAttribute("disabled", disabled);
+  for (const chip of filterEl.querySelectorAll<HTMLButtonElement>("button")) {
+    chip.disabled = disabled;
+  }
+  columnsButtonEl.disabled = disabled;
+  hideBotsButtonEl.disabled = disabled;
+  if (disabled) {
+    for (const picker of pickers) picker.close(false);
+  }
+}
+
+/** The board state a full overlay view snapshots on open and restores on close. Shared by decisions and orphans. */
+function captureBoardViewState(): BoardViewState {
+  return {
+    bots: [...bots],
+    columnSettings,
+    boardScrollLeft: boardEl.scrollLeft,
+    boardScrollTop: boardEl.scrollTop,
+    windowScrollY: window.scrollY,
+    focusedCardId:
+      (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".card")?.dataset.id ??
+      null,
+  };
+}
+
+/** Puts a snapshot back: settings first, a re-render, then focus before scroll (see restoreBoardPosition). Shared by decisions and orphans. */
+function applyBoardViewState(snapshot: BoardViewSnapshot) {
+  const restored = restoredBoardState(snapshot);
+  bots = restored.bots;
+  shownBots = restored.bots;
+  columnSettings = restored.columnSettings;
+  if (loadedAt !== null) renderColumns();
+  // Focus lands first and every scroll after it: focusing the saved
+  // card scrolls the board to it on both axes, so the saved position
+  // must be set after the focus to survive.
+  restoreBoardPosition(restored, {
+    focusCard: () => {
+      if (restored.focusedCardId) {
+        boardEl
+          .querySelector<HTMLElement>(
+            `.card[data-id="${CSS.escape(restored.focusedCardId)}"] button.card-open`,
+          )
+          ?.focus();
+      }
+    },
+    scrollBoard: (left, top) => {
+      boardEl.scrollLeft = left;
+      boardEl.scrollTop = top;
+    },
+    scrollWindow: (y) => window.scrollTo(0, y),
+  });
+}
+
 // Decisions is an optional add-on view: a failure to start it leaves the board working without it.
 try {
   decisionsView = initDecisions({
     getItems: () => items,
     boardEl,
     openItem: (item) => openDetailReadOnly(readOnlyDetail(item, items)),
-    setControlsDisabled: (disabled) => {
-      filterEl.toggleAttribute("disabled", disabled);
-      for (const chip of filterEl.querySelectorAll<HTMLButtonElement>("button")) {
-        chip.disabled = disabled;
-      }
-      columnsButtonEl.disabled = disabled;
-      hideBotsButtonEl.disabled = disabled;
-      if (disabled) {
-        for (const picker of pickers) picker.close(false);
-      }
-    },
-    captureState: () => ({
-      bots: [...bots],
-      columnSettings,
-      boardScrollLeft: boardEl.scrollLeft,
-      boardScrollTop: boardEl.scrollTop,
-      windowScrollY: window.scrollY,
-      focusedCardId:
-        (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".card")?.dataset.id ??
-        null,
-    }),
-    applyState: (snapshot) => {
-      const restored = restoredBoardState(snapshot);
-      bots = restored.bots;
-      shownBots = restored.bots;
-      columnSettings = restored.columnSettings;
-      if (loadedAt !== null) renderColumns();
-      // Focus lands first and every scroll after it: focusing the saved
-      // card scrolls the board to it on both axes, so the saved position
-      // must be set after the focus to survive.
-      restoreBoardPosition(restored, {
-        focusCard: () => {
-          if (restored.focusedCardId) {
-            boardEl
-              .querySelector<HTMLElement>(
-                `.card[data-id="${CSS.escape(restored.focusedCardId)}"] button.card-open`,
-              )
-              ?.focus();
-          }
-        },
-        scrollBoard: (left, top) => {
-          boardEl.scrollLeft = left;
-          boardEl.scrollTop = top;
-        },
-        scrollWindow: (y) => window.scrollTo(0, y),
-      });
-    },
+    setControlsDisabled: setViewControlsDisabled,
+    onOpen: () => orphansView?.close(),
+    captureState: captureBoardViewState,
+    applyState: applyBoardViewState,
   });
 } catch (error) {
   console.error(
     `[orca-board] decisions view unavailable: ${error instanceof Error ? error.message : String(error)}`,
+  );
+}
+
+// Workers without a card is an optional add-on like Decisions: a failure to start it leaves the board working without it.
+try {
+  orphansView = initOrphans({
+    getReport: () => orphanReport,
+    boardEl,
+    setControlsDisabled: (disabled) => {
+      setViewControlsDisabled(disabled);
+      snoozedButtonEl.disabled = disabled;
+      const searchInputEl = document.getElementById("board-search") as HTMLInputElement | null;
+      if (searchInputEl) searchInputEl.disabled = disabled;
+    },
+    closeOtherViews: () => {
+      decisionsView?.close();
+      const searchPanelEl = document.getElementById("search-panel");
+      if (searchPanelEl) searchPanelEl.hidden = true;
+    },
+    captureState: captureBoardViewState,
+    applyState: applyBoardViewState,
+  });
+} catch (error) {
+  console.error(
+    `[orca-board] orphans view unavailable: ${error instanceof Error ? error.message : String(error)}`,
   );
 }
 
