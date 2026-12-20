@@ -457,6 +457,13 @@ const firstPayload = {
     }),
     makeItem({ id: "itm_normal", number: 202, title: "Normal planned work", changedAt: T0 - 7200000 }),
     makeItem({
+      id: "itm_nova",
+      number: 204,
+      title: "Nova planned work",
+      owner: "nova",
+      changedAt: T0 - 10800000,
+    }),
+    makeItem({
       id: "itm_done",
       number: 203,
       title: "Done card",
@@ -499,11 +506,15 @@ const titlesOf = (key: string) =>
 try {
   await import("__MAIN_PATH__");
   await flush();
-  check("load planned count", countOf("planned"), "1");
-  check("load planned titles", titlesOf("planned").join(","), "Normal planned work");
+  check("load planned count", countOf("planned"), "2");
+  check(
+    "load planned titles",
+    titlesOf("planned").join(","),
+    "Normal planned work,Nova planned work",
+  );
   check("load done count", countOf("done"), "1");
   check("load snoozed button", byId("snoozed-open").textContent, "Snoozed 1");
-  console.log("STEP load planned=1 done=1 snoozed=1");
+  console.log("STEP load planned=2 done=1 snoozed=1");
 
   fakeNow = T0 + 120000;
 
@@ -513,10 +524,12 @@ try {
     preventDefault() {},
   });
   await flush();
+  // Selecting Atlas must redraw: the visible Nova card leaves, proving the handler
+  // ran, while the overdue Atlas snoozed card stays hidden and counted out.
   check("filter planned count", countOf("planned"), "1");
   check("filter planned titles", titlesOf("planned").join(","), "Normal planned work");
   check("filter snoozed button", byId("snoozed-open").textContent, "Snoozed 1");
-  console.log("STEP filter-toggle planned=1 snoozed=1");
+  console.log("STEP filter-toggle planned=1 nova=hidden snoozed=1");
 
   const clear = section("done").querySelector(".column-clear");
   if (!clear) throw new Error("no Clear button in the Done section");
@@ -549,8 +562,14 @@ try {
   if (!titlesOf("planned").includes("Snoozed planned work")) {
     throw new Error("refreshed board missing the restored card: " + titlesOf("planned").join(","));
   }
+  // The Atlas filter still applies after restore, so the Nova card stays out.
+  check(
+    "refresh planned titles",
+    titlesOf("planned").join(","),
+    "Snoozed planned work,Normal planned work",
+  );
   check("refresh snoozed button", byId("snoozed-open").textContent, "Snoozed");
-  console.log("STEP refresh planned=2 snoozed=0");
+  console.log("STEP refresh planned=2 snoozed=0 nova=filtered-out");
 
   byId("snoozed-open").dispatchEvent(click);
   await flush();
@@ -582,11 +601,11 @@ describe("snooze snapshot through the real client handlers", () => {
         proc.exited,
       ]);
       expect(code, stderr || stdout).toBe(0);
-      expect(stdout).toContain("STEP load planned=1 done=1 snoozed=1");
-      expect(stdout).toContain("STEP filter-toggle planned=1 snoozed=1");
+      expect(stdout).toContain("STEP load planned=2 done=1 snoozed=1");
+      expect(stdout).toContain("STEP filter-toggle planned=1 nova=hidden snoozed=1");
       expect(stdout).toContain("STEP clear-done planned=1 done=0 snoozed=1");
       expect(stdout).toContain("STEP snoozed-list overdue=Return due");
-      expect(stdout).toContain("STEP refresh planned=2 snoozed=0");
+      expect(stdout).toContain("STEP refresh planned=2 snoozed=0 nova=filtered-out");
       expect(stdout).toContain("DONE");
     } finally {
       await rm(dir, { recursive: true, force: true });
