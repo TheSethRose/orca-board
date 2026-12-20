@@ -3487,6 +3487,43 @@ button {
     overflow-wrap: anywhere;
   }
 
+  /* Fix round 1 add-on: inside the phone sheet the attachment file row spans
+     the full content width (the name truncates with an ellipsis inside it;
+     the download link, icon, and size label stay put), answer options stack
+     full width, and the answer form stacks with the input on its own
+     full-width row and Submit full width beneath it, centered. Scoped to
+     the sheet; answer controls on board cards keep today's inline layout. */
+  .detail .attachment-file {
+    display: flex;
+    align-self: stretch;
+  }
+
+  .detail .attachment-file-size {
+    flex: none;
+  }
+
+  .detail .answer-options {
+    flex-direction: column;
+  }
+
+  .detail .answer-option {
+    width: 100%;
+  }
+
+  .detail .answer-form {
+    flex-direction: column;
+  }
+
+  .detail .answer-text {
+    flex: none;
+    width: 100%;
+  }
+
+  .detail .answer-submit {
+    width: 100%;
+    justify-content: center;
+  }
+
   /* Long words in meta, event and message rows shrink instead of widening the sheet. */
   .detail-meta > *,
   .event-head > *,

@@ -84,6 +84,40 @@ describe("phone search results end inside the viewport", () => {
   });
 });
 
+describe("phone sheet attachment and answer controls span the full width", () => {
+  test("the attachment file row fills the sheet content width", () => {
+    const body = ruleBody(phoneCss, ".detail .attachment-file");
+    expect(body).toContain("display: flex");
+    expect(body).toContain("align-self: stretch");
+    expect(ruleBody(phoneCss, ".detail .attachment-file-size")).toContain("flex: none");
+    // The name itself truncates with an ellipsis inside the row (base rule),
+    // and the desktop chip is still a short pill.
+    const name = ruleBody(baseCss, ".attachment-file-name,\n.attachment-image-name");
+    expect(name).toContain("min-width: 0");
+    expect(name).toContain("text-overflow: ellipsis");
+    expect(name).toContain("white-space: nowrap");
+    expect(ruleBody(baseCss, ".attachment-file")).toContain("align-self: flex-start");
+  });
+
+  test("answer options stack full width in the sheet", () => {
+    expect(ruleBody(phoneCss, ".detail .answer-options")).toContain("flex-direction: column");
+    expect(ruleBody(phoneCss, ".detail .answer-option")).toContain("width: 100%");
+    // Desktop keeps the wrapping inline pills.
+    expect(ruleBody(baseCss, ".answer-options")).toContain("flex-wrap: wrap");
+  });
+
+  test("the answer input and Submit stack full width in the sheet", () => {
+    expect(ruleBody(phoneCss, ".detail .answer-form")).toContain("flex-direction: column");
+    const text = ruleBody(phoneCss, ".detail .answer-text");
+    expect(text).toContain("flex: none");
+    expect(text).toContain("width: 100%");
+    expect(ruleBody(phoneCss, ".detail .answer-submit")).toContain("width: 100%");
+    // Desktop keeps the inline pair: growing input, packed Submit.
+    expect(ruleBody(baseCss, ".answer-text")).toContain("flex: 1");
+    expect(ruleBody(baseCss, ".answer-submit")).toContain("flex: none");
+  });
+});
+
 describe("desktop lists are unchanged above the breakpoint", () => {
   test("views stay in flow with the tall page layout", () => {
     const body = ruleBody(baseCss, ".decisions-view");
