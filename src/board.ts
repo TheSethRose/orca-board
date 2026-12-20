@@ -453,7 +453,9 @@ export interface InsertionSlot {
  * by their tops; the pointer Y picks the row, then X is compared only with that row's
  * columns, so a wrapped multi-row layout inserts where the pointer actually is. When
  * every row holds just one column (a single-column stack), Y is compared with the
- * columns' vertical midpoints in stack order instead.
+ * columns' vertical midpoints in stack order instead. The layout is classified from
+ * all rectangles, dragged column included; it is filtered out only when the insertion
+ * candidates are built.
  */
 export function insertionSlot(
   rects: readonly ColumnRect[],
@@ -464,16 +466,23 @@ export function insertionSlot(
   const others = rects.filter((rect) => rect.key !== dragKey);
   const first = others[0];
   if (!first) return { index: 0, targetKey: null, before: true };
-  const rows: ColumnRect[][] = [];
-  for (const rect of others) {
-    const row = rows[rows.length - 1];
-    const rowTop = row?.[0]?.top;
-    if (row && rowTop !== undefined && Math.abs(rect.top - rowTop) <= 4) row.push(rect);
-    else rows.push([rect]);
-  }
+  const groupRows = (list: readonly ColumnRect[]): ColumnRect[][] => {
+    const grouped: ColumnRect[][] = [];
+    for (const rect of list) {
+      const row = grouped[grouped.length - 1];
+      const rowTop = row?.[0]?.top;
+      if (row && rowTop !== undefined && Math.abs(rect.top - rowTop) <= 4) row.push(rect);
+      else grouped.push([rect]);
+    }
+    return grouped;
+  };
+  // Classify the layout from every section, dragged column included: a horizontal
+  // board with just two visible columns still has a row partner for the dragged one.
+  // Filtering it out first would misread that board as a single-column stack.
+  const rows = groupRows(others);
   // Single-column stack: every row holds one column, so the pointer Y decides against
   // the vertical midpoints in stack order. X says nothing useful here.
-  if (rows.every((row) => row.length === 1)) {
+  if (groupRows(rects).every((row) => row.length === 1)) {
     for (const rect of others) {
       if (clientY < rect.top + rect.height / 2) {
         return { index: others.indexOf(rect), targetKey: rect.key, before: true };

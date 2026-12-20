@@ -638,6 +638,22 @@ describe("insertionSlot", () => {
     });
   });
 
+  test("two visible columns side by side use the horizontal midpoint, not the stack rule", () => {
+    const pair = [rect("a", 0, 0), rect("b", 300, 0)];
+    // Past the second column's horizontal midpoint on the same row: after it.
+    expect(insertionSlot(pair, "a", 500, 100)).toEqual({
+      index: 1,
+      targetKey: "b",
+      before: false,
+    });
+    // Back before that midpoint: before it.
+    expect(insertionSlot(pair, "a", 100, 100)).toEqual({
+      index: 0,
+      targetKey: "b",
+      before: true,
+    });
+  });
+
   test("with no other columns there is no marked target", () => {
     expect(insertionSlot([rect("done", 0, 0)], "done", 10, 10)).toEqual({
       index: 0,
