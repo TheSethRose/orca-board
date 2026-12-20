@@ -437,5 +437,66 @@
         }
       ]
     }
+  },
+  "itm_att": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_att",
+        "number": 900,
+        "owner": {
+          "botId": "bot_atlas",
+          "name": "atlas"
+        },
+        "assignee": {
+          "kind": "bot",
+          "botId": "bot_atlas",
+          "name": "atlas"
+        },
+        "title": "Fixture item with attachments",
+        "description": null,
+        "doneMeans": "The screenshot and log are on the item.",
+        "status": "in_progress",
+        "links": [],
+        "lastActivityAt": 1799990000000,
+        "createdAt": 1799900000000,
+        "updatedAt": 1799990000000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "owner"
+          },
+          "data": {
+            "title": "Fixture item with attachments",
+            "status": "in_progress"
+          },
+          "at": 1799900000000
+        },
+        {
+          "id": "e2",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "chatId": "fake-chat-1"
+          },
+          "data": {
+            "text": "Screenshot and log attached.\n\n@/Users/fixture/Library/Application Support/orca/agent-session-attachments/11111111-2222-4333-8444-555555555555/fixture-log.txt",
+            "images": [
+              {
+                "path": "/Users/fixture/Library/Application Support/orca/agent-session-attachments/22222222-3333-4444-8555-666666666666/fixture-shot.png",
+                "name": "fixture-shot.png",
+                "bytes": 1234
+              }
+            ]
+          },
+          "at": 1799990000000
+        }
+      ]
+    }
   }
 }

@@ -9,6 +9,15 @@ import type {
 import { type HistoryRow, historyRows, safeHref } from "../detail-view";
 import { renderMarkdown } from "../markdown";
 import { answerFeedback, renderAnswerControls } from "./answer";
+import {
+  type AttachControls,
+  dispatchTargetUid,
+  filesOf,
+  isFieldTarget,
+  pasteAttaches,
+  renderAttachControls,
+  renderAttachments,
+} from "./attachment";
 import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
 import { ARROW_ICON, CLOSE_ICON, PR_ICON } from "./icons";
 
@@ -37,6 +46,111 @@ function setDetailLocked(locked: boolean) {
 
 /** The item the modal shows. A newer open makes older replies stale. */
 let current: string | null = null;
+
+/** The open detail's attach controls, set by each render; paste and drop attach through it. */
+let attachControls: AttachControls | null = null;
+
+/** Drop overlay over the open detail, shown only while files drag over the modal. */
+let dropOverlay: HTMLElement | null = null;
+let dragDepth = 0;
+
+function hasFiles(event: DragEvent): boolean {
+  return [...(event.dataTransfer?.types ?? [])].includes("Files");
+}
+
+function hideDropOverlay() {
+  dragDepth = 0;
+  if (dropOverlay) dropOverlay.hidden = true;
+}
+
+/** Detaches and drops the current attach controls, so their picker can start nothing. */
+function clearAttachControls() {
+  attachControls?.detach();
+  attachControls = null;
+}
+
+/**
+ * The controls paste and drop may dispatch to right now: only the ones rendered for the
+ * item that is still open. Dispatch reads the binding at event time, never a uid captured
+ * at render, so input landing during a switch to another card attaches nowhere.
+ */
+function liveAttachControls(): AttachControls | null {
+  return dispatchTargetUid(current, attachControls?.itemId ?? null) === null
+    ? null
+    : attachControls;
+}
+
+let attachWired = false;
+
+/**
+ * Wires paste and drag-and-drop attaching once, on the first open: importing this module
+ * stays free of listeners and overlay nodes, like the comment-resize wiring. Paste
+ * attaches only into the open detail, and never into a field (the answer text box
+ * included): the paste then belongs to that field. The decision itself is pure and
+ * tested. Dropping files anywhere but the open detail does nothing: every handler
+ * checks the modal first, and the overlay stays inside it.
+ */
+function wireAttachInput() {
+  if (attachWired) return;
+  attachWired = true;
+  dropOverlay = el("div", { className: "drop-overlay", hidden: true }, ["Drop files to attach"]);
+  (dialogEl.querySelector("ui-dialog-content") ?? dialogEl).append(dropOverlay);
+  document.addEventListener("paste", (event) => {
+    const files = filesOf(event.clipboardData);
+    if (
+      !pasteAttaches({
+        modalOpen: dialogEl.open,
+        inField: isFieldTarget(event.target),
+        fileCount: files.length,
+      })
+    ) {
+      return;
+    }
+    const controls = liveAttachControls();
+    if (!controls || controls.isBusy()) return;
+    event.preventDefault();
+    void controls.attach(files);
+  });
+  // Drag and drop attach only on the dialog content. The backdrop keeps its normal
+  // behavior (a click there closes): its handlers only stop the browser navigating
+  // to a dropped file and clear the overlay, and never attach.
+  const content = (dialogEl.querySelector("ui-dialog-content") ?? dialogEl) as HTMLElement;
+  content.addEventListener("dragenter", (event) => {
+    if (!dialogEl.open || !hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth++;
+    if (dropOverlay) dropOverlay.hidden = false;
+  });
+  content.addEventListener("dragover", (event) => {
+    if (!dialogEl.open || !hasFiles(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    if (dropOverlay) dropOverlay.hidden = false;
+  });
+  content.addEventListener("dragleave", () => {
+    if (!dialogEl.open) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0 && dropOverlay) dropOverlay.hidden = true;
+  });
+  content.addEventListener("drop", (event) => {
+    if (!dialogEl.open) return;
+    event.preventDefault();
+    hideDropOverlay();
+    const files = filesOf(event.dataTransfer);
+    const controls = liveAttachControls();
+    if (files.length && controls && !controls.isBusy()) {
+      void controls.attach(files);
+    }
+  });
+  dialogEl.addEventListener("dragover", (event) => {
+    if (dialogEl.open && hasFiles(event)) event.preventDefault();
+  });
+  dialogEl.addEventListener("drop", (event) => {
+    if (!dialogEl.open) return;
+    event.preventDefault();
+    hideDropOverlay();
+  });
+}
 
 function arrow(): HTMLElement {
   return icon(ARROW_ICON, "assign-arrow", "sm");
@@ -356,6 +470,16 @@ function renderDetail(
       }),
     );
   }
+  const controls = renderAttachControls({
+    itemId: item.id,
+    onAttached: () => refreshHistory(item.id, onAnswered),
+    // A batch started for this item reports only while this item is still the open one
+    // and these are still its live controls; a switch makes its completion stale.
+    isCurrent: () => current === item.id && attachControls?.itemId === item.id,
+  });
+  clearAttachControls();
+  attachControls = controls;
+  parts.push(controls.root);
   if (item.doneMeans) {
     parts.push(section("Done means", [markdown("detail-text", item.doneMeans)]));
   }
@@ -441,12 +565,52 @@ function renderDetail(
       ]),
     );
   }
-  const history = historyRows(item.history);
-  if (history.length) {
-    const rows = history.map((row) => historyRow(item.id, row));
-    parts.push(section("History", [el("ol", { className: "history" }, rows)]));
-  }
+  const history = historySection(item);
+  if (history) parts.push(history);
   return parts;
+}
+
+/**
+ * The History section: every event newest first, collapsible comments as built by
+ * historyRow, with a comment's attachments appended under it (after its toggle, so the
+ * toggle stays directly after the comment text it measures).
+ */
+function historySection(item: ItemDetail): HTMLElement | null {
+  const history = historyRows(item.history);
+  if (!history.length) return null;
+  const rows = history.map((row) => {
+    const entry = historyRow(item.id, row);
+    if (row.attachments.length) entry.append(renderAttachments(item.id, row.attachments));
+    return entry;
+  });
+  const built = section("History", [el("ol", { className: "history" }, rows)]);
+  built.classList.add("history-section");
+  return built;
+}
+
+/**
+ * Re-reads the open item and swaps only its History section, so new attachments appear
+ * without a reload and without touching the answer box or its draft. The board behind
+ * refreshes through the same callback an answer uses.
+ */
+async function refreshHistory(id: string, onAnswered?: () => void) {
+  try {
+    const response = await fetch(`/api/items/${encodeURIComponent(id)}`, { cache: "no-store" });
+    const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
+    if (current !== id || !body?.ok) return;
+    const rebuilt = historySection(body.item);
+    const existing = bodyEl.querySelector(".history-section");
+    if (existing && rebuilt) existing.replaceWith(rebuilt);
+    else if (rebuilt) bodyEl.append(rebuilt);
+    else existing?.remove();
+    // The rebuilt history carries fresh comment rows: clamp long ones like a full load.
+    measureComments();
+    wireCommentResize();
+    titleEl.textContent = body.item.title;
+  } catch {
+    return;
+  }
+  onAnswered?.();
 }
 
 async function load(
@@ -473,6 +637,7 @@ async function load(
     if (current !== id) return;
     message = "The board server is not reachable.";
   }
+  clearAttachControls();
   bodyEl.removeAttribute("aria-busy");
   bodyEl.querySelector(".detail-loading")?.remove();
   bodyEl.append(
@@ -494,7 +659,11 @@ export function openDetail(
   onOpenItem?: (prerequisite: ResolvedDependency) => void,
 ) {
   setDetailLocked(false);
+  wireAttachInput();
   current = item.id;
+  // Detach the previous card's attach controls synchronously, before the new detail
+  // loads: paste or drop landing during the switch must not reach the old item.
+  clearAttachControls();
   titleEl.textContent = item.title;
   bodyEl.setAttribute("aria-busy", "true");
   bodyEl.replaceChildren(
@@ -509,7 +678,10 @@ export function openDetail(
 // If the card was redrawn while the modal was open, the dialog can't return focus to the old
 // button, so send it to the card's current button.
 dialogEl.addEventListener("openchangecomplete", (event) => {
-  if ((event as CustomEvent<{ value: boolean }>).detail.value || !current) return;
+  if ((event as CustomEvent<{ value: boolean }>).detail.value) return;
+  hideDropOverlay();
+  clearAttachControls();
+  if (!current) return;
   const id = current;
   current = null;
   if (document.activeElement && document.activeElement !== document.body) return;

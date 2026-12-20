@@ -1068,6 +1068,7 @@ button {
 }
 
 .detail[data-slot="dialog-content"] {
+  position: relative;
   width: min(40rem, calc(100vw - 2 * var(--space-4)));
   max-width: none;
   max-height: min(48rem, calc(100dvh - 2 * var(--space-5)));
@@ -1415,6 +1416,98 @@ button {
   white-space: nowrap;
 }
 
+/* Attachments in the open detail */
+
+.attach-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.attach-button {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.attach-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.attach-icon {
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.attach-input[hidden] {
+  display: none;
+}
+
+.attach-errors:empty {
+  display: none;
+}
+
+.attach-error {
+  margin: 0;
+  color: var(--urgent);
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}
+
+.event-attachments {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.attachment-thumb {
+  all: unset;
+  cursor: zoom-in;
+  align-self: flex-start;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.attachment-thumb:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.attachment-thumb-img {
+  display: block;
+  width: calc(var(--space-6) * 3);
+  height: calc(var(--space-6) * 3);
+  object-fit: cover;
+}
+
+.attachment-file {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  align-self: flex-start;
+  max-width: 100%;
+  min-height: var(--control-height);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--primary);
+  font-size: var(--text-meta);
+  font-weight: 550;
+  text-decoration: none;
+}
+
+.attachment-file:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* A long history comment clamped to its first three rendered lines. The full
    rendered markup stays in place; only the visible box is limited, so nothing
    is cut out of the text or left as partial HTML. */
@@ -1450,9 +1543,82 @@ button {
   text-underline-offset: 3px;
 }
 
+.attachment-file:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
 .comment-toggle:focus-visible {
   outline: var(--focus-ring);
   outline-offset: var(--focus-offset);
+}
+
+.attachment-file-icon {
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.attachment-file-name {
+  overflow-wrap: anywhere;
+}
+
+.attachment-file-size {
+  color: var(--ink-soft);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: var(--space-3);
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--primary);
+  border-radius: var(--radius);
+  background: color-mix(in oklch, var(--primary) 10%, var(--surface) 90%);
+  color: var(--ink);
+  font-size: var(--text-meta);
+  font-weight: 650;
+  pointer-events: none;
+}
+
+.drop-overlay[hidden] {
+  display: none;
+}
+
+.image-view {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: var(--space-5);
+  background: oklch(0 0 0 / 0.72);
+}
+
+.image-view-img {
+  max-width: min(90vw, 64rem);
+  max-height: 85dvh;
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.image-view-close {
+  position: absolute;
+  top: var(--space-4);
+  right: var(--space-4);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-height);
+}
+
+.image-view-close-icon {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
 }
 
 @media (max-width: 760px) {
@@ -1483,9 +1649,15 @@ button {
   .button-secondary,
   .answer-option,
   .answer-text,
+  .attachment-file,
   .comment-toggle,
   .filter [data-slot="toggle"].chip {
     min-height: var(--control-height-coarse);
+  }
+
+  .image-view-close {
+    width: var(--control-height-coarse);
+    height: var(--control-height-coarse);
   }
 
   .copy-id {
