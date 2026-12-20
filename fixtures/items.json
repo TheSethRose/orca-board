@@ -62,7 +62,9 @@
           "updatedAt": 1799999760000,
           "lastActivityAt": 1799999760000,
           "createdAt": 1799913360000,
-          "closedAt": null
+          "closedAt": null,
+          "lastEventId": "e6",
+          "othersLastEventId": "e6"
         },
         {
           "uid": "itm_102",
@@ -130,7 +132,9 @@
           "updatedAt": 1799999280000,
           "lastActivityAt": 1799999280000,
           "createdAt": 1799912880000,
-          "closedAt": null
+          "closedAt": null,
+          "lastEventId": "e2",
+          "othersLastEventId": "e2"
         },
         {
           "uid": "itm_103",
@@ -174,7 +178,9 @@
           "lastActivityAt": 1799990000000,
           "createdAt": 1799900000000,
           "updatedAt": 1799990000000,
-          "closedAt": null
+          "closedAt": null,
+          "lastEventId": "e2",
+          "othersLastEventId": "e2"
         }
       ]
     }
@@ -475,7 +481,9 @@
           "updatedAt": 1799999900000,
           "lastActivityAt": 1799999900000,
           "createdAt": 1799910000000,
-          "closedAt": null
+          "closedAt": null,
+          "lastEventId": "e701",
+          "othersLastEventId": "e701"
         },
         {
           "uid": "itm_502",
@@ -521,7 +529,9 @@
           "updatedAt": 1799999800000,
           "lastActivityAt": 1799999800000,
           "createdAt": 1799910100000,
-          "closedAt": null
+          "closedAt": null,
+          "lastEventId": "e702",
+          "othersLastEventId": "e702"
         },
         {
           "uid": "itm_503",
@@ -573,7 +583,9 @@
           "updatedAt": 1799999700000,
           "lastActivityAt": 1799999700000,
           "createdAt": 1799910200000,
-          "closedAt": null
+          "closedAt": null,
+          "lastEventId": "e703",
+          "othersLastEventId": "e703"
         },
         {
           "uid": "itm_504",
@@ -604,7 +616,9 @@
           "updatedAt": 1799999600000,
           "lastActivityAt": 1799999600000,
           "createdAt": 1799910300000,
-          "closedAt": null
+          "closedAt": null,
+          "lastEventId": "e704",
+          "othersLastEventId": "e704"
         },
         {
           "uid": "itm_505",
@@ -629,7 +643,9 @@
           "updatedAt": 1799999500000,
           "lastActivityAt": 1799999500000,
           "createdAt": 1799910400000,
-          "closedAt": null
+          "closedAt": null,
+          "lastEventId": "e705",
+          "othersLastEventId": "e705"
         },
         {
           "uid": "itm_506",
@@ -655,7 +671,9 @@
           "updatedAt": 1799999400000,
           "lastActivityAt": 1799999400000,
           "createdAt": 1799910500000,
-          "closedAt": null
+          "closedAt": null,
+          "lastEventId": "e706",
+          "othersLastEventId": "e706"
         },
         {
           "uid": "itm_205",
@@ -696,7 +714,9 @@
           "updatedAt": 1799992000000,
           "lastActivityAt": 1799992000000,
           "createdAt": 1799902000000,
-          "closedAt": null
+          "closedAt": null,
+          "lastEventId": "e5",
+          "othersLastEventId": "e5"
         },
         {
           "uid": "itm_206",
@@ -1009,7 +1029,9 @@
           "updatedAt": 1799990000000,
           "lastActivityAt": 1799990000000,
           "createdAt": 1799900000000,
-          "closedAt": null
+          "closedAt": null,
+          "lastEventId": "e1",
+          "othersLastEventId": null
         },
         {
           "uid": "itm_eng_38",
@@ -1031,7 +1053,9 @@
           "updatedAt": 1799991000000,
           "lastActivityAt": 1799991000000,
           "createdAt": 1799901000000,
-          "closedAt": null
+          "closedAt": null,
+          "lastEventId": "e1",
+          "othersLastEventId": null
         },
         {
           "uid": "itm_eng_39",
@@ -1053,7 +1077,9 @@
           "updatedAt": 1799980000000,
           "lastActivityAt": 1799980000000,
           "createdAt": 1799890000000,
-          "closedAt": 1799980000000
+          "closedAt": 1799980000000,
+          "lastEventId": "e1",
+          "othersLastEventId": null
         },
         {
           "uid": "itm_eng_40",
@@ -1075,7 +1101,9 @@
           "updatedAt": 1799985000000,
           "lastActivityAt": 1799985000000,
           "createdAt": 1799895000000,
-          "closedAt": null
+          "closedAt": null,
+          "lastEventId": "e1",
+          "othersLastEventId": null
         }
       ]
     }

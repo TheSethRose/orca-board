@@ -25,6 +25,7 @@ import type {
 } from "../detail";
 import { type HistoryRow, historyRows, safeHref } from "../detail-view";
 import { renderMarkdown } from "../markdown";
+import { recordViewedDetail } from "../unseen";
 import { answerFeedback, renderAnswerControls } from "./answer";
 import {
   type AttachControls,
@@ -921,6 +922,8 @@ async function refreshHistory(id: string, onAnswered?: () => void) {
     measureComments();
     wireCommentResize();
     titleEl.textContent = body.item.title;
+    // Still viewing this item: the refreshed history is seen, so it clears the card's dot.
+    recordViewedDetail(body.item);
   } catch {
     return;
   }
@@ -933,6 +936,7 @@ async function load(
   onUncertain?: () => void,
   onOpenItem?: (prerequisite: ResolvedDependency) => void,
   boardItems?: readonly Item[],
+  onViewed?: () => void,
 ) {
   // This card's bot messages load beside the details, read-only, but never block the
   // paint: the details render first in the single column, and the messages column is
@@ -962,6 +966,10 @@ async function load(
       wireCommentResize();
       titleEl.textContent = body.item.title;
       bodyEl.removeAttribute("aria-busy");
+      // The details now showing count as seen: store their newest events so the
+      // card behind loses its dot on the next board render.
+      recordViewedDetail(body.item);
+      onViewed?.();
       void messagesPromise.then((all) => {
         if (current !== id) return;
         insertMessagesColumn(
@@ -1000,6 +1008,7 @@ export function openDetail(
   onAnswered?: () => void,
   onOpenItem?: (prerequisite: ResolvedDependency) => void,
   boardItems?: readonly Item[],
+  onViewed?: () => void,
 ) {
   setDetailLocked(false);
   setDetailWide(false);
@@ -1016,7 +1025,7 @@ export function openDetail(
   );
   if (!dialogEl.open) dialogEl.api.open();
   // An uncertain outcome refreshes the board behind the modal, like a confirmed one.
-  load(item.id, onAnswered, onAnswered, onOpenItem, boardItems);
+  load(item.id, onAnswered, onAnswered, onOpenItem, boardItems, onViewed);
 }
 
 /**

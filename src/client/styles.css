@@ -1070,6 +1070,16 @@ button {
   white-space: nowrap;
 }
 
+/* New activity since the card was last opened: a small full round mark in the
+   board's primary colour, sitting in the meta row before the time. */
+.card-unseen-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+
 /* In the snoozed list the return time follows its label, unlike a card's own time. */
 .snoozed-meta time {
   margin-left: 0;
