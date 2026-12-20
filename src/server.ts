@@ -689,20 +689,19 @@ const TAILSCALE_HOST = "seths-m3-pro.tail2921d0.ts.net";
 const TAILSCALE_ORIGIN = `https://${TAILSCALE_HOST}:4317`;
 
 /**
- * A browser save must come from this board's own origin. No Origin header (curl) is fine. The
- * Tailscale name is the one exception to the http rule below: its page is https on port 4317
- * while the board itself is http, so that exact origin counts as its own, only on that Host.
+ * A browser save must come from this board's own origin. No Origin header (curl) is fine. On the
+ * Tailscale Host forms the only accepted Origin is the exact https origin of the serve URL: its
+ * page is https on port 4317 while the board itself is http, and an http Origin there is foreign.
  */
 function hasForeignOrigin(req: Request): boolean {
   const origin = req.headers.get("origin");
   if (!origin) return false;
   const host = (req.headers.get("host") ?? "").toLowerCase();
   const value = origin.toLowerCase();
-  if (value === `http://${host}`) return false;
-  return !(
-    value === TAILSCALE_ORIGIN &&
-    (host === TAILSCALE_HOST || host === `${TAILSCALE_HOST}:4317`)
-  );
+  if (host === TAILSCALE_HOST || host === `${TAILSCALE_HOST}:4317`) {
+    return value !== TAILSCALE_ORIGIN;
+  }
+  return value !== `http://${host}`;
 }
 
 function isJsonRequest(req: Request): boolean {
@@ -1719,9 +1718,27 @@ const forbidden = () => new Response("Forbidden host", { status: 403 });
 
 /**
  * Bun serves HTML imports only as static routes, which skip any check. So the page lives at a
- * random path no one can guess, and "/" fetches it after the Host check.
+ * random path no one can guess, and "/" fetches it after the Host check in development. The
+ * bundled assets are static routes too, so they skip the check as well: "/" rewrites their URLs
+ * to the guarded /_board_asset route below. In a production build the bundle route is omitted
+ * instead, so asset requests reach the fetch fallback, which serves the manifest files there
+ * after the same Host check. The manifest lists the built files; development has none.
  */
 const PAGE_PATH = `/_page-${crypto.randomUUID()}`;
+const ASSET_FILES = new Map<string, NonNullable<typeof index.files>[number]>(
+  (index.files ?? [])
+    .filter((file) => file.loader === "js" || file.loader === "css")
+    .map((file) => [`/${file.path.replace(/^\.\//, "")}`, file] as const),
+);
+const HTML_ENTRY = index.files?.find((file) => file.loader === "html");
+
+/** Points the script and style URLs in the page at the guarded asset route. */
+function withGuardedAssetUrls(html: string): string {
+  return html.replace(/(src|href)="([^"]+\.(?:js|css))"/g, (_match, attr: string, url: string) => {
+    const path = new URL(url, "http://x/").pathname;
+    return `${attr}="/_board_asset${path}"`;
+  });
+}
 
 const server: ReturnType<typeof Bun.serve> = Bun.serve({
   hostname: HOST,
@@ -1730,11 +1747,35 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
   idleTimeout: 255,
   development: !PRODUCTION,
   routes: {
-    [PAGE_PATH]: index,
+    ...(index.files ? {} : { [PAGE_PATH]: index }),
     "/": async (req) => {
       if (!isAllowedHost(req)) return forbidden();
+      if (HTML_ENTRY) {
+        const html = await Bun.file(join(process.cwd(), HTML_ENTRY.path)).text();
+        return new Response(withGuardedAssetUrls(html), {
+          headers: { "content-type": HTML_ENTRY.headers["content-type"] },
+        });
+      }
       const page = await fetch(new URL(PAGE_PATH, server.url));
-      return new Response(page.body, page);
+      const headers = new Headers(page.headers);
+      headers.delete("content-length");
+      return new Response(withGuardedAssetUrls(await page.text()), {
+        status: page.status,
+        headers,
+      });
+    },
+    "/_board_asset/*": async (req) => {
+      if (!isAllowedHost(req)) return forbidden();
+      const path = new URL(req.url).pathname;
+      const original = path.slice("/_board_asset".length);
+      if (
+        (req.method !== "GET" && req.method !== "HEAD") ||
+        !(original.endsWith(".js") || original.endsWith(".css"))
+      ) {
+        return new Response("Not found", { status: 404 });
+      }
+      const asset = await fetch(new URL(original, server.url));
+      return new Response(asset.body, asset);
     },
     "/api/items": {
       GET: async (req) => {
@@ -1849,7 +1890,14 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
       },
     },
   },
-  fetch: (req) => (isAllowedHost(req) ? new Response("Not found", { status: 404 }) : forbidden()),
+  fetch: (req) => {
+    if (!isAllowedHost(req)) return forbidden();
+    const file = ASSET_FILES.get(new URL(req.url).pathname);
+    if (!file || (req.method !== "GET" && req.method !== "HEAD")) {
+      return new Response("Not found", { status: 404 });
+    }
+    return new Response(Bun.file(join(process.cwd(), file.path)), { headers: file.headers });
+  },
 });
 
 console.log(`orca-board on ${server.url} (${FIXTURE ? `fixture ${FIXTURE}` : `CLI \`${CLI}\``})`);

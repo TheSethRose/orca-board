@@ -197,6 +197,9 @@ describe("Tailscale origin on writes", () => {
     ["a lookalike-suffix origin", `${TS_HOST}:4317`, `https://${TS_HOST}.evil.example:4317`],
     ["the Tailscale name on a wrong origin port", `${TS_HOST}:4317`, `https://${TS_HOST}:9999`],
     ["http on a wrong Tailscale port", `${TS_HOST}:4317`, `http://${TS_HOST}:9999`],
+    ["an http origin on the Tailscale port Host", `${TS_HOST}:4317`, `http://${TS_HOST}:4317`],
+    ["an http origin on the bare Tailscale Host", TS_HOST, `http://${TS_HOST}`],
+    ["an https origin with no port on the Tailscale Host", `${TS_HOST}:4317`, `https://${TS_HOST}`],
     ["the https Tailscale origin on a loopback Host", `127.0.0.1:${PORT}`, TS_ORIGIN],
     ["the https Tailscale origin on a wrong-port Host", `${TS_HOST}:9999`, TS_ORIGIN],
   ];
@@ -207,4 +210,44 @@ describe("Tailscale origin on writes", () => {
       expect(status).toBe(403);
     });
   }
+});
+
+describe("Static assets behind the Host check", () => {
+  const firstAssetPath = async (): Promise<string> => {
+    const { status, body } = await get("/", `localhost:${PORT}`);
+    expect(status).toBe(200);
+    const asset = [...body.matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)][0]?.[1] ?? "";
+    expect(asset.length).toBeGreaterThan(0);
+    return new URL(asset, "http://x/").pathname;
+  };
+
+  test("rejects an unknown host on an asset path", async () => {
+    const { status, body } = await get(await firstAssetPath(), "evil.example");
+    expect(status).toBe(403);
+    expect(body).toBe("Forbidden host");
+  });
+
+  test.each([
+    `127.0.0.1:${PORT}`,
+    `localhost:${PORT}`,
+    TS_HOST,
+    `${TS_HOST}:4317`,
+    `${TS_HOST.toUpperCase()}:4317`,
+  ])("serves assets to %s", async (host) => {
+    const { status } = await get(await firstAssetPath(), host);
+    expect(status).toBe(200);
+  });
+
+  test("rejects a lookalike host on an asset path", async () => {
+    const { status } = await get(await firstAssetPath(), `${TS_HOST}.evil.example:4317`);
+    expect(status).toBe(403);
+  });
+
+  test("missing asset paths stay 404 for allowed hosts and 403 for unknown hosts", async () => {
+    for (const host of [`localhost:${PORT}`, TS_HOST, `${TS_HOST}:4317`]) {
+      expect((await get("/missing-asset.js", host)).status).toBe(404);
+    }
+    expect((await get("/missing-asset.js", "evil.example")).status).toBe(403);
+    expect((await get("/missing", `${TS_HOST}:4317`)).status).toBe(404);
+  });
 });
