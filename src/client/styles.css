@@ -1508,7 +1508,47 @@ button {
   text-underline-offset: 3px;
 }
 
+/* A long history comment clamped to its first three rendered lines. The full
+   rendered markup stays in place; only the visible box is limited, so nothing
+   is cut out of the text or left as partial HTML. */
+.event-text.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+.comment-toggle {
+  all: unset;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  margin-top: var(--space-1);
+  margin-left: calc(-1 * var(--space-1));
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-control);
+  color: var(--primary);
+  font-size: var(--text-meta);
+  font-weight: 550;
+}
+
+.comment-toggle[hidden] {
+  display: none;
+}
+
+.comment-toggle:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .attachment-file:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.comment-toggle:focus-visible {
   outline: var(--focus-ring);
   outline-offset: var(--focus-offset);
 }
@@ -1610,6 +1650,7 @@ button {
   .answer-option,
   .answer-text,
   .attachment-file,
+  .comment-toggle,
   .filter [data-slot="toggle"].chip {
     min-height: var(--control-height-coarse);
   }

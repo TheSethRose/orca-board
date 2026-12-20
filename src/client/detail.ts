@@ -6,7 +6,7 @@ import type {
   ItemDetail,
   ItemDetailResponse,
 } from "../detail";
-import { historyRows, safeHref } from "../detail-view";
+import { type HistoryRow, historyRows, safeHref } from "../detail-view";
 import { renderMarkdown } from "../markdown";
 import { answerFeedback, renderAnswerControls } from "./answer";
 import {
@@ -50,10 +50,7 @@ let current: string | null = null;
 let attachControls: AttachControls | null = null;
 
 /** Drop overlay over the open detail, shown only while files drag over the modal. */
-const dropOverlay = el("div", { className: "drop-overlay", hidden: true }, [
-  "Drop files to attach",
-]);
-(dialogEl.querySelector("ui-dialog-content") ?? dialogEl).append(dropOverlay);
+let dropOverlay: HTMLElement | null = null;
 let dragDepth = 0;
 
 function hasFiles(event: DragEvent): boolean {
@@ -62,55 +59,66 @@ function hasFiles(event: DragEvent): boolean {
 
 function hideDropOverlay() {
   dragDepth = 0;
-  dropOverlay.hidden = true;
+  if (dropOverlay) dropOverlay.hidden = true;
 }
 
-// Paste attaches only into the open detail, and never into a field (the answer text box
-// included): the paste then belongs to that field. The decision itself is pure and tested.
-document.addEventListener("paste", (event) => {
-  const files = filesOf(event.clipboardData);
-  if (
-    !pasteAttaches({
-      modalOpen: dialogEl.open,
-      inField: isFieldTarget(event.target),
-      fileCount: files.length,
-    })
-  ) {
-    return;
-  }
-  if (!attachControls || attachControls.isBusy()) return;
-  event.preventDefault();
-  void attachControls.attach(files);
-});
+let attachWired = false;
 
-// Dropping files anywhere but the open detail does nothing: every handler here checks the
-// modal first, and the overlay stays inside it.
-dialogEl.addEventListener("dragenter", (event) => {
-  if (!dialogEl.open || !hasFiles(event)) return;
-  event.preventDefault();
-  dragDepth++;
-  dropOverlay.hidden = false;
-});
-dialogEl.addEventListener("dragover", (event) => {
-  if (!dialogEl.open || !hasFiles(event)) return;
-  event.preventDefault();
-  if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
-  dropOverlay.hidden = false;
-});
-dialogEl.addEventListener("dragleave", () => {
-  if (!dialogEl.open) return;
-  dragDepth = Math.max(0, dragDepth - 1);
-  if (dragDepth === 0) dropOverlay.hidden = true;
-});
-dialogEl.addEventListener("drop", (event) => {
-  if (!dialogEl.open) return;
-  event.preventDefault();
-  hideDropOverlay();
-  const files = filesOf(event.dataTransfer);
-  if (files.length && attachControls && !attachControls.isBusy()) {
+/**
+ * Wires paste and drag-and-drop attaching once, on the first open: importing this module
+ * stays free of listeners and overlay nodes, like the comment-resize wiring. Paste
+ * attaches only into the open detail, and never into a field (the answer text box
+ * included): the paste then belongs to that field. The decision itself is pure and
+ * tested. Dropping files anywhere but the open detail does nothing: every handler
+ * checks the modal first, and the overlay stays inside it.
+ */
+function wireAttachInput() {
+  if (attachWired) return;
+  attachWired = true;
+  dropOverlay = el("div", { className: "drop-overlay", hidden: true }, ["Drop files to attach"]);
+  (dialogEl.querySelector("ui-dialog-content") ?? dialogEl).append(dropOverlay);
+  document.addEventListener("paste", (event) => {
+    const files = filesOf(event.clipboardData);
+    if (
+      !pasteAttaches({
+        modalOpen: dialogEl.open,
+        inField: isFieldTarget(event.target),
+        fileCount: files.length,
+      })
+    ) {
+      return;
+    }
+    if (!attachControls || attachControls.isBusy()) return;
+    event.preventDefault();
     void attachControls.attach(files);
-  }
-});
+  });
+  dialogEl.addEventListener("dragenter", (event) => {
+    if (!dialogEl.open || !hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth++;
+    if (dropOverlay) dropOverlay.hidden = false;
+  });
+  dialogEl.addEventListener("dragover", (event) => {
+    if (!dialogEl.open || !hasFiles(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    if (dropOverlay) dropOverlay.hidden = false;
+  });
+  dialogEl.addEventListener("dragleave", () => {
+    if (!dialogEl.open) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0 && dropOverlay) dropOverlay.hidden = true;
+  });
+  dialogEl.addEventListener("drop", (event) => {
+    if (!dialogEl.open) return;
+    event.preventDefault();
+    hideDropOverlay();
+    const files = filesOf(event.dataTransfer);
+    if (files.length && attachControls && !attachControls.isBusy()) {
+      void attachControls.attach(files);
+    }
+  });
+}
 
 function arrow(): HTMLElement {
   return icon(ARROW_ICON, "assign-arrow", "sm");
@@ -279,6 +287,137 @@ function automationRow(itemId: string, entry: DetailLink & { automationId: strin
   return el("li", { className: "automation" }, [toggle, panel]);
 }
 
+/** Rendered lines a history comment may show before it starts clamped. */
+export const COMMENT_MAX_LINES = 3;
+
+/** Slack past the clamp height, so sub-pixel rounding on a comment that exactly fills it still reads as short. */
+const CLAMP_TOLERANCE_PX = 2;
+
+/**
+ * Whether rendered comment content is taller than the clamp allows. Heights are
+ * measured ones: a wrapped paragraph counts by the lines it renders to, never
+ * by the newlines in its source text.
+ */
+export function commentIsLong(contentHeightPx: number, lineHeightPx: number): boolean {
+  if (!Number.isFinite(contentHeightPx) || !Number.isFinite(lineHeightPx) || lineHeightPx <= 0)
+    return false;
+  return contentHeightPx > COMMENT_MAX_LINES * lineHeightPx + CLAMP_TOLERANCE_PX;
+}
+
+export function commentToggleLabel(expanded: boolean): string {
+  return expanded ? "Show less" : "Show more";
+}
+
+/** The session store key for one comment's expanded state: item and event together, so ids that share text never collide. */
+export function commentKey(itemId: string, rowId: string): string {
+  return `${itemId}\n${rowId}`;
+}
+
+/**
+ * Expanded state per comment, kept for the session outside the DOM. A history
+ * re-render (a fresh load of the same details) reads the same store, so an
+ * expanded comment stays expanded and a clamped one stays clamped.
+ */
+const expandedComments = new Map<string, boolean>();
+
+export function isCommentExpanded(itemId: string, rowId: string): boolean {
+  return expandedComments.get(commentKey(itemId, rowId)) === true;
+}
+
+export function setCommentExpanded(itemId: string, rowId: string, expanded: boolean) {
+  expandedComments.set(commentKey(itemId, rowId), expanded);
+}
+
+function commentBodyId(itemId: string, rowId: string): string {
+  const clean = (value: string) => value.replace(/[^A-Za-z0-9_-]/g, "_");
+  return `comment-${clean(itemId)}-${clean(rowId)}`;
+}
+
+const FALLBACK_LINE_HEIGHT = 1.45;
+
+/**
+ * One history row. A comment carries its full rendered markup plus a toggle
+ * that starts hidden: measuring after insertion decides whether the comment
+ * is long enough to clamp, and only then shows the toggle. Short comments
+ * and plain events render exactly as before, with no control.
+ */
+function historyRow(itemId: string, row: HistoryRow): HTMLElement {
+  const text = markdown("event-text", row.text);
+  const li = el("li", { className: row.isComment ? "event is-comment" : "event" }, [
+    el("div", { className: "event-head" }, [
+      el("span", { className: "event-who" }, [row.who]),
+      time(row.at),
+    ]),
+    text,
+  ]);
+  if (!row.isComment) return li;
+  const bodyId = commentBodyId(itemId, row.id);
+  text.id = bodyId;
+  const expanded = isCommentExpanded(itemId, row.id);
+  const toggle = el("button", { type: "button", className: "comment-toggle" }, [
+    commentToggleLabel(expanded),
+  ]);
+  toggle.setAttribute("aria-expanded", String(expanded));
+  toggle.setAttribute("aria-controls", bodyId);
+  toggle.hidden = true;
+  toggle.addEventListener("click", () => {
+    const next = !isCommentExpanded(itemId, row.id);
+    setCommentExpanded(itemId, row.id, next);
+    text.classList.toggle("is-clamped", !next);
+    toggle.setAttribute("aria-expanded", String(next));
+    toggle.textContent = commentToggleLabel(next);
+  });
+  li.append(toggle);
+  return li;
+}
+
+/**
+ * Applies the clamp to each long comment in the open details, from measured
+ * heights. Runs synchronously right after the history is inserted (and again
+ * after a resize), before the next paint: every comment is first unclamped so
+ * its own clamped height never decides its state, then long ones take the
+ * clamp unless the session store holds them expanded.
+ */
+function measureComments() {
+  const toggles = bodyEl.querySelectorAll<HTMLButtonElement>(".comment-toggle");
+  if (!toggles.length) return;
+  for (const toggle of toggles) toggle.previousElementSibling?.classList.remove("is-clamped");
+  for (const toggle of toggles) {
+    const text = toggle.previousElementSibling;
+    if (!(text instanceof HTMLElement)) continue;
+    const style = getComputedStyle(text);
+    const declared = Number.parseFloat(style.lineHeight);
+    const fontSize = Number.parseFloat(style.fontSize);
+    const lineHeightPx =
+      Number.isFinite(declared) && declared > 0 ? declared : fontSize * FALLBACK_LINE_HEIGHT;
+    if (!commentIsLong(text.scrollHeight, lineHeightPx)) {
+      toggle.hidden = true;
+      continue;
+    }
+    toggle.hidden = false;
+    const expanded = toggle.getAttribute("aria-expanded") === "true";
+    text.classList.toggle("is-clamped", !expanded);
+  }
+}
+
+let resizeWired = false;
+let measureFrame: number | null = null;
+
+function scheduleMeasure() {
+  if (measureFrame !== null) return;
+  measureFrame = requestAnimationFrame(() => {
+    measureFrame = null;
+    measureComments();
+  });
+}
+
+/** Re-measures clamped comments on window resize, wired once the details first load. */
+function wireCommentResize() {
+  if (resizeWired) return;
+  resizeWired = true;
+  window.addEventListener("resize", scheduleMeasure);
+}
+
 function renderDetail(
   item: ItemDetail,
   onAnswered?: () => void,
@@ -395,18 +534,16 @@ function renderDetail(
   return parts;
 }
 
-/** The History section: every event newest first, comment attachments under their comment. */
+/**
+ * The History section: every event newest first, collapsible comments as built by
+ * historyRow, with a comment's attachments appended under it (after its toggle, so the
+ * toggle stays directly after the comment text it measures).
+ */
 function historySection(item: ItemDetail): HTMLElement | null {
   const history = historyRows(item.history);
   if (!history.length) return null;
   const rows = history.map((row) => {
-    const entry = el("li", { className: row.isComment ? "event is-comment" : "event" }, [
-      el("div", { className: "event-head" }, [
-        el("span", { className: "event-who" }, [row.who]),
-        time(row.at),
-      ]),
-      markdown("event-text", row.text),
-    ]);
+    const entry = historyRow(item.id, row);
     if (row.attachments.length) entry.append(renderAttachments(item.id, row.attachments));
     return entry;
   });
@@ -430,6 +567,9 @@ async function refreshHistory(id: string, onAnswered?: () => void) {
     if (existing && rebuilt) existing.replaceWith(rebuilt);
     else if (rebuilt) bodyEl.append(rebuilt);
     else existing?.remove();
+    // The rebuilt history carries fresh comment rows: clamp long ones like a full load.
+    measureComments();
+    wireCommentResize();
     titleEl.textContent = body.item.title;
   } catch {
     return;
@@ -450,6 +590,8 @@ async function load(
     if (current !== id) return;
     if (body?.ok) {
       bodyEl.replaceChildren(...renderDetail(body.item, onAnswered, onUncertain, onOpenItem));
+      measureComments();
+      wireCommentResize();
       titleEl.textContent = body.item.title;
       bodyEl.removeAttribute("aria-busy");
       return;
@@ -481,6 +623,7 @@ export function openDetail(
   onOpenItem?: (prerequisite: ResolvedDependency) => void,
 ) {
   setDetailLocked(false);
+  wireAttachInput();
   current = item.id;
   titleEl.textContent = item.title;
   bodyEl.setAttribute("aria-busy", "true");
