@@ -2317,6 +2317,48 @@ button {
   font-size: var(--text-meta);
 }
 
+/* When the fit pass (main.ts) finds the fixed fields still overflow with the note on
+   line one, the line becomes a two-row grid: fixed fields and the count stay fully
+   visible on row one (the name truncates), the note takes row two full width and
+   truncates there, separators step aside, and nothing clips past the card edge. */
+.card-worker.is-wrapped {
+  display: grid;
+  grid-template-columns: minmax(0, auto) auto auto auto;
+  grid-template-areas:
+    "name state time more"
+    "note note note note";
+  column-gap: var(--space-2);
+  row-gap: 0;
+}
+
+.card-worker.is-wrapped .worker-name {
+  min-width: 1.25rem;
+}
+
+.card-worker.is-wrapped .worker-sep {
+  display: none;
+}
+
+.card-worker.is-wrapped .worker-name {
+  grid-area: name;
+}
+
+.card-worker.is-wrapped .worker-state {
+  grid-area: state;
+}
+
+.card-worker.is-wrapped .worker-time {
+  grid-area: time;
+}
+
+.card-worker.is-wrapped .worker-more {
+  grid-area: more;
+}
+
+.card-worker.is-wrapped .worker-note {
+  grid-area: note;
+}
+
 /* Separators give up their spaces first under pressure; at roomy widths they read as before. */
 .card-worker .worker-sep {
   flex: 0 1 auto;
@@ -2368,13 +2410,10 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
-/* The count suffix yields before the note does under extreme squeeze; at ordinary
-   shapes (short name, no long note) it always shows in full. */
+/* The count always shows in full on line one; under squeeze the note wraps below it
+   (is-wrapped above) instead of the count truncating or clipping. */
 .card-worker .worker-more {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: none;
   white-space: nowrap;
   font-weight: 600;
 }

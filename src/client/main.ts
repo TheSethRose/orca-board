@@ -249,6 +249,7 @@ function renderWorkerLine(item: Item): HTMLElement | null {
   }
   if (worker.noteAt !== null) {
     const noteTime = document.createElement("time");
+    noteTime.className = "worker-time";
     setTime(noteTime, worker.noteAt);
     parts.push(sep(), noteTime);
   }
@@ -620,11 +621,27 @@ function renderColumns() {
     }
   }
   boardEl.setAttribute("aria-busy", "false");
+  fitWorkerLines();
   // A render during a drag may have moved the geometry: re-measure and re-mark the
   // slot from the current pointer position. The drop still commits the marked slot.
   if (columnDrag?.dragging) updateColumnInsertion(columnDrag, columnDrag.lastX, columnDrag.lastY);
   restoreFocus(spot, before);
 }
+
+/**
+ * Keeps every worker line inside its card: a line that still overflows after the note
+ * and name shrink (long state words, long times, the count suffix) wraps its note to a
+ * second line in the card instead of clipping fixed fields past the edge. Measured live
+ * on each render and resize; ordinary shapes never overflow and never wrap.
+ */
+function fitWorkerLines(): void {
+  for (const line of boardEl.querySelectorAll<HTMLElement>(".card-worker")) {
+    line.classList.remove("is-wrapped");
+    if (line.scrollWidth > line.clientWidth + 1) line.classList.add("is-wrapped");
+  }
+}
+
+window.addEventListener("resize", fitWorkerLines);
 
 function renderChip(name: string): HTMLElement {
   const toggle = document.createElement("ui-toggle");

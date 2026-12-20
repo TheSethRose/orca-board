@@ -167,6 +167,45 @@ const WORKER_PROGRESS_LIMIT = 10;
 /** How long one worker read may take before that read alone gives up. */
 const WORKER_FETCH_TIMEOUT_MS = 5_000;
 
+/**
+ * Completed enrichment kept by dispatch id, so a note that landed after the base payload
+ * was cached survives the short cache windows: the next real payload applies it
+ * synchronously at parse time (below) instead of repainting without it until the next
+ * worker read round-trip lands. Bounded by entry count, oldest first out.
+ */
+const retainedWorkers = new Map<string, WorkerSummary>();
+const RETAINED_WORKER_LIMIT = 1_000;
+
+function retainWorker(summary: WorkerSummary): void {
+  if (!summary.dispatchId) return;
+  retainedWorkers.delete(summary.dispatchId);
+  retainedWorkers.set(summary.dispatchId, { ...summary });
+  while (retainedWorkers.size > RETAINED_WORKER_LIMIT) {
+    const oldest = retainedWorkers.keys().next().value;
+    if (oldest === undefined) break;
+    retainedWorkers.delete(oldest);
+  }
+}
+
+/** Applies retained enrichment onto freshly parsed summaries with matching dispatch ids. */
+function applyRetainedWorkers(groups: WorkerSummary[][]): void {
+  for (const summary of groups.flat()) {
+    if (!summary.dispatchId) continue;
+    const kept = retainedWorkers.get(summary.dispatchId);
+    if (!kept) continue;
+    summary.agent = kept.agent;
+    summary.title = kept.title;
+    summary.state = kept.state;
+    summary.stateLabel = kept.stateLabel;
+    summary.note = kept.note;
+    summary.noteAt = kept.noteAt;
+    summary.reportSubject = kept.reportSubject;
+    summary.reportBody = kept.reportBody;
+    summary.reason = kept.reason;
+    summary.pr = kept.pr;
+  }
+}
+
 /** The one log format for worker reads: fixed stage and code only, never note or report text. */
 function logWorkerFailure(stage: "list" | "progress", error: unknown) {
   const code = error instanceof CliError && error.code ? error.code : "unavailable";
@@ -230,15 +269,15 @@ async function enrichWorkerSummaries(groups: WorkerSummary[][], bots: string[]):
       const summary = running[index] as WorkerSummary;
       if (progress.status === "fulfilled") {
         const shown = progress.value;
+        // Exact identity first: a reply naming any other dispatch (or none) writes
+        // nothing at all, note and status alike.
+        if (shown.dispatchId !== summary.dispatchId) return;
         if (shown.note !== null) summary.note = shown.note;
         if (shown.noteAt !== null) summary.noteAt = shown.noteAt;
         // A dispatch that settled since the list read shows its settled outcome, not
         // the stale running state the links carried.
         const settled = classifyWorkerState(shown.status);
-        if (
-          (settled === "failed" || settled === "finished") &&
-          (shown.dispatchId === null || shown.dispatchId === summary.dispatchId)
-        ) {
+        if (settled === "failed" || settled === "finished") {
           summary.state = settled;
           summary.stateLabel = WORKER_STATE_LABELS[settled];
           const reason = shown.lastFailure ?? shown.terminationReason;
@@ -251,6 +290,8 @@ async function enrichWorkerSummaries(groups: WorkerSummary[][], bots: string[]):
   } catch (error) {
     logWorkerFailure("list", error);
   }
+  // Whatever landed is kept for the next payload, across cache windows.
+  for (const summary of summaries) retainWorker(summary);
 }
 
 async function load(): Promise<ReadResult> {
@@ -264,12 +305,13 @@ async function load(): Promise<ReadResult> {
     return { ...base, items: [...items, ...fixtureCreated] };
   }
   const read = await fetchAllItems(run, { deadlineMs: READ_TIMEOUT_MS });
+  const groups = read.items.map((item) => item.workers ?? []);
+  // Retained enrichment from earlier cycles applies now, synchronously; the fresh
+  // enrichment below then updates the same summaries in place when it lands.
+  applyRetainedWorkers(groups);
   // Paint-first: serve the list read now; enrichment fills the same summary objects in
   // place when it lands, so the next poll shows it and this read never waits on it.
-  void enrichWorkerSummaries(
-    read.items.map((item) => item.workers ?? []),
-    [...new Set(read.items.map((item) => item.owner))],
-  );
+  void enrichWorkerSummaries(groups, [...new Set(read.items.map((item) => item.owner))]);
   return read;
 }
 
@@ -444,6 +486,7 @@ async function loadDetail(uid: string): Promise<ItemDetail> {
     return withFixtureUploads(uid, answered);
   }
   const detail = await fetchItemDetail(run, uid, { deadlineMs: TIMEOUT_MS });
+  applyRetainedWorkers([detail.workers ?? []]);
   // Paint-first, like the board list: serve the detail as read; enrichment fills the
   // same summary objects in place when it lands.
   void enrichWorkerSummaries([detail.workers ?? []], [detail.owner]);

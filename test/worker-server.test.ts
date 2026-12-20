@@ -87,7 +87,38 @@ beforeAll(async () => {
     updatedAt: 1_797_758_600_000,
     closedAt: null,
   };
-  await write("items-atlas.json", { ok: true, result: { items: [stubItem, failShowItem] } });
+  const namedItem = (uid: string, number: number, dispatchId: string) => ({
+    uid,
+    number,
+    owner: { botId: "bot_atlas", name: "atlas" },
+    assignee: { kind: "bot", botId: "bot_atlas", name: "atlas" },
+    title: `Stub ${uid} item`,
+    status: "in_progress",
+    links: [
+      {
+        ...dispatch,
+        ref: dispatchId,
+        latest: dispatchId,
+        title: "Stub named work",
+        agent: "opencode",
+      },
+    ],
+    lastActivityAt: 1_797_758_600_000,
+    createdAt: 1_797_750_000_000,
+    updatedAt: 1_797_758_600_000,
+    closedAt: null,
+  });
+  await write("items-atlas.json", {
+    ok: true,
+    result: {
+      items: [
+        stubItem,
+        failShowItem,
+        namedItem("itm_stub5", 5, "ctx_stub_mismatch"),
+        namedItem("itm_stub6", 6, "ctx_stub_noid"),
+      ],
+    },
+  });
   await write("items-nova.json", {
     ok: true,
     result: {
@@ -166,6 +197,39 @@ beforeAll(async () => {
       },
     },
   });
+  // Worker-show replies that must write nothing: one naming a different dispatch with
+  // a note attached, one failed reply carrying no dispatch id at all.
+  await write("progress-mismatch.json", {
+    ok: true,
+    result: {
+      dispatch: {
+        id: "ctx_other_dispatch",
+        status: "dispatched",
+        progressNote: "Wrong worker note",
+        progressUpdatedAt: "2026-12-20 09:23:07",
+        retryOfDispatchId: null,
+        followUpOf: null,
+        failureCount: 0,
+        lastFailure: null,
+        terminationReason: null,
+      },
+    },
+  });
+  await write("progress-noid.json", {
+    ok: true,
+    result: {
+      dispatch: {
+        status: "failed",
+        progressNote: null,
+        progressUpdatedAt: null,
+        retryOfDispatchId: null,
+        followUpOf: null,
+        failureCount: 1,
+        lastFailure: "Id-less failure reason",
+        terminationReason: null,
+      },
+    },
+  });
   await write("detail.json", {
     ok: true,
     result: {
@@ -186,7 +250,12 @@ dir=$(dirname "$0")
 printf '%s\\n' "$*" >> "$dir/calls.log"
 if [ "$1 $2" = "bot list" ]; then cat "$dir/bots.json"; exit 0; fi
 if [ "$1" = "orchestration" ]; then
-  case "$*" in *ctx_stub_failshow*) cat "$dir/progress-failed.json" ;; *) cat "$dir/progress.json" ;; esac
+  case "$*" in
+    *ctx_stub_failshow*) cat "$dir/progress-failed.json" ;;
+    *ctx_stub_mismatch*) cat "$dir/progress-mismatch.json" ;;
+    *ctx_stub_noid*) cat "$dir/progress-noid.json" ;;
+    *) cat "$dir/progress.json" ;;
+  esac
   exit 0
 fi
 if [ "$1 $2" = "bot work" ]; then
@@ -277,12 +346,25 @@ describe("worker data through the load cycle", () => {
       stateLabel: "Failed",
       reason: "Show-level failure reason",
     });
+    // Exact identity first: the mismatched reply's note and the ID-less failed reply
+    // changed nothing; both cards keep their link-derived running state.
+    expect(workerOf(settled, "itm_stub5")).toMatchObject({
+      dispatchId: "ctx_stub_mismatch",
+      state: "running",
+      note: null,
+    });
+    expect(workerOf(settled, "itm_stub6")).toMatchObject({
+      dispatchId: "ctx_stub_noid",
+      state: "running",
+      reason: null,
+    });
 
     // Reads inside the cache window make no new CLI calls beyond that one cycle.
     const lines = await callLines();
     expect(countCalls(lines, "bot work list --bot atlas")).toBe(1);
     expect(countCalls(lines, "bot work list --bot nova")).toBe(1);
-    expect(countCalls(lines, "orchestration worker-show")).toBe(2);
+    // Four running dispatches this cycle (run, failshow, mismatch, noid), capped.
+    expect(countCalls(lines, "orchestration worker-show")).toBe(4);
     expect(lines.some((line) => line.includes("ctx_stub_run"))).toBe(true);
   });
 
@@ -299,9 +381,16 @@ describe("worker data through the load cycle", () => {
       state: "running",
       note: "Stub progress note",
     });
-    const lines = await callLines();
-    // Board cycle (2 progress reads) plus this detail (1): one per running load, capped.
-    expect(countCalls(lines, "orchestration worker-show")).toBe(3);
+    // The detail enrichment fires behind the paint-first response; poll the call log
+    // until its progress read lands, then count the whole run.
+    let lines = await callLines();
+    const countDeadline = Date.now() + 5_000;
+    while (countCalls(lines, "orchestration worker-show") < 5 && Date.now() < countDeadline) {
+      await Bun.sleep(100);
+      lines = await callLines();
+    }
+    // Board cycle (4 progress reads) plus this detail (1): one per running load, capped.
+    expect(countCalls(lines, "orchestration worker-show")).toBe(5);
     expect(countCalls(lines, "bot work list --bot atlas")).toBe(2);
   });
 });

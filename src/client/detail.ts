@@ -312,13 +312,64 @@ function workerRow(item: ItemDetail, worker: WorkerSummary): HTMLElement {
 function workersSection(item: ItemDetail): HTMLElement | null {
   const workers = item.workers ?? [];
   if (!workers.length) return null;
-  return section("Workers", [
+  const built = section("Workers", [
     el(
       "ul",
       { className: "workers-list" },
       workers.map((worker) => workerRow(item, worker)),
     ),
   ]);
+  built.classList.add("workers-section");
+  return built;
+}
+
+/** True while a running worker could still gain its note from the background enrichment. */
+function workersPending(item: ItemDetail): boolean {
+  return (item.workers ?? []).some((worker) => worker.state === "running" && worker.note === null);
+}
+
+const WORKER_REFRESH_ATTEMPTS = 6;
+const WORKER_REFRESH_MS = 3_000;
+
+/**
+ * Re-reads the open item until its workers settle, swapping only the Workers section when
+ * the background enrichment lands (the same late-insertion shape as the messages column):
+ * existing nodes stay put, so scroll, answer drafts, and focus survive; focus inside the
+ * old section is put back on the matching control in the new one. Switching cards or
+ * closing the modal makes every later reply stale.
+ */
+async function refreshWorkersWhenLanded(id: string): Promise<void> {
+  for (let attempt = 0; attempt < WORKER_REFRESH_ATTEMPTS; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, WORKER_REFRESH_MS));
+    if (current !== id) return;
+    let item: ItemDetail | null = null;
+    try {
+      const response = await fetch(`/api/items/${encodeURIComponent(id)}`, { cache: "no-store" });
+      const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
+      if (body?.ok) item = body.item;
+    } catch {
+      item = null;
+    }
+    if (current !== id || item === null) return;
+    const existing = bodyEl.querySelector(".workers-section");
+    const rebuilt = workersSection(item);
+    if (existing && rebuilt) {
+      const active = document.activeElement as HTMLElement | null;
+      const focusInside = active !== null && existing.contains(active);
+      const buttons = existing.querySelectorAll("button");
+      const focusIndex = focusInside ? [...buttons].indexOf(active as HTMLButtonElement) : -1;
+      existing.replaceWith(rebuilt);
+      if (focusIndex >= 0) {
+        const next = rebuilt.querySelectorAll("button")[focusIndex];
+        next?.focus({ preventScroll: true });
+      }
+    } else if (rebuilt && !existing) {
+      bodyEl.append(rebuilt);
+    } else if (!rebuilt) {
+      existing?.remove();
+    }
+    if (!workersPending(item)) return;
+  }
 }
 
 function automationRunRow(run: AutomationDetail["runs"][number]): HTMLElement {
@@ -911,6 +962,9 @@ async function load(
           messagesForCard(all, subject, boardItems?.length ? boardItems : [subject]),
         );
       });
+      // Background worker enrichment lands after this paint; refresh the Workers
+      // section in place when it does, without touching drafts, scroll, or focus.
+      if (workersPending(body.item)) void refreshWorkersWhenLanded(id);
       return;
     }
     message = body?.error ?? `The board server answered ${response.status}.`;

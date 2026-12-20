@@ -181,6 +181,16 @@ describe("paint-first worker enrichment", () => {
       if (!landed) await Bun.sleep(150);
     }
     expect(landed).toBe(true);
+
+    // Past the 5s items cache window, the next poll's first payload already carries
+    // the landed note (retained enrichment), before the delayed re-read lands again.
+    const waitMs = 6_500 - (Date.now() - started);
+    if (waitMs > 0) await Bun.sleep(waitMs);
+    const afterWindow = JSON.parse((await get("/api/items")).body);
+    expect(
+      afterWindow.items.find((entry: { id: string }) => entry.id === "itm_stub1")?.workers?.[0]
+        ?.note,
+    ).toBe("Delayed stub note");
   }, 20_000);
 
   test("the detail payload arrives without waiting for a delayed worker read", async () => {
@@ -188,5 +198,19 @@ describe("paint-first worker enrichment", () => {
     const { item } = JSON.parse((await get("/api/items/itm_stub1")).body);
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(item.workers[0]).toMatchObject({ dispatchId: "ctx_stub_run", state: "running" });
+
+    // Enrichment lands on the cached detail; past the 3s detail cache window a fresh
+    // read still shows the landed note on its first response (retention).
+    const deadline = Date.now() + 10_000;
+    let landed = false;
+    while (Date.now() < deadline && !landed) {
+      const body = JSON.parse((await get("/api/items/itm_stub1")).body);
+      landed = body.item?.workers?.[0]?.note === "Delayed stub note";
+      if (!landed) await Bun.sleep(150);
+    }
+    expect(landed).toBe(true);
+    await Bun.sleep(3_500);
+    const fresh = JSON.parse((await get("/api/items/itm_stub1")).body);
+    expect(fresh.item.workers[0].note).toBe("Delayed stub note");
   }, 20_000);
 });
