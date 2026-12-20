@@ -7,12 +7,12 @@ export type SendAnswerResult =
   AnswerResponse | { ok: false; error: string; code: "busy" | "unreachable" };
 
 /**
- * Submissions in flight, keyed by item uid. The card and the modal share this one
- * lock: a submit whose trimmed text matches the in-flight submission joins it, and
- * a submit with different text gets a busy outcome instead of the first request's
- * success, so its draft stays put for a retry once sending finishes.
+ * The submission in flight per item, keyed by uid with its join key recorded:
+ * question id plus trimmed answer text. A matching submit joins the same POST; a
+ * submit for a different question or with different text gets a busy outcome
+ * instead of the in-flight request's result, so its draft stays put for a retry.
  */
-const inFlight = new Map<string, { answer: string; promise: Promise<SendAnswerResult> }>();
+const inFlight = new Map<string, { key: string; promise: Promise<SendAnswerResult> }>();
 
 async function postJson(
   fetchFn: typeof fetch,
@@ -40,9 +40,9 @@ async function postJson(
 }
 
 /**
- * Posts one answer to the board server, joining a matching submission already in
- * flight for the same item. On failure the server's plain error comes back; the
- * typed text is the caller's to keep, and it is never cleared here.
+ * Posts one answer to the board server, joining a matching submission (same item,
+ * same question, same trimmed text) already in flight. On failure the server's
+ * plain error comes back; the typed text is the caller's to keep.
  */
 export function sendAnswer(
   fetchFn: typeof fetch,
@@ -51,9 +51,10 @@ export function sendAnswer(
   questionId: string | null = null,
 ): Promise<SendAnswerResult> {
   const trimmed = answer.trim();
+  const key = `${questionId ?? ""}|${trimmed}`;
   const pending = inFlight.get(uid);
   if (pending) {
-    return pending.answer === trimmed
+    return pending.key === key
       ? pending.promise
       : Promise.resolve({
           ok: false,
@@ -69,7 +70,7 @@ export function sendAnswer(
   ).finally(() => {
     if (inFlight.get(uid)?.promise === promise) inFlight.delete(uid);
   });
-  inFlight.set(uid, { answer: trimmed, promise });
+  inFlight.set(uid, { key, promise });
   return promise;
 }
 
@@ -91,12 +92,13 @@ export function wakeAnswer(
 }
 
 /**
- * Per-item answer feedback, kept across board redraws keyed by uid: what the last
- * submission concluded, so the card and the modal can show it (including the wake
- * retry and an uncertain draft) even after a refresh redraws the card.
+ * Per-item answer feedback, kept across board redraws keyed by uid and bound to
+ * the question that produced it: what the last submission concluded, so the card
+ * and the modal can show it (including the wake retry and an uncertain draft)
+ * even after a refresh redraws the card or a stale read shows the old question.
  */
 export type AnswerFeedback =
-  | { kind: "sent" }
+  | { kind: "sent"; questionId: string | null }
   | {
       kind: "recorded_not_woken";
       answer: string;
@@ -113,20 +115,63 @@ export function answerFeedback(uid: string): AnswerFeedback | null {
   return feedbackByUid.get(uid) ?? null;
 }
 
-function setAnswerFeedback(uid: string, feedback: AnswerFeedback | null) {
+export function setAnswerFeedback(uid: string, feedback: AnswerFeedback | null) {
   if (feedback === null) feedbackByUid.delete(uid);
   else feedbackByUid.set(uid, feedback);
 }
 
+type NotWokenFeedback = Extract<AnswerFeedback, { kind: "recorded_not_woken" }>;
+type UncertainFeedback = Extract<AnswerFeedback, { kind: "uncertain" }>;
+
+/** What an answer area should show for an item given its stored feedback and question. */
+export type AnswerView =
+  | { kind: "sent" }
+  | { kind: "recorded_not_woken"; feedback: NotWokenFeedback }
+  | { kind: "uncertain"; feedback: UncertainFeedback }
+  | { kind: "controls"; draft: string | null; error: string | null }
+  | { kind: "none" };
+
+/**
+ * Decides the answer area for an item. Stored feedback for the latest submission
+ * wins over the controls, including over a stale pending question for the same
+ * question id; a genuinely new question (different id) supersedes old feedback
+ * and shows its controls. Uncertain feedback renders with or without a pending
+ * question, as a draft in the controls when the question is still pending.
+ */
+export function answerViewFor(uid: string, question: PendingQuestion | null): AnswerView {
+  const feedback = answerFeedback(uid);
+  if (!feedback) {
+    return question ? { kind: "controls", draft: null, error: null } : { kind: "none" };
+  }
+  const superseded =
+    question !== null &&
+    feedback.questionId !== null &&
+    question.id !== null &&
+    feedback.questionId !== question.id;
+  if (superseded) return { kind: "controls", draft: null, error: null };
+  if (feedback.kind === "sent") return { kind: "sent" };
+  if (feedback.kind === "recorded_not_woken") {
+    return { kind: "recorded_not_woken", feedback };
+  }
+  if (question === null) return { kind: "uncertain", feedback };
+  const sameQuestion =
+    feedback.questionId === null || question.id === null || feedback.questionId === question.id;
+  return {
+    kind: "controls",
+    draft: sameQuestion ? feedback.answer : null,
+    error: sameQuestion ? feedback.error : null,
+  };
+}
+
 /**
  * The answer area for one item: live controls when a question is pending, or the
- * stored feedback when there is none to answer (sent, or recorded but not woken,
- * with its Retry wake control). Choosing an option sends that option's text;
- * Submit sends the typed text. Every click stops here, so using the controls never
- * opens the card's details. While a submission is in flight `onSendingChange`
- * reports true (the modal uses it to block dismissal). An uncertain outcome stores
- * its draft and error so they reappear here; a busy outcome (a different text
- * already sending for this item) only shows its message and keeps the draft.
+ * stored feedback when there is none to answer (sent, recorded but not woken with
+ * its Retry wake control, or uncertain with its draft and error). Choosing an
+ * option sends that option's text; Submit sends the typed text. Every click stops
+ * here, so using the controls never opens the card's details. While a submission
+ * is in flight `onSendingChange` reports true (the modal uses it to block
+ * dismissal). A busy outcome (a different submission already sending for this
+ * item) only shows its message and keeps the draft.
  */
 export function renderAnswerControls(options: {
   itemId: string;
@@ -140,19 +185,18 @@ export function renderAnswerControls(options: {
   // Clicks anywhere in the answer area (the text box included) never open details.
   root.addEventListener("click", (event) => event.stopPropagation());
 
-  const feedback = answerFeedback(itemId);
-  if (feedback?.kind === "recorded_not_woken") {
-    renderNotWoken(feedback);
-    return root;
+  const view = answerViewFor(itemId, question);
+  if (view.kind === "controls" && answerFeedback(itemId) !== null) {
+    // A new question superseded the stored feedback; drop it so it cannot return.
+    const stored = answerFeedback(itemId) as AnswerFeedback;
+    if (stored.questionId !== null && question?.id && stored.questionId !== question.id) {
+      setAnswerFeedback(itemId, null);
+    }
   }
-  if (feedback?.kind === "sent" && question === null) {
-    renderSent();
-    return root;
-  }
-  if (question === null) return root;
-  // A pending question supersedes a stale sent note.
-  if (feedback?.kind === "sent") setAnswerFeedback(itemId, null);
-  renderControls(feedback?.kind === "uncertain" ? feedback : null);
+  if (view.kind === "sent") renderSent();
+  else if (view.kind === "recorded_not_woken") renderNotWoken(view.feedback);
+  else if (view.kind === "uncertain") renderUncertain(view.feedback);
+  else if (view.kind === "controls") renderControls(view.draft, view.error);
   return root;
 
   function renderSent() {
@@ -165,12 +209,21 @@ export function renderAnswerControls(options: {
   }
 
   function showSent() {
-    setAnswerFeedback(itemId, { kind: "sent" });
+    setAnswerFeedback(itemId, { kind: "sent", questionId: question?.id ?? null });
     renderSent();
     onSent();
   }
 
-  function renderNotWoken(current: Extract<AnswerFeedback, { kind: "recorded_not_woken" }>) {
+  function renderUncertain(feedback: UncertainFeedback) {
+    root.replaceChildren(
+      el("div", { className: "answer-uncertain" }, [
+        el("p", { className: "answer-error", role: "alert" }, [feedback.error]),
+        el("p", { className: "answer-uncertain-draft" }, [`Answer draft: ${feedback.answer}`]),
+      ]),
+    );
+  }
+
+  function renderNotWoken(current: NotWokenFeedback) {
     const retry = el(
       "button",
       { type: "button", className: "button-secondary answer-retry-wake" },
@@ -192,7 +245,7 @@ export function renderAnswerControls(options: {
       }
       if (result.ok) {
         // Still not woken: the server consumed the old receipt and issued a new one.
-        const next: AnswerFeedback = {
+        const next: NotWokenFeedback = {
           kind: "recorded_not_woken",
           answer: current.answer,
           questionId: current.questionId,
@@ -205,15 +258,14 @@ export function renderAnswerControls(options: {
         onSent();
         return;
       }
-      const retryable = result.code === "unreachable";
-      const next: AnswerFeedback = {
+      const next: NotWokenFeedback = {
         kind: "recorded_not_woken",
         answer: current.answer,
         questionId: current.questionId,
         receipt: current.receipt,
         // A consumed or expired receipt cannot be retried; a dead server can.
         error: result.error,
-        retryable,
+        retryable: result.code === "unreachable",
       };
       setAnswerFeedback(itemId, next);
       renderNotWoken(next);
@@ -230,7 +282,7 @@ export function renderAnswerControls(options: {
     );
   }
 
-  function renderControls(uncertain: Extract<AnswerFeedback, { kind: "uncertain" }> | null) {
+  function renderControls(draft: string | null, draftError: string | null) {
     const errorEl = el("p", { className: "answer-error", role: "alert" });
     errorEl.hidden = true;
     const input = el("input", {
@@ -240,15 +292,10 @@ export function renderAnswerControls(options: {
       autocomplete: "off",
     });
     input.setAttribute("aria-label", "Write an answer");
-    const draft = uncertain;
-    // An uncertain draft reappears only for the question it was typed against.
-    if (
-      draft &&
-      (draft.questionId === null || question?.id === null || draft.questionId === question?.id)
-    ) {
-      input.value = draft.answer;
+    if (draft !== null) {
+      input.value = draft;
       errorEl.hidden = false;
-      errorEl.textContent = draft.error;
+      errorEl.textContent = draftError ?? "";
     }
     const submitLabel = el("span", { className: "answer-submit-label" }, ["Submit"]);
     const submit = el("button", { type: "submit", className: "button-primary answer-submit" }, [
@@ -305,19 +352,16 @@ export function renderAnswerControls(options: {
         return;
       }
       if (result.ok) {
-        setAnswerFeedback(itemId, {
+        const next: NotWokenFeedback = {
           kind: "recorded_not_woken",
           answer,
           questionId: question?.id ?? null,
           receipt: result.receipt,
           error: null,
           retryable: true,
-        });
-        const current = answerFeedback(itemId) as Extract<
-          AnswerFeedback,
-          { kind: "recorded_not_woken" }
-        >;
-        renderNotWoken(current);
+        };
+        setAnswerFeedback(itemId, next);
+        renderNotWoken(next);
         onSent();
         return;
       }

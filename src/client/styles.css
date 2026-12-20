@@ -670,11 +670,24 @@ svg {
   font-weight: 600;
 }
 
-.answer-not-woken {
+.answer-not-woken,
+.answer-uncertain {
   display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.answer-not-woken {
+  flex-direction: row;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+}
+
+.answer-uncertain-draft {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 .answer-not-woken-text {

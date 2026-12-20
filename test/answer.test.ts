@@ -4,9 +4,15 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import detailFixture from "../fixtures/item-detail.json";
-import { AnswerFailedError, AnswerWakeError, answerItem, parseAnswerInput } from "../src/answer";
+import {
+  AnswerFailedError,
+  AnswerWakeError,
+  answerItem,
+  parseAnswerInput,
+  recordAnswer,
+} from "../src/answer";
 import { MAX_ANSWER_LENGTH, normalizeItem, parsePendingQuestion } from "../src/board";
-import { sendAnswer } from "../src/client/answer";
+import { answerViewFor, sendAnswer, setAnswerFeedback } from "../src/client/answer";
 import { parseItemDetail } from "../src/detail";
 import { CliError, type Runner } from "../src/orca";
 
@@ -349,6 +355,24 @@ describe("answerItem", () => {
     expect((error as AnswerWakeError).code).toBe("bad_reply");
   });
 
+  test("recordAnswer returns the recorded comment's event id from the write reply", async () => {
+    const { run, calls } = fakeRunner({
+      stdout: JSON.stringify({
+        ok: true,
+        result: {
+          item: { uid: "itm_ans" },
+          events: [
+            { id: "e1", kind: "commented" },
+            { id: "e2", kind: "commented" },
+          ],
+        },
+      }),
+    });
+    await expect(recordAnswer(run, target)).resolves.toBe("e2");
+    // The record step alone sends no wake mail.
+    expect(calls).toHaveLength(2);
+  });
+
   test("free text goes through the same inline record call as an option label", async () => {
     const { run, calls } = fakeRunner({ stdout: JSON.stringify({ ok: true, result: {} }) });
     await answerItem(run, { ...target, answer: "My own words here" });
@@ -451,6 +475,33 @@ describe("sendAnswer", () => {
     await expect(first).resolves.toEqual({ ok: true, state: "answered" });
   });
 
+  test("the same text under a second question id is not joined to the first submission", async () => {
+    seq++;
+    const uid = `itm_lock_${seq}`;
+    let release: ((v: Response) => void) | undefined;
+    let calls = 0;
+    const fetchFn = (async () => {
+      calls++;
+      return new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+    }) as unknown as typeof fetch;
+    const first = sendAnswer(fetchFn, uid, "Red", "e1");
+    const busy = await sendAnswer(fetchFn, uid, "Red", "e2");
+    expect(busy).toEqual({
+      ok: false,
+      error: "Wait for the answer to finish sending.",
+      code: "busy",
+    });
+    expect(calls).toBe(1);
+    release?.({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, state: "answered" }),
+    } as Response);
+    await expect(first).resolves.toEqual({ ok: true, state: "answered" });
+  });
+
   test("different items do not block each other", async () => {
     seq++;
     const { fetchFn, seen } = stubFetch({
@@ -500,6 +551,65 @@ describe("sendAnswer", () => {
       error: "The board server is not reachable. The answer was not sent.",
       code: "unreachable",
     });
+  });
+});
+
+describe("answerViewFor feedback decisions", () => {
+  const question = (id: string) => ({
+    id,
+    prompt: "Which colour?",
+    options: ["Red", "Blue"],
+  });
+
+  test("uncertain feedback renders with no pending question (timeout committed)", () => {
+    setAnswerFeedback("itm_view_a", {
+      kind: "uncertain",
+      answer: "Blue",
+      questionId: "e1",
+      error: "This answer may already have been recorded. Check the board before trying again.",
+    });
+    const view = answerViewFor("itm_view_a", null);
+    expect(view.kind).toBe("uncertain");
+    if (view.kind === "uncertain") {
+      expect(view.feedback.answer).toBe("Blue");
+      expect(view.feedback.error).toContain("may already have been recorded");
+    }
+  });
+
+  test("sent feedback wins over a stale read of the same question", () => {
+    setAnswerFeedback("itm_view_b", { kind: "sent", questionId: "e1" });
+    expect(answerViewFor("itm_view_b", question("e1")).kind).toBe("sent");
+  });
+
+  test("a new question id supersedes old sent feedback with controls", () => {
+    setAnswerFeedback("itm_view_c", { kind: "sent", questionId: "e1" });
+    const view = answerViewFor("itm_view_c", question("e2"));
+    expect(view).toEqual({ kind: "controls", draft: null, error: null });
+  });
+
+  test("uncertain draft reappears in controls for the same question only", () => {
+    setAnswerFeedback("itm_view_d", {
+      kind: "uncertain",
+      answer: "Blue",
+      questionId: "e1",
+      error: "may have been recorded",
+    });
+    expect(answerViewFor("itm_view_d", question("e1"))).toEqual({
+      kind: "controls",
+      draft: "Blue",
+      error: "may have been recorded",
+    });
+    expect(answerViewFor("itm_view_d", question("e2"))).toEqual({
+      kind: "controls",
+      draft: null,
+      error: null,
+    });
+    expect(answerViewFor("itm_view_d", null).kind).toBe("uncertain");
+  });
+
+  test("no feedback with no question renders nothing; with a question, controls", () => {
+    expect(answerViewFor("itm_view_none", null).kind).toBe("none");
+    expect(answerViewFor("itm_view_none", question("e1")).kind).toBe("controls");
   });
 });
 
@@ -748,7 +858,7 @@ async function writeStatefulOrca(
     wakeFailures?: number;
     slowFirstShowSec?: number;
     staleVersionReject?: boolean;
-    historyMode?: "lookalike-before" | "lookalike-other";
+    historyMode?: "lookalike-before" | "lookalike-other" | "specific" | "older-borrow";
   } = {},
 ): Promise<{ cli: string; argsFile: string; startedFile: string }> {
   const argsFile = join(dir, "orca-args.txt");
@@ -830,7 +940,38 @@ async function writeStatefulOrca(
             commentEvent("e4", "Blue", 1_700_000_001_500),
             statusEvent,
           ])
-        : null;
+        : opts.historyMode === "specific"
+          ? fakeDetail(item("in_progress", null, 5), [
+              askEvent,
+              commentEvent("e2", "Red", 1_700_000_001_000),
+              statusEvent,
+            ])
+          : null;
+  // An older question (e1) already answered with the same text, then a newer
+  // question (e9) pending: submitting for e9 must write normally, not borrow e1.
+  const borrowedDetail =
+    opts.historyMode === "older-borrow"
+      ? fakeDetail(item("needs_you", { ...colourQuestion, eventId: "e9" }, 5), [
+          askEvent,
+          commentEvent("e2", "Red", 1_700_000_001_000),
+          statusEvent,
+          {
+            id: "e9",
+            kind: "commented",
+            actor: { kind: "bot", botId: "bot_atlas" },
+            data: {
+              text: "Which colour?",
+              ask: {
+                context: "Colour pick",
+                questions: [
+                  { prompt: "Which colour?", options: [{ label: "Red" }, { label: "Blue" }] },
+                ],
+              },
+            },
+            at: 1_700_000_004_000,
+          },
+        ])
+      : null;
   const cli = join(dir, "fake-orca");
   await writeFile(
     cli,
@@ -877,7 +1018,7 @@ async function writeStatefulOrca(
             `      printf '{"ok":true,"result":{"item":%s,"events":[%s,{"id":"e2","kind":"commented","actor":{"kind":"bot","botId":"bot_atlas"},"data":{"text":"%s"},"at":1700000001000},{"id":"e3","kind":"status","actor":{"kind":"bot","botId":"bot_atlas"},"data":{"from":"needs_you","to":"in_progress"},"at":1700000002000}]}}' '${doneItem}' '${JSON.stringify(askEvent)}' "$ans"`,
             "      printf '\\n'",
             "    else",
-            `      printf '%s\\n' '${pendingDetail}'`,
+            `      printf '%s\\n' '${borrowedDetail ?? pendingDetail}'`,
             "    fi",
             "    ;;",
           ]),
@@ -1151,6 +1292,10 @@ describe("POST /api/items/:uid/answers with a stubbed orca executable", () => {
       const bogus = await postWake(board, "itm_ans", "bogus-receipt");
       expect(bogus.status).toBe(404);
       expect(wakeBlocks(await readFile(argsFile, "utf8"))).toHaveLength(1);
+      // The same receipt presented for a different item is rejected too.
+      const wrongItem = await postWake(board, "itm_prog", receipt);
+      expect(wrongItem.status).toBe(404);
+      expect(wakeBlocks(await readFile(argsFile, "utf8"))).toHaveLength(1);
       const woke = await postWake(board, "itm_ans", receipt);
       expect(woke.status).toBe(200);
       expect(JSON.parse(woke.body)).toEqual({ ok: true, state: "answered" });
@@ -1194,6 +1339,52 @@ describe("POST answers retries with a stateful stubbed orca", () => {
       text = await readFile(argsFile, "utf8");
       expect(setBlocks(text)).toHaveLength(1);
       expect(wakeBlocks(text)).toHaveLength(2);
+      // Already woken by this process: a further re-POST reports already-sent with
+      // no new receipt, no second write, and no second wake mail.
+      const again = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(again.status).toBe(200);
+      expect(JSON.parse(again.body)).toEqual({ ok: true, state: "answered" });
+      text = await readFile(argsFile, "utf8");
+      expect(setBlocks(text)).toHaveLength(1);
+      expect(wakeBlocks(text)).toHaveLength(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("history alone never mints a receipt: no ledger entry stays uncertain", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeStatefulOrca(dir, { historyMode: "specific" });
+      const board = await startBoard({ ORCA_CLI: cli });
+      // The specific recorded comment is right there in history, but this process
+      // made no attempt: no receipt, no wake, no write, uncertain again.
+      const retry = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(retry.status).toBe(502);
+      expect(JSON.parse(retry.body).code).toBe("uncertain");
+      const text = await readFile(argsFile, "utf8");
+      expect(setBlocks(text)).toHaveLength(0);
+      expect(wakeBlocks(text)).toHaveLength(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an older question's identical answer does not authorize or block the newer one", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeStatefulOrca(dir, { historyMode: "older-borrow" });
+      const board = await startBoard({ ORCA_CLI: cli });
+      // Question e9 is pending with the same answer text already used for e1:
+      // the e9 submission binds to e9 (version 5) and writes normally.
+      const answered = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e9" });
+      expect(answered.status).toBe(200);
+      expect(JSON.parse(answered.body)).toEqual({ ok: true, state: "answered" });
+      const text = await readFile(argsFile, "utf8");
+      expect(setBlocks(text)).toHaveLength(1);
+      expect(setBlocks(text)[0]).toContain("--expected-version");
+      expect(setBlocks(text)[0]).toContain("5");
+      expect(wakeBlocks(text)).toHaveLength(1);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

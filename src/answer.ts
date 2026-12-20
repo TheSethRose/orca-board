@@ -156,7 +156,8 @@ function commentEventIdOf(stdout: string): string | null {
     return result.commentEventId;
   }
   if (Array.isArray(result.events)) {
-    for (const event of result.events) {
+    // The write's own comment is the last commented event in any events list.
+    for (const event of [...result.events].reverse()) {
       if (
         isObject(event) &&
         event.kind === "commented" &&
@@ -171,22 +172,41 @@ function commentEventIdOf(stdout: string): string | null {
 }
 
 /**
- * Records an answer on a Needs-you item and wakes the owning bot.
- *
- * There is no supported CLI owner-answer operation: the CLI item handlers are only
- * add/set/comment/done/cancel/link/reassign/list/show, none binds an answer to a
- * question, and a clean-environment item write is refused outright. So the record
- * step is the closest supported write, run as the owning bot's home chat (the CLI
- * accepts item writes only from a bot's own chat, named by ORCA_AGENT_SESSION_ID;
- * the board has no bot session of its own), with the answer text passed inline as
- * `--comment=<text>` so dash-leading text stays data, version-checked with
- * `--expected-version` from the caller's fresh read so a moved question fails
- * instead of taking a stale answer. Exit zero counts as committed
- * even when stdout cannot be parsed; only an `ok:false` envelope at exit zero is a
- * definite failure. The wake step then mails the owning bot a handoff about its
- * item. A failed wake throws AnswerWakeError: the answer is already recorded.
+ * Records an answer on a Needs-you item and wakes the owning bot: recordAnswer,
+ * then the wake mail. A failed wake throws AnswerWakeError with the answer
+ * already recorded; the returned comment event id is then lost, so callers that
+ * need it for receipt binding use recordAnswer and wakeItemOwner directly.
  */
 export async function answerItem(
+  run: Runner,
+  input: {
+    uid: string;
+    owner: string;
+    number: number | null;
+    answer: string;
+    expectedVersion: number;
+  },
+): Promise<string | null> {
+  const commentEventId = await recordAnswer(run, input);
+  await wakeItemOwner(run, input);
+  return commentEventId;
+}
+
+/**
+ * The record step alone: records the answer, returns the recorded comment's event
+ * id when the CLI reply carries one (else null). There is no supported CLI
+ * owner-answer operation: the CLI item handlers are only
+ * add/set/comment/done/cancel/link/reassign/list/show, none binds an answer to a
+ * question, and a clean-environment item write is refused outright. So this is the
+ * closest supported write, run as the owning bot's home chat (the CLI accepts item
+ * writes only from a bot's own chat, named by ORCA_AGENT_SESSION_ID; the board has
+ * no bot session of its own), with the answer text passed inline as
+ * `--comment=<text>` so dash-leading text stays data, version-checked with
+ * `--expected-version` from the caller's fresh read so a moved question fails
+ * instead of taking a stale answer. Exit zero counts as committed even when stdout
+ * cannot be parsed; only an `ok:false` envelope at exit zero is a definite failure.
+ */
+export async function recordAnswer(
   run: Runner,
   input: {
     uid: string;
@@ -253,7 +273,6 @@ export async function answerItem(
       exitCode: 0,
     });
   }
-  await wakeItemOwner(run, input);
   return commentEventIdOf(recorded.stdout);
 }
 
