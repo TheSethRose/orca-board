@@ -721,7 +721,16 @@ function setRefreshBusy(busy: boolean) {
   refreshButtonEl.classList.toggle("is-busy", busy);
 }
 
+/** Whether the tab is hidden right now. Read live at each check, because a read in flight can span a hide. */
+function tabIsHidden() {
+  return document.visibilityState === "hidden";
+}
+
 async function refresh() {
+  // While hidden, no new read starts. A refresh asked for now (the timer, the
+  // refresh button, or a save callback) merges into the one refresh that runs
+  // when the tab becomes visible again, so it is queued rather than immediate.
+  if (tabIsHidden()) return;
   if (refreshing) {
     trailingRefresh = true;
     return;
@@ -765,7 +774,12 @@ async function refresh() {
     void refresh();
     return;
   }
-  timer = setTimeout(refresh, nextPollDelay(startedAt, Date.now(), POLL_MS));
+  // A read that was in flight when the tab hid may finish here, but it must not
+  // restart the periodic timer while hidden. Becoming visible runs one refresh
+  // and that refresh schedules the next timer as usual.
+  if (!tabIsHidden()) {
+    timer = setTimeout(refresh, nextPollDelay(startedAt, Date.now(), POLL_MS));
+  }
 }
 
 // Manual refresh uses the same path as the periodic timer. A click while a read is
@@ -783,6 +797,9 @@ refreshButtonEl.addEventListener("click", () => {
  * the next successful items refresh, which re-renders the counts against the new now.
  */
 async function loadMessages() {
+  // Messages ride the refresh cycle, so the same hidden rule applies: no new
+  // messages read starts while hidden, and the refresh on return reads then.
+  if (tabIsHidden()) return;
   const before = JSON.stringify(boardMessages);
   try {
     const response = await fetch("/api/messages", { cache: "no-store" });
@@ -1314,6 +1331,11 @@ filterEl.addEventListener("valuechange", (event) => {
 });
 
 document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    clearTimeout(timer);
+    timer = undefined;
+    return;
+  }
   if (document.visibilityState === "visible") refresh();
 });
 
