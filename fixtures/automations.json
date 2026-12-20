@@ -1,0 +1,76 @@
+{
+  "fake-2": {
+    "show": {
+      "ok": true,
+      "result": {
+        "automation": {
+          "id": "fake-2",
+          "name": "Daily copy check",
+          "enabled": true,
+          "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=30",
+          "nextRunAt": 1800050000000,
+          "lastRunAt": 1799990000000,
+          "timezone": "America/Chicago"
+        },
+        "owner": {}
+      }
+    },
+    "runs": {
+      "ok": true,
+      "result": {
+        "runs": [
+          {
+            "id": "run-fake-3",
+            "status": "failed",
+            "startedAt": 1799990000000,
+            "createdAt": 1799989999000,
+            "scheduledFor": 1799989800000,
+            "error": "Error: nothing to run at /fake/agent/path (fake launch text)",
+            "errorCode": "agentNeverStarted"
+          },
+          {
+            "id": "run-fake-2",
+            "status": "completed",
+            "startedAt": 1799903600000,
+            "createdAt": 1799903599000,
+            "scheduledFor": 1799903400000,
+            "error": null
+          },
+          {
+            "id": "run-fake-1",
+            "status": "completed",
+            "startedAt": 1799817200000,
+            "createdAt": 1799817199000,
+            "scheduledFor": 1799817000000,
+            "error": null
+          }
+        ],
+        "nextCursor": null
+      }
+    }
+  },
+  "fake-quiet": {
+    "show": {
+      "ok": true,
+      "result": {
+        "automation": {
+          "id": "fake-quiet",
+          "name": "Monthly tidy",
+          "enabled": true,
+          "rrule": "FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=7;BYMINUTE=0",
+          "nextRunAt": 1800462000000,
+          "lastRunAt": null,
+          "timezone": "America/Chicago"
+        },
+        "owner": {}
+      }
+    },
+    "runs": {
+      "ok": true,
+      "result": {
+        "runs": [],
+        "nextCursor": null
+      }
+    }
+  }
+}
