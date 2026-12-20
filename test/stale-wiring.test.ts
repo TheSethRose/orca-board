@@ -518,7 +518,9 @@ const detailPayload = {
 
 function bodyFor(url: string) {
   if (url === "/api/items") return itemsPayload;
-  if (url === "/api/items/itm_stale") return detailPayload;
+  // History paging on newer bases reads the first page with a limit query, so
+  // match the item read by prefix and serve this payload either way.
+  if (url.startsWith("/api/items/itm_stale")) return detailPayload;
   if (url === "/api/messages") return { ok: true, messages: [], fetchedAt: T0 };
   throw new Error("unexpected read " + url);
 }
@@ -649,7 +651,7 @@ try {
   check("stale rows", staleRowButtons.length, 1);
   (staleRowButtons[0] as FakeElement).dispatchEvent(click);
   await flush();
-  if (!fetchLog.includes("/api/items/itm_stale")) throw new Error("opening the row made no detail read: " + fetchLog.join(","));
+  if (!fetchLog.some((url) => url.startsWith("/api/items/itm_stale"))) throw new Error("opening the row made no detail read: " + fetchLog.join(","));
   check("detail open", detailEl.open, true);
   check("detail title", byId("detail-title").textContent, "Forgotten login work");
   console.log("STEP row-opens-details");
