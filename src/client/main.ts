@@ -12,6 +12,8 @@ import {
   type Item,
   type ItemsResponse,
   itemLabel,
+  moveColumnKey,
+  parseColumnOrder,
   parseDoneClear,
 } from "../board";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
@@ -20,13 +22,14 @@ import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { answerFeedback, renderAnswerControls } from "./answer";
 import { openDetail } from "./detail";
 import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
-import { ARROW_ICON, PR_ICON, STATUS_ICONS } from "./icons";
+import { ARROW_ICON, GRIP_ICON, PR_ICON, STATUS_ICONS } from "./icons";
 import { initNewCard } from "./new-card";
 
 const POLL_MS = 12_000;
 const BOTS_KEY = "orca-board:bots";
 const DONE_COLLAPSED_KEY = "orca-board:done-collapsed";
 const DONE_CLEARED_KEY = "orca-board:done-cleared";
+const COLUMN_ORDER_KEY = "orca-board:column-order";
 
 const boardEl = document.getElementById("board") as HTMLElement;
 const alertEl = document.getElementById("alert") as HTMLElement;
@@ -44,6 +47,24 @@ let shownBots = bots;
 
 /** The stored Clear state, or null when Done was never cleared (or storage is invalid). */
 let doneClear: DoneClearState | null = parseDoneClear(readLocal(DONE_CLEARED_KEY), Date.now());
+
+/** The user's column order, or null for the default order. Reading it never rewrites it. */
+let columnOrder: string[] | null = parseColumnOrder(readLocal(COLUMN_ORDER_KEY));
+
+/** A column drag in progress, from grip pointerdown until drop or cancel. */
+interface ColumnDrag {
+  key: string;
+  handle: HTMLElement;
+  section: HTMLElement;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  dragging: boolean;
+  /** Insertion place in the column list with the dragged column taken out, or null before the drag moves. */
+  insertIndex: number | null;
+}
+
+let columnDrag: ColumnDrag | null = null;
 
 function readLocal(key: string): string | null {
   try {
@@ -177,6 +198,20 @@ function restoreFocus(spot: FocusSpot | null, before: Element | null) {
   }
 }
 
+/** The grip handle at the start of a column header. It sits outside the Done toggle, so dragging it never collapses Done. */
+function renderDragHandle(key: ColumnKey, title: string): HTMLElement {
+  return el(
+    "button",
+    {
+      type: "button",
+      className: "column-drag",
+      dataset: { key },
+      ariaLabel: `Reorder ${title} column`,
+    },
+    [icon(GRIP_ICON, "drag-icon")],
+  );
+}
+
 /** Builds a column. Done gets a heading button that collapses its cards, and a Clear button. */
 function renderSection(key: ColumnKey, title: string): HTMLElement {
   const empty = el("div", { className: "empty" }, [
@@ -194,7 +229,10 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
   const cards = el("div", { className: "cards" });
   if (key !== "done") {
     return el("section", { className: "column", dataset: { key } }, [
-      el("h2", { className: "column-head", tabIndex: -1 }, headParts),
+      el("h2", { className: "column-head", tabIndex: -1 }, [
+        renderDragHandle(key, title),
+        ...headParts,
+      ]),
       cards,
       empty,
     ]);
@@ -226,6 +264,7 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
   });
   collapsible.append(
     el("h2", { className: "column-head", tabIndex: -1 }, [
+      renderDragHandle(key, title),
       el("ui-collapsible-trigger" as "div", { className: "column-toggle-wrap" }, [
         el("button", { type: "button", className: "column-toggle" }, headParts),
       ]),
@@ -244,8 +283,9 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
 function renderColumns() {
   const spot = focusSpot();
   const before = document.activeElement;
-  const board = buildBoard(items, { now: Date.now(), bots, doneClear });
+  const board = buildBoard(items, { now: Date.now(), bots, doneClear, columnOrder });
   renderChips(board.bots, board.selected);
+  const sections: HTMLElement[] = [];
   for (const column of board.columns) {
     let section = boardEl.querySelector<HTMLElement>(`section[data-key="${column.key}"]`);
     if (!section) {
@@ -278,6 +318,20 @@ function renderColumns() {
     });
     while (list.children.length > next.length) list.lastElementChild?.remove();
     (section.querySelector(".empty") as HTMLElement).hidden = next.length > 0;
+    sections.push(section);
+  }
+  // Put the sections in board order, moving only the ones out of place. A drag in
+  // progress keeps the DOM where it is, so a refresh cannot cancel or scramble it;
+  // the drop re-renders with the new order.
+  if (!columnDrag) {
+    let after: Element | null = null;
+    for (const section of sections) {
+      if ((after ? after.nextElementSibling : boardEl.firstElementChild) !== section) {
+        if (after) after.after(section);
+        else boardEl.prepend(section);
+      }
+      after = section;
+    }
   }
   boardEl.setAttribute("aria-busy", "false");
   restoreFocus(spot, before);
@@ -436,6 +490,173 @@ boardEl.addEventListener("click", (event) => {
     openDetail(item, COLUMNS.find((c) => c.key === item.status)?.title ?? item.status, () =>
       refresh(),
     );
+});
+
+function columnSections(): HTMLElement[] {
+  return [...boardEl.querySelectorAll<HTMLElement>("section.column")];
+}
+
+/** Saves a new column order and shows it at once. This is the only place the stored order is written. */
+function applyColumnOrder(next: string[]) {
+  columnOrder = next;
+  writeLocal(COLUMN_ORDER_KEY, JSON.stringify(next));
+  if (loadedAt !== null) renderColumns();
+}
+
+function clearDropIndicator() {
+  for (const node of boardEl.querySelectorAll(".column.drop-before, .column.drop-after")) {
+    node.classList.remove("drop-before", "drop-after");
+  }
+}
+
+/**
+ * Works out where a drag would land: the first other column whose midpoint is past the
+ * pointer, or the end. Also scrolls the board when the pointer pushes at its edge, which
+ * the narrow board needs because it scrolls sideways. The insertion bar marks the spot.
+ */
+function updateColumnInsertion(drag: ColumnDrag, clientX: number, clientY: number) {
+  const others = columnSections().filter((section) => section !== drag.section);
+  const first = others[0]?.getBoundingClientRect();
+  const vertical =
+    first !== undefined &&
+    others.some((section) => Math.abs(section.getBoundingClientRect().top - first.top) > 4);
+  if (vertical) {
+    if (clientY < 56) window.scrollBy(0, -24);
+    else if (clientY > window.innerHeight - 56) window.scrollBy(0, 24);
+  } else if (boardEl.scrollWidth > boardEl.clientWidth) {
+    const rect = boardEl.getBoundingClientRect();
+    if (clientX < rect.left + 56 && clientX >= rect.left) boardEl.scrollLeft -= 24;
+    else if (clientX > rect.right - 56 && clientX <= rect.right) boardEl.scrollLeft += 24;
+  }
+  let index = others.length;
+  for (let i = 0; i < others.length; i++) {
+    const section = others[i];
+    if (!section) continue;
+    const rect = section.getBoundingClientRect();
+    const midpoint = vertical ? rect.top + rect.height / 2 : rect.left + rect.width / 2;
+    if ((vertical ? clientY : clientX) < midpoint) {
+      index = i;
+      break;
+    }
+  }
+  drag.insertIndex = index;
+  clearDropIndicator();
+  const target = others[index] ?? others[others.length - 1];
+  target?.classList.add(index < others.length ? "drop-before" : "drop-after");
+}
+
+function endColumnDrag(drop: boolean) {
+  const drag = columnDrag;
+  if (!drag) return;
+  columnDrag = null;
+  clearDropIndicator();
+  boardEl.classList.remove("is-dragging-column");
+  drag.section.classList.remove("is-dragging");
+  try {
+    drag.handle.releasePointerCapture(drag.pointerId);
+  } catch {
+    // Capture was already released.
+  }
+  if (!drop || !drag.dragging || drag.insertIndex === null) return;
+  const keys = columnSections()
+    .map((section) => section.dataset.key ?? "")
+    .filter((key) => key !== "");
+  const ordered = moveColumnKey(keys, drag.key, drag.insertIndex);
+  if (ordered.join("\n") !== keys.join("\n")) applyColumnOrder(ordered);
+}
+
+// Dragging starts at the grip only. preventDefault keeps the drag from selecting text,
+// and stopping the event keeps it away from card opening and the Done toggle.
+boardEl.addEventListener("pointerdown", (event) => {
+  const handle = (event.target as HTMLElement).closest<HTMLElement>(".column-drag");
+  const section = handle?.closest<HTMLElement>("section.column");
+  const key = section?.dataset.key;
+  if (!handle || !section || !key) return;
+  event.preventDefault();
+  event.stopPropagation();
+  columnDrag = {
+    key,
+    handle,
+    section,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    dragging: false,
+    insertIndex: null,
+  };
+  try {
+    handle.setPointerCapture(event.pointerId);
+  } catch {
+    // The pointer already ended; window listeners below still track this drag.
+  }
+});
+
+window.addEventListener(
+  "pointermove",
+  (event) => {
+    const drag = columnDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (!drag.dragging && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4)
+      return;
+    if (!drag.dragging) {
+      drag.dragging = true;
+      boardEl.classList.add("is-dragging-column");
+      drag.section.classList.add("is-dragging");
+    }
+    event.preventDefault();
+    updateColumnInsertion(drag, event.clientX, event.clientY);
+  },
+  { passive: false },
+);
+
+window.addEventListener("pointerup", (event) => {
+  const drag = columnDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  if (drag.dragging) updateColumnInsertion(drag, event.clientX, event.clientY);
+  endColumnDrag(true);
+});
+
+window.addEventListener("pointercancel", (event) => {
+  if (columnDrag?.pointerId === event.pointerId) endColumnDrag(false);
+});
+
+// A grip click never reaches the Done toggle or a card.
+boardEl.addEventListener(
+  "click",
+  (event) => {
+    if ((event.target as HTMLElement).closest(".column-drag")) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  },
+  true,
+);
+
+// The grip is a button, so the keyboard moves its column one place at a time too.
+boardEl.addEventListener("keydown", (event) => {
+  const handle = (event.target as HTMLElement).closest<HTMLElement>(".column-drag");
+  const key = handle?.dataset.key;
+  if (!handle || !key) return;
+  const step =
+    event.key === "ArrowLeft" || event.key === "ArrowUp"
+      ? -1
+      : event.key === "ArrowRight" || event.key === "ArrowDown"
+        ? 1
+        : 0;
+  if (!step) return;
+  event.preventDefault();
+  const keys = columnSections()
+    .map((section) => section.dataset.key ?? "")
+    .filter((candidate) => candidate !== "");
+  const from = keys.indexOf(key);
+  if (from < 0) return;
+  const to = Math.max(0, Math.min(keys.length - 1, from + step));
+  if (to === from) return;
+  applyColumnOrder(moveColumnKey(keys, key, to));
+  columnSections()
+    .find((section) => section.dataset.key === key)
+    ?.querySelector<HTMLElement>(".column-drag")
+    ?.focus();
 });
 
 filterEl.addEventListener("valuechange", (event) => {

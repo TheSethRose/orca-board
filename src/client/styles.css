@@ -317,6 +317,63 @@ svg {
   margin-bottom: 0;
 }
 
+.column-drag {
+  all: unset;
+  box-sizing: border-box;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--ink-soft);
+  cursor: grab;
+  touch-action: none;
+}
+
+.column-drag:hover {
+  color: var(--ink);
+  background: color-mix(in oklch, var(--ink-soft) 14%, transparent);
+}
+
+.column-drag:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.column-drag:active {
+  cursor: grabbing;
+}
+
+.drag-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+}
+
+.column.is-dragging {
+  opacity: 0.45;
+}
+
+.column.drop-before {
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+.column.drop-after {
+  box-shadow: inset -3px 0 0 var(--primary);
+}
+
+.board.is-dragging-column {
+  user-select: none;
+  cursor: grabbing;
+}
+
+.board.is-dragging-column .column-drag {
+  cursor: grabbing;
+}
+
 .status-icon,
 .empty-icon {
   flex: none;
@@ -1058,6 +1115,13 @@ svg {
     min-width: 44px;
     min-height: 44px;
   }
+
+  .column-drag {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 @media (max-width: 760px) {
@@ -1086,6 +1150,14 @@ svg {
     grid-template-columns: minmax(0, 1fr);
     padding: var(--space-4);
     overflow-x: visible;
+  }
+
+  .column.drop-before {
+    box-shadow: inset 0 3px 0 var(--primary);
+  }
+
+  .column.drop-after {
+    box-shadow: inset 0 -3px 0 var(--primary);
   }
 }
 

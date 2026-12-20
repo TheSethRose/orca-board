@@ -238,6 +238,66 @@ export const COLUMNS: { key: ColumnKey; title: string }[] = [
   { key: "done", title: "Done" },
 ];
 
+/**
+ * Reads a saved column order: a JSON list of column ids. Nothing stored, malformed JSON, a
+ * non-list value, or any entry that is not a non-empty string reads as null, so the default
+ * order shows. A repeated id keeps its first place. Ids with no matching column stay in the
+ * list; ordering ignores them.
+ */
+export function parseColumnOrder(value: string | null): string[] | null {
+  if (!value) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(data)) return null;
+  const checked: string[] = [];
+  for (const entry of data) {
+    if (typeof entry !== "string" || entry.trim() === "") return null;
+    checked.push(entry.trim());
+  }
+  return [...new Set(checked)];
+}
+
+/**
+ * The display order for `defaultKeys` under a saved order: saved ids that match a current
+ * key come first in saved sequence, then every other current key in default order. Saved
+ * ids with no current key are ignored. Neither input is changed.
+ */
+export function orderedColumnKeys(
+  defaultKeys: readonly string[],
+  saved: readonly string[] | null,
+): string[] {
+  if (!saved?.length) return [...defaultKeys];
+  const available = new Set(defaultKeys);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const key of saved) {
+    if (!available.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  for (const key of defaultKeys) {
+    if (!seen.has(key)) out.push(key);
+  }
+  return out;
+}
+
+/**
+ * Moves `key` to `insertIndex` in the list with `key` taken out, clamped to either end,
+ * so index 0 is the front and the list length minus one is the end. An unknown `key`
+ * leaves the order unchanged.
+ */
+export function moveColumnKey(keys: readonly string[], key: string, insertIndex: number): string[] {
+  const without = keys.filter((candidate) => candidate !== key);
+  if (without.length === keys.length) return [...keys];
+  const at = Math.max(0, Math.min(Math.trunc(insertIndex) || 0, without.length));
+  without.splice(at, 0, key);
+  return without;
+}
+
 export const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** How far in the future a Done date may be before it counts as wrong. */
 export const CLOCK_SKEW_MS = 60_000;
@@ -332,7 +392,12 @@ export interface Board {
 
 export function buildBoard(
   items: Item[],
-  options: { now: number; bots?: readonly string[]; doneClear?: DoneClearState | null },
+  options: {
+    now: number;
+    bots?: readonly string[];
+    doneClear?: DoneClearState | null;
+    columnOrder?: readonly string[] | null;
+  },
 ): Board {
   const clear = options.doneClear
     ? checkedDoneClear(options.doneClear.at, options.doneClear.ids, options.now)
@@ -352,13 +417,25 @@ export function buildBoard(
   const bots = [...new Set(visible.map((item) => item.owner))].sort((a, b) => a.localeCompare(b));
   const selected = bots.filter((name) => options.bots?.includes(name));
   const shown = selected.length ? visible.filter((item) => selected.includes(item.owner)) : visible;
-  const columns = COLUMNS.map(({ key, title }) => ({
-    key,
-    title,
-    items: shown
-      .filter((item) => columnFor(item.status) === key)
-      .sort((a, b) => b.changedAt - a.changedAt),
-  }));
+  const byKey = new Map<ColumnKey, Column>(
+    COLUMNS.map(({ key, title }) => [
+      key,
+      {
+        key,
+        title,
+        items: shown
+          .filter((item) => columnFor(item.status) === key)
+          .sort((a, b) => b.changedAt - a.changedAt),
+      },
+    ]),
+  );
+  const columns = orderedColumnKeys(
+    COLUMNS.map((column) => column.key),
+    options.columnOrder ?? null,
+  ).flatMap((key) => {
+    const column = byKey.get(key as ColumnKey);
+    return column ? [column] : [];
+  });
   return { columns, bots, selected };
 }
 

@@ -4,6 +4,7 @@
 
 A kanban board of Orca bot items for your own machine. It shows what every bot is working on, in five columns: Needs you, In progress, Waiting, Planned and Done. It refreshes every 12 seconds, and you can add a card for Chief from the board itself.
 
+- Drag a column by the grip in its header to reorder the columns; the order is remembered in the browser.
 - Done shows items finished in the last 24 hours, by their close time, so a later comment does not bring an old item back. Canceled items are hidden. The button in the Done header collapses the column to its title and count, and the board remembers that choice in localStorage. Clear in the Done header hides the Done cards showing at that moment; cards finished after that still show, and the board remembers that moment in localStorage.
 - Each card shows the title, the owning bot's initials avatar and name, the item's ID next to the bot's name (the bot's name plus its item number, for example `Eng-Lead #16`), the assignee when it differs from the owner, the last change time, and the linked PR when there is one.
 - Click a card, or focus its title and press Enter or Space, to open its details: status, owner and the item's ID, assignee, done means, description, linked PRs and other links, and the history and comments, newest first. Close it with Esc, the close button or a click outside. The PR link on a card opens the PR instead.
