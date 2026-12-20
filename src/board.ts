@@ -26,12 +26,6 @@ export interface Item {
   createdAt: number;
   /** When the item was closed (moved to Done or Canceled), or null when the CLI gives no time. */
   closedAt: number | null;
-  /**
-   * Why the item finished, from the CLI item's `closeNote` field, or null when the
-   * reply carries none. Optional so older payloads and hand-built items read as no
-   * note: search shows the close time alone for those, never an invented reason.
-   */
-  closeNote?: string | null;
   pr: { number: number; url: string } | null;
   /** The bot's pending questions on a Needs-you item, each kept separate, or none. */
   questions: PendingQuestion[];
@@ -367,7 +361,6 @@ export function normalizeItem(raw: unknown): Item | null {
       validTime(raw.lastActivityAt) ?? validTime(raw.updatedAt) ?? validTime(raw.createdAt) ?? 0,
     createdAt: validTime(raw.createdAt) ?? 0,
     closedAt: validTime(raw.closedAt),
-    closeNote: str(raw.closeNote),
     pr: toPr(raw.links),
     questions: parsePendingQuestions(raw.question),
     wait: parseWait(raw.wait, raw.links),
@@ -733,7 +726,6 @@ export function chainOpenTarget(items: readonly Item[], prerequisite: ResolvedDe
     changedAt: 0,
     createdAt: 0,
     closedAt: null,
-    closeNote: null,
     pr: null,
     questions: [],
     wait: null,

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { buildBoard, type Item, parsePage } from "../src/board";
+import { buildBoard, type Item } from "../src/board";
+import { parseItemDetail } from "../src/detail";
 import { readFixture } from "../src/fixture";
 import { closeSummary, closeTimeOf, isFinished, searchItems } from "../src/search";
 
@@ -33,7 +34,6 @@ const oldDone = item({
   status: "done",
   changedAt: NOW - 12 * DAY,
   closedAt: NOW - 12 * DAY,
-  closeNote: "Shipped to production.",
 });
 const canceled = item({
   id: "itm_105",
@@ -42,7 +42,6 @@ const canceled = item({
   status: "canceled",
   changedAt: NOW - 2 * DAY,
   closedAt: NOW - 2 * DAY,
-  closeNote: "Replaced by the new flag cleanup.",
 });
 const openWork = item({
   id: "itm_101",
@@ -111,6 +110,13 @@ describe("search matching", () => {
     expect(searchItems(loaded, "no such words anywhere")).toEqual([]);
   });
 
+  test("a lone # with no digit yet finds nothing, and digits after it match again", () => {
+    expect(searchItems(loaded, "#")).toEqual([]);
+    expect(searchItems(loaded, " # ")).toEqual([]);
+    expect(ids("#106")).toEqual(["itm_106"]);
+    expect(ids("106")).toEqual(["itm_106"]);
+  });
+
   test("exact number matches sort first, then newest change first", () => {
     const titleHit = item({
       id: "itm_title",
@@ -152,9 +158,9 @@ describe("finished items outside the visible window", () => {
 
     const found = searchItems(items, "106")[0] as Item;
     expect(found.status).toBe("done");
-    expect(found.closeNote).toBe("Shipped to production.");
-    expect(closeSummary(found, NOW)).toContain("Closed");
-    expect(closeSummary(found, NOW)).toContain("Shipped to production.");
+    // The row shows only evidenced closure data: the finish time from closedAt.
+    // No close note is read from the list reply, so none is promised here.
+    expect(closeSummary(found, NOW)).toBe("Closed 12d ago");
   });
 
   test("searching leaves the board the window and a Done clear produce unchanged", async () => {
@@ -171,37 +177,25 @@ describe("finished items outside the visible window", () => {
   });
 });
 
-describe("close reason and time", () => {
-  test("a finished item reads Closed, its close time, and its reason", () => {
+describe("evidenced close data in results", () => {
+  test("a finished item with a finish time reads Closed plus that time only", () => {
     expect(isFinished(oldDone)).toBe(true);
     expect(isFinished(canceled)).toBe(true);
     expect(isFinished(openWork)).toBe(false);
     expect(closeTimeOf(oldDone)).toBe(NOW - 12 * DAY);
-    expect(closeSummary(oldDone, NOW)).toBe("Closed 12d ago · Shipped to production.");
-    expect(closeSummary(canceled, NOW)).toBe("Closed 2d ago · Replaced by the new flag cleanup.");
+    expect(closeSummary(oldDone, NOW)).toBe("Closed 12d ago");
+    expect(closeSummary(canceled, NOW)).toBe("Closed 2d ago");
   });
 
-  test("a finished item with no close note shows the close time alone", () => {
-    const noNote = item({
-      id: "itm_nonote",
-      status: "done",
-      closedAt: NOW - DAY,
-      changedAt: NOW - DAY,
-      closeNote: null,
-    });
-    expect(closeSummary(noNote, NOW)).toBe("Closed 1d ago");
-  });
-
-  test("a finished item with no finish time falls back to its last change", () => {
+  test("a finished item with no finish time never labels its last activity as a close time", () => {
     const noFinish = item({
       id: "itm_nofinish",
       status: "canceled",
       closedAt: null,
       changedAt: NOW - 3 * DAY,
-      closeNote: "No longer needed.",
     });
-    expect(closeTimeOf(noFinish)).toBe(NOW - 3 * DAY);
-    expect(closeSummary(noFinish, NOW)).toBe("Closed 3d ago · No longer needed.");
+    expect(closeTimeOf(noFinish)).toBeNull();
+    expect(closeSummary(noFinish, NOW)).toBeNull();
   });
 
   test("an open item has no close line", () => {
@@ -209,8 +203,8 @@ describe("close reason and time", () => {
     expect(closeTimeOf(openWork)).toBeNull();
   });
 
-  test("the close note is read from the CLI item shape and bad values read as none", () => {
-    const raw = {
+  test("the close note is read from the detail reply shape, and bad values read as none", () => {
+    const rawItem = {
       uid: "itm_a1",
       number: 1,
       owner: { botId: "bot_1", name: "atlas" },
@@ -220,8 +214,9 @@ describe("close reason and time", () => {
       updatedAt: 1_000,
     };
     const noteOf = (closeNote: unknown) =>
-      parsePage(JSON.stringify({ ok: true, result: { items: [{ ...raw, closeNote }] } })).items[0]
-        ?.closeNote;
+      parseItemDetail(
+        JSON.stringify({ ok: true, result: { item: { ...rawItem, closeNote }, events: [] } }),
+      ).closeNote;
     expect(noteOf("Shipped.")).toBe("Shipped.");
     expect(noteOf(null)).toBeNull();
     expect(noteOf(undefined)).toBeNull();

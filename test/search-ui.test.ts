@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Item } from "../src/board";
 import { initSearch } from "../src/client/search";
-import { SEARCH_EMPTY_HINT, SEARCH_NO_MATCH } from "../src/search";
+import { SEARCH_EMPTY_HINT, SEARCH_INCOMPLETE_NUMBER, SEARCH_NO_MATCH } from "../src/search";
 import { clickEvent, FakeDocument, type FakeElement, findByClass } from "./fake-dom";
 
 const NOW = Date.now();
@@ -34,7 +34,6 @@ const oldDone = item({
   status: "done",
   changedAt: NOW - 12 * DAY,
   closedAt: NOW - 12 * DAY,
-  closeNote: "Shipped to production.",
 });
 
 interface World {
@@ -78,7 +77,7 @@ function rowButtons(world: World): FakeElement[] {
 }
 
 describe("header search panel", () => {
-  test("results show title, bot, number, status, and the close reason and time for a finished item", () => {
+  test("results show title, bot, number, status, and only the evidenced close time for a finished item", () => {
     const world = makeWorld();
     const opened: Item[] = [];
     initSearch({ getItems: () => [oldDone], openItem: (i) => opened.push(i) });
@@ -90,8 +89,8 @@ describe("header search panel", () => {
     expect(rowText).toContain("atlas");
     expect(rowText).toContain("atlas #106");
     expect(rowText).toContain("Done");
-    expect(rowText).toContain("Closed");
-    expect(rowText).toContain("Shipped to production.");
+    expect(rowText).toContain("Closed 12d ago");
+    expect(rowText).not.toContain("Shipped to production.");
     expect(opened).toEqual([]);
   });
 
@@ -105,6 +104,10 @@ describe("header search panel", () => {
     type(world, "zzz no match");
     expect(world.state.hidden).toBe(false);
     expect(world.state.textContent).toBe(SEARCH_NO_MATCH);
+    expect(rowButtons(world)).toHaveLength(0);
+    type(world, "#");
+    expect(world.state.hidden).toBe(false);
+    expect(world.state.textContent).toBe(SEARCH_INCOMPLETE_NUMBER);
     expect(rowButtons(world)).toHaveLength(0);
   });
 
@@ -169,14 +172,45 @@ describe("header search panel", () => {
         status: "canceled",
         changedAt: NOW - DAY,
         closedAt: NOW - DAY,
-        closeNote: "Dropped.",
       }),
     ];
     view.update();
     expect(rowButtons(world)).toHaveLength(2);
     const focused = (world.doc as unknown as { activeElement: FakeElement | null }).activeElement;
     expect(focused?.dataset.id).toBe("itm_106");
-    expect(findByClass(world.list, "search-closed")?.textContent).toContain("Dropped.");
+    expect(findByClass(world.list, "search-closed")?.textContent).toBe("Closed 1d ago");
+  });
+
+  test("a press inside the open details leaves the panel open, and closing details returns focus to the row", () => {
+    const world = makeWorld();
+    const opened: Item[] = [];
+    initSearch({ getItems: () => [oldDone], openItem: (i) => opened.push(i) });
+    type(world, "106");
+    expect(world.panel.hidden).toBe(false);
+    const button = rowButtons(world)[0] as FakeElement;
+    button.dispatchEvent(clickEvent());
+    expect(opened.map((i) => i.id)).toEqual(["itm_106"]);
+    // Simulate the details dialog now being open, with a press landing inside it.
+    (world.detail as FakeElement & { open: boolean }).open = true;
+    const insideDetail = world.doc.createElement("p") as FakeElement;
+    world.detail.append(insideDetail);
+    world.doc.dispatchEvent({ type: "pointerdown", target: insideDetail });
+    expect(world.panel.hidden).toBe(false);
+    world.detail.dispatchEvent({
+      type: "openchangecomplete",
+      detail: { value: true },
+    });
+    world.doc.dispatchEvent({ type: "pointerdown", target: insideDetail });
+    expect(world.panel.hidden).toBe(false);
+    (world.detail as FakeElement & { open: boolean }).open = false;
+    world.detail.dispatchEvent({
+      type: "openchangecomplete",
+      detail: { value: false },
+    });
+    const focused = (world.doc as unknown as { activeElement: FakeElement | null }).activeElement;
+    expect(focused?.dataset.id).toBe("itm_106");
+    expect(world.panel.hidden).toBe(false);
+    expect(world.input.value).toBe("106");
   });
 
   test("missing search elements give a no-op handle instead of throwing", () => {

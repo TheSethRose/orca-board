@@ -2617,3 +2617,11 @@ button {
     min-height: var(--control-height-coarse);
   }
 }
+
+/* The close note a finished item carries in its details. */
+.detail-close-note {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}

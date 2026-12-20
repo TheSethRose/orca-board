@@ -156,6 +156,7 @@ describe("parseItemDetail with partial data", () => {
       owner: "unknown",
       assignee: null,
       changedAt: null,
+      closeNote: null,
       doneMeans: null,
       description: null,
       dependencies: {

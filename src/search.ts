@@ -6,40 +6,38 @@ export const SEARCH_EMPTY_HINT = "Type a title word, item number, bot name, or P
 /** Shown in the search panel when a typed query matches nothing. */
 export const SEARCH_NO_MATCH = "No items match that search.";
 
+/** Shown in the search panel for a lone `#`, before any digit follows it. */
+export const SEARCH_INCOMPLETE_NUMBER = "Keep typing the number.";
+
 /** Whether the item has finished: Done or Canceled, the statuses the board columns never keep showing forever. */
 export function isFinished(item: Pick<Item, "status">): boolean {
   return item.status === "done" || item.status === "canceled";
 }
 
 /**
- * When a finished item closed: its `closedAt` finish time, falling back to its
- * last change time when the CLI gave no finish time (the same fallback the
- * 24-hour Done window uses). Null for open items and for items with no usable
- * time at all.
+ * When a finished item closed, from its `closedAt` finish time only. The last
+ * activity time is never used here: it is not a close time, so a finished item
+ * with no `closedAt` has no evidenced close time. Null for open items and for
+ * finished items with no usable finish time.
  */
-export function closeTimeOf(item: Pick<Item, "status" | "closedAt" | "changedAt">): number | null {
+export function closeTimeOf(item: Pick<Item, "status" | "closedAt">): number | null {
   if (!isFinished(item)) return null;
-  return validTime(item.closedAt) ?? validTime(item.changedAt);
+  return validTime(item.closedAt);
 }
 
 /**
  * The close line a search result shows for a finished item, like
- * "Closed 3d ago · Shipped to production.", or null for an open item. The
- * reason is the item's close note when the loaded data carries one; with no
- * note the line is the close time alone, so a missing reason never reads as
- * an invented one.
+ * "Closed 3d ago", or null when no close time is evidenced in the loaded
+ * data. Only the finish time belongs in a row; the close note is read from
+ * the item details on open, where the detail reply carries it.
  */
 export function closeSummary(
-  item: Pick<Item, "status" | "closedAt" | "changedAt" | "closeNote">,
+  item: Pick<Item, "status" | "closedAt">,
   now: number = Date.now(),
 ): string | null {
   if (!isFinished(item)) return null;
-  const reason = item.closeNote?.trim() ? item.closeNote.trim() : null;
   const at = closeTimeOf(item);
-  const when = at === null ? null : relativeTime(at, now);
-  if (when !== null && reason !== null) return `Closed ${when} · ${reason}`;
-  if (when !== null) return `Closed ${when}`;
-  return reason !== null ? `Closed · ${reason}` : "Closed";
+  return at === null ? null : `Closed ${relativeTime(at, now)}`;
 }
 
 const BARE_NUMBER = /^#?\s*(\d+)$/;
@@ -75,12 +73,14 @@ function numberMatches(item: Item, exact: { number: number; prOnly: boolean }): 
  * The list is the board's full loaded list, before the bot filter, hidden
  * bots or columns, the 24-hour Done window, or a Done clear hide anything, so
  * finished work is found wherever the board stopped showing it. Exact number
- * matches come first, then newest change first. An empty query matches
- * nothing.
+ * matches come first, then newest change first. An empty query, and a lone
+ * "#" with no digit yet, match nothing.
  */
 export function searchItems(items: readonly Item[], query: string): Item[] {
   const text = query.trim();
   if (!text) return [];
+  // A lone "#" is a number still being typed, never a search that matches all.
+  if (text === "#") return [];
   const lower = text.toLowerCase();
   const exact = exactNumber(text);
   const seen = new Set<string>();

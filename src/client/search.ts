@@ -1,5 +1,11 @@
 import { type Item, itemLabel, statusDisplayLabel } from "../board";
-import { closeSummary, SEARCH_EMPTY_HINT, SEARCH_NO_MATCH, searchItems } from "../search";
+import {
+  closeSummary,
+  SEARCH_EMPTY_HINT,
+  SEARCH_INCOMPLETE_NUMBER,
+  SEARCH_NO_MATCH,
+  searchItems,
+} from "../search";
 import { el, renderAvatar, setTime } from "./dom";
 
 type DialogEl = HTMLElement & { open?: boolean };
@@ -55,7 +61,7 @@ export function initSearch(config: SearchConfig): { update: () => void } {
   function closePanel(returnFocus: boolean) {
     if (searchPanel.hidden) return;
     searchPanel.hidden = true;
-    if (returnFocus) searchInput.focus();
+    if (returnFocus) searchInput.focus({ preventScroll: true });
   }
 
   function render() {
@@ -72,6 +78,12 @@ export function initSearch(config: SearchConfig): { update: () => void } {
       searchList.replaceChildren();
       return;
     }
+    if (query.trim() === "#") {
+      searchState.hidden = false;
+      searchState.textContent = SEARCH_INCOMPLETE_NUMBER;
+      searchList.replaceChildren();
+      return;
+    }
     if (!matches.length) {
       searchState.hidden = false;
       searchState.textContent = SEARCH_NO_MATCH;
@@ -83,8 +95,8 @@ export function initSearch(config: SearchConfig): { update: () => void } {
     searchList.replaceChildren(...matches.map(row));
     if (focusedId) {
       const button = rowButton(focusedId);
-      if (button) button.focus();
-      else searchInput.focus();
+      if (button) button.focus({ preventScroll: true });
+      else searchInput.focus({ preventScroll: true });
     }
   }
 
@@ -149,19 +161,24 @@ export function initSearch(config: SearchConfig): { update: () => void } {
       if (!isOpen()) return;
       const target = event.target as Node;
       if (searchPanel.contains(target) || searchInput.contains(target)) return;
+      // A press inside the open details belongs to the details, not to the
+      // panel: the panel stays open while its result is being read there.
+      if (detailOpen || detailEl?.open === true) return;
+      if (detailEl?.contains(target) === true) return;
       closePanel(false);
     },
     true,
   );
   // Closing the details returns here, to the row that opened them, never to a
-  // board card that may not exist for finished work.
+  // board card that may not exist for finished work. The focus restore never
+  // scrolls: the board behind the panel stays where it was.
   detailEl?.addEventListener("openchangecomplete", (event) => {
     detailOpen = (event as CustomEvent<{ value: boolean }>).detail.value;
     if (detailOpen || !isOpen()) return;
     const id = lastOpenedId;
     const button = id ? rowButton(id) : null;
-    if (button) button.focus();
-    else searchInput.focus();
+    if (button) button.focus({ preventScroll: true });
+    else searchInput.focus({ preventScroll: true });
   });
 
   return {
