@@ -35,13 +35,13 @@ import {
   waitingOnLabels,
   waitState,
 } from "../board";
-import { restoredBoardState } from "../decisions";
+import { readOnlyDetail, restoredBoardState } from "../decisions";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { answerFeedback, renderAnswerControls } from "./answer";
 import { initDecisions } from "./decisions";
-import { openDetail } from "./detail";
+import { openDetail, openDetailReadOnly } from "./detail";
 import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
 import {
   ARROW_ICON,
@@ -550,7 +550,12 @@ function renderColumns() {
   // slot from the current pointer position. The drop still commits the marked slot.
   if (columnDrag?.dragging) updateColumnInsertion(columnDrag, columnDrag.lastX, columnDrag.lastY);
   restoreFocus(spot, before);
-  decisionsView?.update();
+  // Decisions is optional: its update runs last and can never break this render.
+  try {
+    decisionsView?.update();
+  } catch {
+    // The view itself also guards its update; this keeps the board rendering regardless.
+  }
 }
 
 function renderChip(name: string): HTMLElement {
@@ -1139,39 +1144,56 @@ initNewCard(
   () => refresh(),
 );
 
-decisionsView = initDecisions({
-  getItems: () => items,
-  boardEl,
-  openItem: (item) =>
-    openDetail(item, statusDisplayLabel(item.status), () => refresh(), openPrerequisite),
-  captureState: () => ({
-    bots: [...bots],
-    columnSettings,
-    boardScrollLeft: boardEl.scrollLeft,
-    boardScrollTop: boardEl.scrollTop,
-    windowScrollY: window.scrollY,
-    focusedCardId:
-      (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".card")?.dataset.id ??
-      null,
-  }),
-  applyState: (snapshot) => {
-    const restored = restoredBoardState(snapshot);
-    bots = restored.bots;
-    shownBots = restored.bots;
-    columnSettings = restored.columnSettings;
-    if (loadedAt !== null) renderColumns();
-    boardEl.scrollLeft = restored.boardScrollLeft;
-    boardEl.scrollTop = restored.boardScrollTop;
-    window.scrollTo(0, restored.windowScrollY);
-    if (restored.focusedCardId) {
-      boardEl
-        .querySelector<HTMLElement>(
-          `.card[data-id="${CSS.escape(restored.focusedCardId)}"] button.card-open`,
-        )
-        ?.focus();
-    }
-  },
-});
+// Decisions is an optional add-on view: a failure to start it leaves the board working without it.
+try {
+  decisionsView = initDecisions({
+    getItems: () => items,
+    boardEl,
+    openItem: (item) => openDetailReadOnly(readOnlyDetail(item, items)),
+    setControlsDisabled: (disabled) => {
+      filterEl.toggleAttribute("disabled", disabled);
+      for (const chip of filterEl.querySelectorAll<HTMLButtonElement>("button")) {
+        chip.disabled = disabled;
+      }
+      columnsButtonEl.disabled = disabled;
+      hideBotsButtonEl.disabled = disabled;
+      if (disabled) {
+        for (const picker of pickers) picker.close(false);
+      }
+    },
+    captureState: () => ({
+      bots: [...bots],
+      columnSettings,
+      boardScrollLeft: boardEl.scrollLeft,
+      boardScrollTop: boardEl.scrollTop,
+      windowScrollY: window.scrollY,
+      focusedCardId:
+        (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".card")?.dataset.id ??
+        null,
+    }),
+    applyState: (snapshot) => {
+      const restored = restoredBoardState(snapshot);
+      bots = restored.bots;
+      shownBots = restored.bots;
+      columnSettings = restored.columnSettings;
+      if (loadedAt !== null) renderColumns();
+      boardEl.scrollLeft = restored.boardScrollLeft;
+      boardEl.scrollTop = restored.boardScrollTop;
+      window.scrollTo(0, restored.windowScrollY);
+      if (restored.focusedCardId) {
+        boardEl
+          .querySelector<HTMLElement>(
+            `.card[data-id="${CSS.escape(restored.focusedCardId)}"] button.card-open`,
+          )
+          ?.focus();
+      }
+    },
+  });
+} catch (error) {
+  console.error(
+    `[orca-board] decisions view unavailable: ${error instanceof Error ? error.message : String(error)}`,
+  );
+}
 
 await customElements.whenDefined("ui-toggle-group");
 filterEl.value = bots.length ? [] : [ALL_BOTS];

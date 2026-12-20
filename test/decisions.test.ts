@@ -2,8 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { buildBoard, type Item, mergePages, parsePage } from "../src/board";
 import {
   decisionReasonLabel,
+  focusFallbackId,
   globalDecisionCount,
   globalDecisions,
+  isYours,
+  readOnlyDetail,
   restoredBoardState,
   snapshotBoardState,
 } from "../src/decisions";
@@ -19,12 +22,18 @@ const item = (overrides: Partial<Item>): Item => ({
   description: null,
   snoozedUntil: null,
   changedAt: 1_000,
+  // No creation time by default: ordering falls back to last change.
   closedAt: null,
   pr: null,
   question: null,
   wait: null,
   ...overrides,
+  assigneeKind: overrides.assigneeKind ?? null,
+  createdAt: overrides.createdAt ?? 0,
 });
+
+const yours = (overrides: Partial<Item>): Item =>
+  item({ assignee: "You", assigneeKind: "owner", ...overrides });
 
 describe("global count", () => {
   test("counts a Needs you item from a bot the filter hid", () => {
@@ -42,9 +51,15 @@ describe("global count", () => {
 
   test("counts an open item assigned to you", () => {
     const items = [
-      item({ id: "itm_yours_planned", status: "planned", assignee: "You" }),
-      item({ id: "itm_yours_waiting", status: "waiting", assignee: "You", changedAt: 2_000 }),
-      item({ id: "itm_bots", status: "planned", assignee: "nova", changedAt: 3_000 }),
+      yours({ id: "itm_yours_planned", status: "planned" }),
+      yours({ id: "itm_yours_waiting", status: "waiting", changedAt: 2_000 }),
+      item({
+        id: "itm_bots",
+        status: "planned",
+        assignee: "nova",
+        assigneeKind: "bot",
+        changedAt: 3_000,
+      }),
       item({ id: "itm_unassigned", status: "in_progress", changedAt: 4_000 }),
     ];
     expect(globalDecisions(items).map((e) => e.item.id)).toEqual([
@@ -54,8 +69,65 @@ describe("global count", () => {
     expect(globalDecisionCount(items)).toBe(2);
   });
 
+  test("a bot assignee named You is excluded and unlabelled", () => {
+    const botNamedYou = item({
+      id: "itm_bot_you",
+      status: "planned",
+      assignee: "You",
+      assigneeKind: "bot",
+    });
+    expect(botNamedYou.assignee).toBe("You");
+    expect(isYours(botNamedYou)).toBe(false);
+    expect(globalDecisions([botNamedYou])).toEqual([]);
+    expect(globalDecisionCount([botNamedYou])).toBe(0);
+    expect(decisionReasonLabel([])).toBe("");
+  });
+
+  test("carries assignee kind and creation time from the CLI reply", () => {
+    const page = parsePage(
+      JSON.stringify({
+        ok: true,
+        result: {
+          items: [
+            {
+              uid: "itm_bot_you",
+              number: 3,
+              owner: { name: "atlas" },
+              assignee: { kind: "bot", name: "You" },
+              title: "Held by a bot named You",
+              status: "planned",
+              links: [],
+              createdAt: 111,
+              updatedAt: 222,
+              lastActivityAt: 333,
+            },
+            {
+              uid: "itm_owner_held",
+              number: 4,
+              owner: { name: "atlas" },
+              assignee: { kind: "owner" },
+              title: "Held by you",
+              status: "planned",
+              links: [],
+              createdAt: 444,
+              updatedAt: 555,
+              lastActivityAt: 666,
+            },
+          ],
+        },
+      }),
+    );
+    const botHeld = page.items.find((i) => i.id === "itm_bot_you");
+    const ownerHeld = page.items.find((i) => i.id === "itm_owner_held");
+    expect(botHeld?.assigneeKind).toBe("bot");
+    expect(botHeld?.createdAt).toBe(111);
+    expect(ownerHeld?.assigneeKind).toBe("owner");
+    expect(ownerHeld?.assignee).toBe("You");
+    expect(globalDecisions(page.items).map((e) => e.item.id)).toEqual(["itm_owner_held"]);
+  });
+
   test("an item that is both Needs you and yours counts once", () => {
-    const items = [item({ id: "itm_both", status: "needs_you", assignee: "You" })];
+    const items = [yours({ id: "itm_both", status: "needs_you" })];
     const entries = globalDecisions(items);
     expect(entries).toHaveLength(1);
     expect(entries[0]?.reasons).toEqual(["needs_you", "yours"]);
@@ -65,8 +137,8 @@ describe("global count", () => {
 
   test("closed items never count, even when assigned to you", () => {
     const items = [
-      item({ id: "itm_done", status: "done", assignee: "You", changedAt: 9_000 }),
-      item({ id: "itm_canceled", status: "canceled", assignee: "You", changedAt: 8_000 }),
+      yours({ id: "itm_done", status: "done", changedAt: 9_000 }),
+      yours({ id: "itm_canceled", status: "canceled", changedAt: 8_000 }),
     ];
     expect(globalDecisions(items)).toEqual([]);
     expect(globalDecisionCount(items)).toBe(0);
@@ -85,13 +157,7 @@ describe("global list span and order", () => {
   test("includes items in hidden columns and from hidden bots", () => {
     const items = [
       item({ id: "itm_hidden_col", owner: "atlas", status: "needs_you", changedAt: 100 }),
-      item({
-        id: "itm_hidden_bot",
-        owner: "nova",
-        status: "planned",
-        assignee: "You",
-        changedAt: 200,
-      }),
+      yours({ id: "itm_hidden_bot", owner: "nova", status: "planned", changedAt: 200 }),
       item({ id: "itm_shown", owner: "atlas", status: "in_progress", changedAt: 300 }),
     ];
     const settings = { order: [], hidden: ["needs_you", "planned"], hiddenBots: ["nova"] };
@@ -107,11 +173,24 @@ describe("global list span and order", () => {
     ]);
   });
 
-  test("orders oldest first by last change, whatever the input order", () => {
+  test("orders oldest first by creation time, so fresh activity keeps an old item first", () => {
+    const items = [
+      item({ id: "itm_young_quiet", createdAt: 200, changedAt: 1_000 }),
+      item({ id: "itm_old_active", createdAt: 100, changedAt: 9_000 }),
+      yours({ id: "itm_middle", status: "planned", createdAt: 150, changedAt: 5_000 }),
+    ];
+    expect(globalDecisions(items).map((e) => e.item.id)).toEqual([
+      "itm_old_active",
+      "itm_middle",
+      "itm_young_quiet",
+    ]);
+  });
+
+  test("orders by last change when no creation time is carried", () => {
     const items = [
       item({ id: "itm_newest", changedAt: 3_000 }),
       item({ id: "itm_oldest", changedAt: 1_000 }),
-      item({ id: "itm_middle", status: "planned", assignee: "You", changedAt: 2_000 }),
+      yours({ id: "itm_middle", status: "planned", changedAt: 2_000 }),
     ];
     expect(globalDecisions(items).map((e) => e.item.id)).toEqual([
       "itm_oldest",
@@ -144,6 +223,7 @@ describe("global list span and order", () => {
                 title: `${bot} item`,
                 status,
                 links: [],
+                createdAt: at,
                 updatedAt: at,
                 lastActivityAt: at,
               },
@@ -157,8 +237,65 @@ describe("global list span and order", () => {
       pageFor("itm_2", "atlas", "needs_you", { kind: "bot", name: "atlas" }, 200),
     ]);
     expect(items.find((i) => i.id === "itm_1")?.assignee).toBe("You");
+    expect(items.find((i) => i.id === "itm_1")?.assigneeKind).toBe("owner");
+    expect(items.find((i) => i.id === "itm_2")?.assigneeKind).toBeNull();
     expect(globalDecisions(items).map((e) => e.item.id)).toEqual(["itm_1", "itm_2"]);
     expect(globalDecisionCount(items)).toBe(2);
+  });
+});
+
+describe("focusFallbackId", () => {
+  const before = ["a", "b", "c", "d"];
+
+  test("keeps the focused row when it survives", () => {
+    expect(focusFallbackId(before, "b", ["a", "b", "c", "d"])).toBe("b");
+  });
+
+  test("moves to the next surviving row when the focused row is removed", () => {
+    expect(focusFallbackId(before, "b", ["a", "c", "d"])).toBe("c");
+    expect(focusFallbackId(before, "b", ["a", "d"])).toBe("d");
+  });
+
+  test("moves to the previous surviving row when nothing after it survives", () => {
+    expect(focusFallbackId(before, "d", ["a", "b", "c"])).toBe("c");
+    expect(focusFallbackId(before, "d", ["b"])).toBe("b");
+  });
+
+  test("returns null when no row survives", () => {
+    expect(focusFallbackId(before, "b", [])).toBeNull();
+    expect(focusFallbackId([], "b", ["a"])).toBeNull();
+  });
+});
+
+describe("readOnlyDetail", () => {
+  test("builds a read-only payload from the loaded list item with no write path", () => {
+    const held = yours({
+      id: "itm_held",
+      status: "needs_you",
+      number: 9,
+      title: "Pick a colour",
+      description: "Depends on: [atlas #1](item:1)",
+      doneMeans: "You pick.",
+      pr: { number: 12, url: "https://example.com/12" },
+      question: { id: "e1", prompt: "Which?", options: ["Red"] },
+    });
+    const all = [held, item({ id: "itm_base", number: 1, status: "done", title: "Base" })];
+    const detail = readOnlyDetail(held, all, 10_000);
+    expect(detail.question).toBeNull();
+    expect(detail.version).toBeNull();
+    expect(detail.history).toEqual([]);
+    expect(detail.links).toEqual([]);
+    expect(detail.prs).toEqual([
+      { number: 12, url: "https://example.com/12", state: null, title: null },
+    ]);
+    expect(detail.assignee).toBe("You");
+    expect(detail.statusLabel).toBe("Needs you");
+    expect(detail.dependencies.prerequisites[0]?.satisfied).toBe(true);
+  });
+
+  test("labels a bot-held item with the bot's name, never as yours", () => {
+    const heldByBot = item({ assignee: "ember", assigneeKind: "bot", status: "in_progress" });
+    expect(readOnlyDetail(heldByBot, [heldByBot], 10_000).assignee).toBe("ember");
   });
 });
 

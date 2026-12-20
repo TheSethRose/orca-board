@@ -1,4 +1,11 @@
-import type { ColumnSettings, Item, Status } from "./board";
+import {
+  type ColumnSettings,
+  type Item,
+  resolveDependencyChain,
+  type Status,
+  statusDisplayLabel,
+} from "./board";
+import type { ItemDetail } from "./detail";
 
 /** Why an item is in the global decisions list: the bot is waiting on you, or the item is yours. */
 export type DecisionReason = "needs_you" | "yours";
@@ -21,12 +28,12 @@ export function isNeedsYou(item: Pick<Item, "status">): boolean {
 }
 
 /**
- * The item is assigned to you and still open. The board model reads an
- * assignee of kind "owner" from the CLI as "You", so that is the marker:
- * an item assigned to another bot never counts here.
+ * The item is assigned to you and still open. Only the assignee kind says
+ * this: a bot whose name reads "You" is still a bot assignment and never
+ * counts here, whatever its display name is.
  */
-export function isYours(item: Pick<Item, "status" | "assignee">): boolean {
-  return isOpenStatus(item.status) && item.assignee === "You";
+export function isYours(item: Pick<Item, "status" | "assigneeKind">): boolean {
+  return isOpenStatus(item.status) && item.assigneeKind === "owner";
 }
 
 /** The reasons an item belongs in the global list, in display order. Empty when it does not. */
@@ -49,8 +56,10 @@ export function decisionReasonLabel(reasons: readonly DecisionReason[]): string 
  * columns, or the Done window take anything out, so an item stays listed
  * wherever the board hides it. Each item appears once even when it is both
  * in Needs you and yours, and a repeated id keeps its first copy, the same
- * rule the page merge uses. Ordering is by last change, oldest first, with
- * the item id breaking ties so the order never depends on input order.
+ * rule the page merge uses. Ordering is by creation time, oldest first, so
+ * new activity on an old item never pushes it down the list; an item with
+ * no usable creation time falls back to its last change. The item id
+ * breaks ties so the order never depends on input order.
  */
 export function globalDecisions(items: readonly Item[]): DecisionEntry[] {
   const seen = new Set<string>();
@@ -61,8 +70,9 @@ export function globalDecisions(items: readonly Item[]): DecisionEntry[] {
     const reasons = decisionReasons(item);
     if (reasons.length) entries.push({ item, reasons });
   }
+  const createdOrder = (item: Item) => (item.createdAt > 0 ? item.createdAt : item.changedAt);
   entries.sort((a, b) => {
-    const byAge = a.item.changedAt - b.item.changedAt;
+    const byAge = createdOrder(a.item) - createdOrder(b.item);
     return byAge !== 0 ? byAge : a.item.id.localeCompare(b.item.id);
   });
   return entries;
@@ -71,6 +81,79 @@ export function globalDecisions(items: readonly Item[]): DecisionEntry[] {
 /** The single global count: Needs you plus yours, each item once. */
 export function globalDecisionCount(items: readonly Item[]): number {
   return globalDecisions(items).length;
+}
+
+/**
+ * Where focus goes when a refresh replaces the list rows. The focused row
+ * itself when it survives; otherwise the next row after it in the old order
+ * that survives, then the last surviving row before it. Null when no row
+ * survives, so the caller can fall back to the close button instead of
+ * dropping focus to the page.
+ */
+export function focusFallbackId(
+  beforeIds: readonly string[],
+  focusedId: string,
+  survivingIds: readonly string[],
+): string | null {
+  if (!beforeIds.length || !survivingIds.length) return null;
+  if (survivingIds.includes(focusedId)) return focusedId;
+  const surviving = new Set(survivingIds);
+  const at = beforeIds.indexOf(focusedId);
+  if (at < 0) return survivingIds[0] ?? null;
+  for (let i = at + 1; i < beforeIds.length; i++) {
+    const id = beforeIds[i] as string;
+    if (surviving.has(id)) return id;
+  }
+  for (let i = at - 1; i >= 0; i--) {
+    const id = beforeIds[i] as string;
+    if (surviving.has(id)) return id;
+  }
+  return null;
+}
+
+/**
+ * The read-only details payload for one item, built only from what the
+ * board list already loaded. Opening a decision row through this makes no
+ * extra read and carries no answer or attach path: no pending question, no
+ * version to write against, and no history beyond what the list carried.
+ * The dependency chain still resolves against the full loaded list.
+ */
+export function readOnlyDetail(
+  item: Item,
+  allItems: readonly Item[],
+  now: number = Date.now(),
+): ItemDetail {
+  return {
+    id: item.id,
+    title: item.title,
+    status: item.status,
+    statusLabel: statusDisplayLabel(item.status),
+    number: item.number,
+    owner: item.owner,
+    assignee: item.assigneeKind === "owner" ? "You" : item.assignee,
+    changedAt: item.changedAt,
+    doneMeans: item.doneMeans,
+    description: item.description,
+    dependencies: resolveDependencyChain(
+      {
+        id: item.id,
+        owner: item.owner,
+        number: item.number,
+        title: item.title,
+        status: item.status,
+        description: item.description,
+        snoozedUntil: item.snoozedUntil,
+      },
+      allItems,
+      now,
+    ),
+    question: null,
+    wait: item.wait,
+    version: null,
+    prs: item.pr ? [{ number: item.pr.number, url: item.pr.url, state: null, title: null }] : [],
+    links: [],
+    history: [],
+  };
 }
 
 /**

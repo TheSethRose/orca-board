@@ -223,6 +223,8 @@ describe("wait display never moves cards", () => {
     question: null,
     wait: null,
     ...over,
+    assigneeKind: over.assigneeKind ?? null,
+    createdAt: over.createdAt ?? 0,
   });
 
   test("counts and column membership are the same with or without wait data", () => {

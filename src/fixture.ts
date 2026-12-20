@@ -24,6 +24,8 @@ export function readFixture(text: string, now: number): ReadResult {
     items: items.map((item) => ({
       ...item,
       changedAt: item.changedAt + shift,
+      // 0 means the fixture carried no creation time; shifting it would invent one.
+      createdAt: item.createdAt === 0 ? 0 : item.createdAt + shift,
       closedAt: item.closedAt === null ? null : item.closedAt + shift,
       wait:
         item.wait === null
