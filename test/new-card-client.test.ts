@@ -52,7 +52,7 @@ interface World {
   submitButton: FakeElement;
   cancel: FakeElement;
   close: FakeElement;
-  saved: string[];
+  saved: (string | null)[];
   uncertain: () => number;
   document: FakeDocument;
   attachRoot: FakeElement | null;
@@ -86,7 +86,7 @@ function makeWorld(fetchFn: typeof fetch, opts: { attach?: boolean } = {}): Worl
     close: mk("button"),
   };
   elements.submit.textContent = "Save card";
-  const saved: string[] = [];
+  const saved: (string | null)[] = [];
   let uncertainCalls = 0;
   // Worlds with attaching install the fake Element the paste field check reads, plus
   // the attach mount and the dialog content the drop wiring hangs on.
@@ -100,7 +100,7 @@ function makeWorld(fetchFn: typeof fetch, opts: { attach?: boolean } = {}): Worl
   }
   createNewCard({
     ...elements,
-    onSaved: (message: string) => saved.push(message),
+    onSaved: (message: string | null) => saved.push(message),
     onUncertain: () => {
       uncertainCalls++;
     },
@@ -200,13 +200,13 @@ describe("new card form", () => {
     expect(calls[0]?.details).toBe("some details");
     expect(keyOf(calls[0] as SentBody)).not.toBe("");
     expect(keyOf(calls[0] as SentBody).length).toBeLessThanOrEqual(128);
-    expect(world.saved).toEqual(["Saved for Chief. Chief has been woken."]);
+    expect(world.saved).toEqual([null]);
     expect(world.dialog.open).toBe(false);
     expect(world.title.value).toBe("");
     expect(world.details.value).toBe("");
   });
 
-  test("the wake-missing fallback keeps the next-sweep wording for Chief", async () => {
+  test("a save the server did not wake still shows no notice", async () => {
     const { fetchFn } = recordingFetch(() => ({
       status: 201,
       json: { ok: true, number: 9, title: "Later", woken: false, bot: "Chief" },
@@ -216,7 +216,7 @@ describe("new card form", () => {
     world.title.value = "Later";
     submit(world);
     await waitFor(() => world.saved.length === 1, "saved notice");
-    expect(world.saved).toEqual(["Saved for Chief. Chief will pick it up at the next sweep."]);
+    expect(world.saved).toEqual([null]);
   });
 
   test("a second submit while saving sends nothing more", async () => {
@@ -244,7 +244,7 @@ describe("new card form", () => {
     } as Response);
     await waitFor(() => world.saved.length === 1, "saved notice");
     expect(calls).toHaveLength(1);
-    expect(world.saved).toEqual(["Saved for Chief. Chief has been woken."]);
+    expect(world.saved).toEqual([null]);
   });
 
   test("a retry after a lost reply reuses the same save key", async () => {
@@ -309,7 +309,7 @@ describe("new card form", () => {
     expect(calls).toHaveLength(2);
     expect(keyOf(calls[1] as SentBody)).not.toBe(firstKey);
     expect(calls[1]?.details).toBe("Second wording");
-    expect(world.saved).toEqual(["Saved for Chief. Chief has been woken."]);
+    expect(world.saved).toEqual([null]);
   });
 
   test("a draft edited back to the sent fields after a lost reply retries under the same key at once", async () => {
@@ -364,7 +364,7 @@ describe("new card form", () => {
     await waitFor(() => world.saved.length === 1, "saved notice");
     expect(calls).toHaveLength(2);
     expect(keyOf(calls[1] as SentBody)).not.toBe(refusedKey);
-    expect(world.saved).toEqual(["Saved for Chief. Chief has been woken."]);
+    expect(world.saved).toEqual([null]);
   });
 
   test("a 409 shows the refusal once, refreshes the board, and the next submit uses a fresh key", async () => {
@@ -559,7 +559,7 @@ describe("new card form against the real server with stubbed CLI and wake", () =
       // The form names no bot and sends done-means explicitly empty.
       expect("bot" in (sent[0] as SentBody)).toBe(false);
       expect(sent[0]?.doneMeans).toBe("");
-      expect(world.saved).toEqual(["Saved for Chief. Chief has been woken."]);
+      expect(world.saved).toEqual([null]);
       // One item and one wake in total: the retry repeated the first save.
       expect(seen).toEqual([{ bot: "Chief", number: 777, title: "Chief integration card" }]);
       const blocks = argBlocks(await readFile(argsFile, "utf8"));
@@ -800,9 +800,7 @@ describe("new card form staging files", () => {
     expect(calls[0]?.form?.fields.doneMeans).toBe("");
     expect(calls[0]?.form?.files.map((file) => file.name)).toEqual(["good.txt", "bad.png"]);
     expect(world.saved).toEqual([
-      "Saved for Chief. Chief has been woken. " +
-        "Couldn’t attach bad.png: Could not attach the file. Try again. " +
-        "The card was still saved, and Chief was woken once with the files that did attach.",
+      "Couldn’t attach bad.png: Could not attach the file. Try again. The card was still saved.",
     ]);
     expect(stagedRows(world)).toHaveLength(0);
   });
@@ -1013,7 +1011,7 @@ describe("new card form staging files", () => {
     expect(calls[0]?.form?.files.map((file) => file.name)).toEqual(
       Array.from({ length: 10 }, (_unused, index) => `big-${index + 1}.txt`),
     );
-    expect(world.saved).toEqual(["Saved for Chief. Chief has been woken."]);
+    expect(world.saved).toEqual([null]);
   });
 
   test("many small files are excluded by name at the framing boundary, down to a fitting body", async () => {
@@ -1133,7 +1131,7 @@ describe("new card form attaching files against the real server with stubbed CLI
       pasteFiles(world, [imageFile("shot.png"), textFile("notes.txt")]);
       submit(world);
       await waitFor(() => world.saved.length === 1, "saved notice");
-      expect(world.saved).toEqual(["Saved for Chief. Chief has been woken."]);
+      expect(world.saved).toEqual([null]);
 
       const blocks = argBlocks(await readFile(argsFile, "utf8"));
       const adds = blockIndexes(blocks, isAdd);
@@ -1170,9 +1168,7 @@ describe("new card form attaching files against the real server with stubbed CLI
       await waitFor(() => world.saved.length === 1, "saved notice");
 
       expect(world.saved).toEqual([
-        "Saved for Chief. Chief has been woken. " +
-          "Couldn’t attach bad.png: Could not attach the file. Try again. " +
-          "The card was still saved, and Chief was woken once with the files that did attach.",
+        "Couldn’t attach bad.png: Could not attach the file. Try again. The card was still saved.",
       ]);
       const blocks = argBlocks(await readFile(argsFile, "utf8"));
       expect(blockIndexes(blocks, isAdd)).toHaveLength(1);
@@ -1214,7 +1210,7 @@ describe("new card form attaching files against the real server with stubbed CLI
 
       submit(world);
       await waitFor(() => world.saved.length === 1, "saved notice");
-      expect(world.saved).toEqual(["Saved for Chief. Chief has been woken."]);
+      expect(world.saved).toEqual([null]);
 
       const afterBlocks = argBlocks(await readFile(argsFile, "utf8"));
       expect(blockIndexes(afterBlocks, isAdd)).toHaveLength(1);

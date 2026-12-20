@@ -1560,7 +1560,7 @@ document.addEventListener("visibilitychange", () => {
 
 initNewCard(
   (message) => {
-    showSavedNotice(message);
+    if (message !== null) showSavedNotice(message);
     refresh();
   },
   () => refresh(),

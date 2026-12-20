@@ -112,8 +112,7 @@ It then reads the wake URL from `~/.config/orca-board/wake-url` (read fresh on e
 { "bot": "Chief", "number": 123, "title": "Example title" }
 ```
 
-- If that POST succeeds, the board says: "Saved. Chief has been woken."
-- If the wake file is missing or empty, or the POST fails or times out, the card is still saved and the board says: "Saved. Chief will pick it up at the next sweep."
+The board shows no notice after a save, whether the wake POST succeeds or not. If a file fails to attach, the board names the failed file and says the card was saved.
 
 The server listens on 127.0.0.1 only, and the save endpoint also rejects any request that did not come from this machine. The wake URL itself lives only in that file on this machine; it is never shown on the board.
 

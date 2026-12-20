@@ -116,8 +116,11 @@ export interface NewCardElements {
 
 /** What the form reads from the board, supplied by the board module. */
 export interface NewCardDeps extends NewCardElements {
-  /** Runs after a successful save, with its notice. */
-  onSaved: (message: string) => void;
+  /**
+   * Runs after a successful save, so the board can refresh. The message is
+   * the notice to show, or null for a clean save, which shows no notice.
+   */
+  onSaved: (message: string | null) => void;
   /** Runs after a save the server could not confirm, when the board behind the modal should refresh. */
   onUncertain: () => void;
   /** The save call, or the page's fetch when omitted. */
@@ -650,26 +653,16 @@ export function createNewCard(deps: NewCardDeps) {
       deps.title.value = "";
       deps.details.value = "";
       deps.dialog.api.close();
-      // The reply names the bot the card actually landed on, in its stored
-      // spelling. That name is what the notice shows.
-      const recipient =
-        typeof body.bot === "string" && body.bot.trim() !== "" ? body.bot : NEW_CARD_DEFAULT_BOT;
-      let message = body.woken
-        ? `Saved for ${recipient}. ${recipient} has been woken.`
-        : `Saved for ${recipient}. ${recipient} will pick it up at the next sweep.`;
       const failures = body.attachments?.failures ?? [];
-      if (failures.length) {
-        // The card saved and the wake still fired once, with whatever files did attach;
-        // the notice names each file that failed, in the details' own wording.
-        const named = failures
-          .map((failure) => `Couldn’t attach ${failure.filename}: ${failure.error}`)
-          .join(" ");
-        message +=
-          ` ${named} The card was still saved, and ${recipient}` +
-          (body.woken
-            ? " was woken once with the files that did attach."
-            : " will pick it up at the next sweep with the files that did attach.");
-      }
+      // A clean save shows no notice. Only failed attachments get one: it
+      // names each file that failed, in the details' own wording, and says
+      // the card was saved. The server-side wake is unchanged; the callback
+      // still runs either way so the board refreshes.
+      const message = failures.length
+        ? `${failures
+            .map((failure) => `Couldn’t attach ${failure.filename}: ${failure.error}`)
+            .join(" ")} The card was still saved.`
+        : null;
       deps.onSaved(message);
     } catch {
       // The reply may have been lost after the server saved: this same draft
@@ -686,11 +679,12 @@ export function createNewCard(deps: NewCardDeps) {
 
 /**
  * Wires the New card button and modal from the page's elements. `onSaved` runs
- * after a successful save, with its notice. `onUncertain` runs after a save
- * the server could not confirm, when the board behind the modal should
- * refresh so the user can see whether the card landed.
+ * after a successful save, with a notice only when attachments failed and
+ * null for a clean save. `onUncertain` runs after a save the server could
+ * not confirm, when the board behind the modal should refresh so the user
+ * can see whether the card landed.
  */
-export function initNewCard(onSaved: (message: string) => void, onUncertain: () => void) {
+export function initNewCard(onSaved: (message: string | null) => void, onUncertain: () => void) {
   createNewCard({
     dialog: document.getElementById("new-card") as Dialog,
     openButton: document.getElementById("new-card-open") as HTMLButtonElement,
