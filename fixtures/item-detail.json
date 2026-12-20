@@ -24,7 +24,20 @@
           "title": "atlas"
         },
         "madeBy": null,
-        "question": null,
+        "question": {
+          "eventId": "e5",
+          "text": "**Both drafts** are ready in `drafts.md`.\n\nWhich headline?\n   - Option A\n   - Option B",
+          "gist": "Headline choice",
+          "decisions": [
+            {
+              "question": "Which headline?",
+              "replies": [
+                { "label": "Option A", "recommended": false },
+                { "label": "Option B", "recommended": false }
+              ]
+            }
+          ]
+        },
         "closeNote": null,
         "wait": null,
         "links": [

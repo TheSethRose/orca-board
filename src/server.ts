@@ -1,6 +1,14 @@
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { BunRequest } from "bun";
+import {
+  AnswerFailedError,
+  type AnswerResponse,
+  AnswerValidationError,
+  AnswerWakeError,
+  answerItem,
+  parseAnswerInput,
+} from "./answer";
 import type { Item, ItemsResponse } from "./board";
 import index from "./client/index.html";
 import {
@@ -58,11 +66,18 @@ const run = spawnRunner(CLI, TIMEOUT_MS);
 const fixtureCreated: Item[] = [];
 /** Details for fixture-created cards, keyed by uid, so their detail modal works too. */
 const fixtureCreatedDetails = new Map<string, ItemDetail>();
+/** Fixture items answered in memory: they read as In progress with no pending question. */
+const fixtureAnswered = new Set<string>();
 
 async function load(): Promise<ReadResult> {
   if (FIXTURE) {
     const base = await readFixture(await Bun.file(FIXTURE).text(), Date.now());
-    return { ...base, items: [...base.items, ...fixtureCreated] };
+    const items = base.items.map((item) =>
+      fixtureAnswered.has(item.id)
+        ? { ...item, status: "in_progress" as const, question: null }
+        : item,
+    );
+    return { ...base, items: [...items, ...fixtureCreated] };
   }
   return fetchAllItems(run, { deadlineMs: READ_TIMEOUT_MS });
 }
@@ -82,6 +97,7 @@ function createFixtureItem(input: NewCardInput): number {
     changedAt,
     closedAt: null,
     pr: null,
+    question: null,
   });
   fixtureCreatedDetails.set(uid, {
     id: uid,
@@ -94,6 +110,7 @@ function createFixtureItem(input: NewCardInput): number {
     changedAt,
     doneMeans: CHIEF_DONE_MEANS,
     description: input.details.trim() ? input.details : null,
+    question: null,
     prs: [],
     links: [],
     history: [
@@ -160,7 +177,10 @@ async function loadDetail(uid: string): Promise<ItemDetail> {
     // The cached list read gives the card's shifted time, so the details match the card.
     const [list, details] = await Promise.all([items(), Bun.file(DETAIL_FIXTURE).text()]);
     const card = list.ok ? list.items.find((item) => item.id === uid) : undefined;
-    return readDetailFixture(details, uid, card?.changedAt ?? null);
+    const detail = readDetailFixture(details, uid, card?.changedAt ?? null);
+    return fixtureAnswered.has(uid)
+      ? { ...detail, status: "in_progress" as const, statusLabel: "In progress", question: null }
+      : detail;
   }
   return fetchItemDetail(run, uid, { deadlineMs: TIMEOUT_MS });
 }
@@ -278,6 +298,75 @@ async function createCard(req: Request): Promise<Response> {
 }
 
 /**
+ * Handles POST /api/items/:uid/answers with the same guards as a save: rejects foreign
+ * origins and non-JSON bodies before reading the body, then checks the item is one the
+ * board serves, still Needs you with a pending question. Records the answer through the
+ * CLI (or, in fixture mode, in memory only) and drops every cached read of the item.
+ */
+async function answerCard(req: Request, uid: string): Promise<Response> {
+  const headers = { "cache-control": "no-store" };
+  const json = (status: number, body: AnswerResponse) => Response.json(body, { status, headers });
+  if (hasForeignOrigin(req)) {
+    return json(403, { ok: false, error: "This answer did not come from the board page." });
+  }
+  if (!isJsonRequest(req)) {
+    return json(415, { ok: false, error: "Send the answer as JSON." });
+  }
+  let input: { answer: string };
+  try {
+    input = parseAnswerInput(await req.json().catch(() => null));
+  } catch (error) {
+    const message =
+      error instanceof AnswerValidationError ? error.message : "Send the answer as JSON.";
+    return json(400, { ok: false, error: message });
+  }
+  const list = await items();
+  if (!list.ok) {
+    return json(502, { ok: false, error: "Could not send the answer. Try again." });
+  }
+  const item = list.items.find((candidate) => candidate.id === uid);
+  if (!item) {
+    return json(404, { ok: false, error: "That item is no longer on the board." });
+  }
+  if (item.status !== "needs_you" || !item.question) {
+    return json(409, { ok: false, error: "That item is not waiting for an answer." });
+  }
+  if (FIXTURE) {
+    fixtureAnswered.add(uid);
+  } else {
+    try {
+      await answerItem(run, { uid, owner: item.owner, number: item.number, answer: input.answer });
+    } catch (error) {
+      if (error instanceof AnswerWakeError) {
+        // The answer is recorded; only the wake mail failed, like a new card whose wake
+        // POST failed. Log it sanitized and still answer ok.
+        const where = error.stage
+          ? ` (${error.stage}${error.exitCode !== undefined ? `, exit ${error.exitCode}` : ""})`
+          : "";
+        console.error(
+          `[orca-board] Answer recorded but the wake mail was not sent${where}.${error.detail ? ` ${error.detail}` : ""}`,
+        );
+      } else if (error instanceof AnswerFailedError) {
+        const where = error.stage
+          ? ` (${error.stage}${error.exitCode !== undefined ? `, exit ${error.exitCode}` : ""})`
+          : "";
+        console.error(
+          `[orca-board] Could not record the answer${where}.${error.detail ? ` ${error.detail}` : ""}`,
+        );
+        return json(502, { ok: false, error: "Could not send the answer. Try again." });
+      } else {
+        throw error;
+      }
+    }
+  }
+  // The board refreshes right after an answer, so never serve a pre-answer read again.
+  invalidateReads();
+  detailCache.delete(uid);
+  detailInFlight.delete(uid);
+  return json(200, { ok: true });
+}
+
+/**
  * Blocks DNS rebinding: a page on another site can point its own hostname at 127.0.0.1, but the
  * browser still sends that hostname in the Host header, so only loopback names are served.
  */
@@ -343,6 +432,17 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
         }
         const { status, body } = await itemDetail(uid);
         return Response.json(body, { status, headers });
+      },
+    },
+    "/api/items/:uid/answers": {
+      POST: async (req: BunRequest<string>) => {
+        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        const uid = req.params.uid ?? "";
+        if (!isValidUid(uid)) {
+          const body: AnswerResponse = { ok: false, error: "That item id is not valid." };
+          return Response.json(body, { status: 400, headers: { "cache-control": "no-store" } });
+        }
+        return answerCard(req, uid);
       },
     },
   },

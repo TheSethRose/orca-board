@@ -22,6 +22,20 @@
           "description": null,
           "doneMeans": "You pick one of the two headline options.",
           "status": "needs_you",
+          "question": {
+            "eventId": "e5",
+            "text": "**Both drafts** are ready in `drafts.md`.\n\nWhich headline?\n   - Option A\n   - Option B",
+            "gist": "Headline choice",
+            "decisions": [
+              {
+                "question": "Which headline?",
+                "replies": [
+                  { "label": "Option A", "recommended": false },
+                  { "label": "Option B", "recommended": false }
+                ]
+              }
+            ]
+          },
           "links": [
             {
               "kind": "pr",
@@ -218,6 +232,20 @@
           "description": null,
           "doneMeans": "You confirm the host and the monthly budget.",
           "status": "needs_you",
+          "question": {
+            "eventId": "e3",
+            "text": "The docs site is ready to move.\n\nWhich host should the docs site use?\n   - Static hosting\n   - Small VPS",
+            "gist": "Docs host choice",
+            "decisions": [
+              {
+                "question": "Which host should the docs site use?",
+                "replies": [
+                  { "label": "Static hosting", "recommended": true },
+                  { "label": "Small VPS", "recommended": false }
+                ]
+              }
+            ]
+          },
           "links": [],
           "updatedAt": 1799997600000,
           "lastActivityAt": 1799997600000,

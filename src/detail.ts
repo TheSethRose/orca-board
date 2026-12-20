@@ -1,4 +1,12 @@
-import { COLUMNS, normalizeItem, ParseError, type Status, validTime } from "./board";
+import {
+  COLUMNS,
+  normalizeItem,
+  ParseError,
+  type PendingQuestion,
+  parsePendingQuestion,
+  type Status,
+  validTime,
+} from "./board";
 
 /** Item uids are lowercase UUIDs from the CLI (fixtures use `itm_101`). A leading letter or digit keeps a uid from reading as a flag. */
 const UID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -47,6 +55,8 @@ export interface ItemDetail {
   changedAt: number | null;
   doneMeans: string | null;
   description: string | null;
+  /** The bot's pending question on a Needs-you item, or null when none is waiting. */
+  question: PendingQuestion | null;
   prs: DetailPr[];
   links: DetailLink[];
   /** Oldest first. */
@@ -282,6 +292,7 @@ export function parseItemDetail(stdout: string): ItemDetail {
     changedAt: item.changedAt || null,
     doneMeans: item.doneMeans,
     description: str(rawItem.description),
+    question: parsePendingQuestion(rawItem.question),
     ...readLinks(rawItem.links),
     history: readHistory(rawEvents, botNames),
   };

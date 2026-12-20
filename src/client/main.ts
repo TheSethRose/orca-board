@@ -17,6 +17,7 @@ import {
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
 import { nextPollDelay, timeLabel, validTime } from "../timing";
+import { renderAnswerControls } from "./answer";
 import { openDetail } from "./detail";
 import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
 import { ARROW_ICON, PR_ICON, STATUS_ICONS } from "./icons";
@@ -62,7 +63,15 @@ function writeLocal(key: string, value: string) {
 
 /** Everything a card shows except its relative time, which the ticker updates in place. */
 const signature = (item: Item) =>
-  JSON.stringify([item.title, item.status, item.owner, item.number, item.assignee, item.pr]);
+  JSON.stringify([
+    item.title,
+    item.status,
+    item.owner,
+    item.number,
+    item.assignee,
+    item.pr,
+    item.question,
+  ]);
 
 function renderCard(item: Item): HTMLElement {
   const meta = el("div", { className: "card-meta" }, [
@@ -98,6 +107,15 @@ function renderCard(item: Item): HTMLElement {
       meta,
     ],
   );
+  if (item.status === "needs_you" && item.question) {
+    card.append(
+      renderAnswerControls({
+        itemId: item.id,
+        question: item.question,
+        onSent: () => refresh(),
+      }),
+    );
+  }
   if (item.pr) {
     card.append(
       el("div", { className: "card-foot" }, [
@@ -120,6 +138,7 @@ const CONTROLS: Record<Control, string> = {
   pr: "a.pr",
   open: "button.card-open",
   copy: "button.copy-id",
+  answer: ".answer-text",
 };
 
 /** Notes which card control has focus, so a re-render can put it back. */
@@ -396,17 +415,24 @@ function setBots(next: string[]) {
 }
 
 // A click anywhere on a card opens its details, except on the PR link, the item ID (which
-// stays selectable so it can be copied), or its copy button.
+// stays selectable so it can be copied), its copy button, or its answer controls.
 boardEl.addEventListener("click", (event) => {
   const target = event.target as HTMLElement;
-  if (target.closest("a, .item-id, .copy-id") || window.getSelection()?.toString()) return;
+  if (
+    target.closest("a, .item-id, .copy-id, .answer-controls") ||
+    window.getSelection()?.toString()
+  )
+    return;
   const card = target.closest<HTMLElement>(".card");
   const id = card?.dataset.id;
   if (!card || !id) return;
   const button = card.querySelector<HTMLElement>("button.card-open");
   button?.focus();
   const item = items.find((i) => i.id === id);
-  if (item) openDetail(item, COLUMNS.find((c) => c.key === item.status)?.title ?? item.status);
+  if (item)
+    openDetail(item, COLUMNS.find((c) => c.key === item.status)?.title ?? item.status, () =>
+      refresh(),
+    );
 });
 
 filterEl.addEventListener("valuechange", (event) => {

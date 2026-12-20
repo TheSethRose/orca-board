@@ -2,6 +2,7 @@ import { type Item, itemLabel } from "../board";
 import type { ItemDetail, ItemDetailResponse } from "../detail";
 import { historyRows, safeHref } from "../detail-view";
 import { renderMarkdown } from "../markdown";
+import { renderAnswerControls } from "./answer";
 import { el, renderAvatar, renderCopyButton, setTime } from "./dom";
 import { ARROW_ICON, CLOSE_ICON, PR_ICON } from "./icons";
 
@@ -80,10 +81,19 @@ function summary(
   return row;
 }
 
-function renderDetail(item: ItemDetail): Node[] {
+function renderDetail(item: ItemDetail, onAnswered?: () => void): Node[] {
   const parts: Node[] = [
     summary(item.statusLabel, item.status, item.owner, item.number, item.assignee, item.changedAt),
   ];
+  if (item.status === "needs_you" && item.question) {
+    parts.push(
+      renderAnswerControls({
+        itemId: item.id,
+        question: item.question,
+        onSent: () => onAnswered?.(),
+      }),
+    );
+  }
   if (item.doneMeans) {
     parts.push(section("Done means", [markdown("detail-text", item.doneMeans)]));
   }
@@ -130,14 +140,14 @@ function renderDetail(item: ItemDetail): Node[] {
   return parts;
 }
 
-async function load(id: string) {
+async function load(id: string, onAnswered?: () => void) {
   let message: string;
   try {
     const response = await fetch(`/api/items/${encodeURIComponent(id)}`, { cache: "no-store" });
     const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
     if (current !== id) return;
     if (body?.ok) {
-      bodyEl.replaceChildren(...renderDetail(body.item));
+      bodyEl.replaceChildren(...renderDetail(body.item, onAnswered));
       titleEl.textContent = body.item.title;
       bodyEl.removeAttribute("aria-busy");
       return;
@@ -157,8 +167,11 @@ async function load(id: string) {
   );
 }
 
-/** Opens the details modal for a card: the list data shows at once, then the full details load. */
-export function openDetail(item: Item, columnTitle: string) {
+/**
+ * Opens the details modal for a card: the list data shows at once, then the full details load.
+ * `onAnswered` runs after an answer sent from the modal, so the board behind can refresh.
+ */
+export function openDetail(item: Item, columnTitle: string, onAnswered?: () => void) {
   current = item.id;
   titleEl.textContent = item.title;
   bodyEl.setAttribute("aria-busy", "true");
@@ -167,7 +180,7 @@ export function openDetail(item: Item, columnTitle: string) {
     el("p", { className: "detail-loading" }, ["Loading"]),
   );
   if (!dialogEl.open) dialogEl.api.open();
-  load(item.id);
+  load(item.id, onAnswered);
 }
 
 // If the card was redrawn while the modal was open, the dialog can't return focus to the old

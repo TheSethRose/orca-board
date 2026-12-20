@@ -27,3 +27,5 @@ export const COPY_ICON = svg(
 );
 
 export const CHECK_ICON = svg('<path d="m4.5 12.5 5 5 10-11"/>');
+
+export const SEND_ICON = svg('<path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4Z"/>');

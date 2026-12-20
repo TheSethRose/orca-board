@@ -11,6 +11,15 @@ describe("focusTarget", () => {
     });
   });
 
+  test("returns to the answer box when it has focus", () => {
+    expect(
+      focusTarget(
+        { id: "a", control: "answer", column: "needs_you" },
+        { column: "needs_you", controls: ["open", "answer"] },
+      ),
+    ).toEqual({ card: "a", control: "answer" });
+  });
+
   test("returns to the copy button when it has focus", () => {
     expect(
       focusTarget(

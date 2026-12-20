@@ -14,6 +14,42 @@ export interface Item {
   /** When the item was closed (moved to Done or Canceled), or null when the CLI gives no time. */
   closedAt: number | null;
   pr: { number: number; url: string } | null;
+  /** The bot's pending question on a Needs-you item, or null when none is waiting. */
+  question: PendingQuestion | null;
+}
+
+/** A bot's pending question: the prompt text and the quick-reply option labels. */
+export interface PendingQuestion {
+  prompt: string;
+  options: string[];
+}
+
+/** Longest answer the box accepts, shared by the server check and the client box. */
+export const MAX_ANSWER_LENGTH = 1_000;
+
+/**
+ * Reads the `question` field the CLI puts on a Needs-you item in list and detail replies:
+ * `decisions[].question` is the prompt and `decisions[].replies[].label` each option.
+ * Anything else (no question, a shape without a prompt) reads as no pending question.
+ */
+export function parsePendingQuestion(raw: unknown): PendingQuestion | null {
+  if (!isObject(raw) || !Array.isArray(raw.decisions)) return null;
+  const prompts: string[] = [];
+  const options: string[] = [];
+  for (const decision of raw.decisions) {
+    if (!isObject(decision)) continue;
+    const prompt = str(decision.question);
+    if (!prompt) continue;
+    prompts.push(prompt);
+    if (!Array.isArray(decision.replies)) continue;
+    for (const reply of decision.replies) {
+      const label =
+        typeof reply === "string" ? str(reply) : isObject(reply) ? str(reply.label) : null;
+      if (label && !options.includes(label)) options.push(label);
+    }
+  }
+  if (!prompts.length) return null;
+  return { prompt: prompts.join("\n"), options: options.slice(0, 10) };
 }
 
 export interface Page {
@@ -98,6 +134,7 @@ export function normalizeItem(raw: unknown): Item | null {
       validTime(raw.lastActivityAt) ?? validTime(raw.updatedAt) ?? validTime(raw.createdAt) ?? 0,
     closedAt: validTime(raw.closedAt),
     pr: toPr(raw.links),
+    question: parsePendingQuestion(raw.question),
   };
 }
 

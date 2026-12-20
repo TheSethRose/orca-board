@@ -102,8 +102,11 @@ function sanitizeDetail(text: string, secrets: readonly string[] = []): string |
   return collapsed.slice(0, DETAIL_LIMIT).trimEnd() || undefined;
 }
 
-/** The message from a CLI `ok:false` envelope, when the reply carries one. */
-function envelopeMessage(data: unknown, secrets: readonly string[] = []): string | undefined {
+/** The message from a CLI `ok:false` envelope, when the reply carries one. Shared with answers. */
+export function envelopeMessage(
+  data: unknown,
+  secrets: readonly string[] = [],
+): string | undefined {
   if (!isObject(data) || data.ok !== false || !isObject(data.error)) return undefined;
   return typeof data.error.message === "string"
     ? sanitizeDetail(data.error.message, secrets)
@@ -112,9 +115,9 @@ function envelopeMessage(data: unknown, secrets: readonly string[] = []): string
 
 /**
  * Log detail for a failed CLI call: its stderr first, else the message in its JSON
- * error envelope (the CLI prints that envelope on stdout).
+ * error envelope (the CLI prints that envelope on stdout). Shared with answers.
  */
-function failureDetail(
+export function failureDetail(
   stderr: string,
   stdout: string,
   secrets: readonly string[] = [],
@@ -209,15 +212,19 @@ export function parseCreatedNumber(stdout: string, secrets: readonly string[] = 
 }
 
 /**
- * Parses the stdout of `orca bot chats --bot Chief --json` and returns the owner home
+ * Parses the stdout of `orca bot chats --bot <name> --json` and returns the owner home
  * chat's id. The reply is sorted by activity and can carry teammate homes, so when any
  * entry has a `homeOf` field the pick is the open entry with `homeOf: "owner"`; only a
  * reply with no `homeOf` field at all (older hosts) falls back to the first chat with
  * the home flag set. An `ok:false` reply is a definite failure carrying its message.
  */
-export function parseChiefHomeChatId(stdout: string, secrets: readonly string[] = []): string {
+export function parseBotHomeChatId(
+  stdout: string,
+  botName: string,
+  secrets: readonly string[] = [],
+): string {
   const fail = (detail?: string): never => {
-    throw new CreateFailedError("The Orca CLI could not find Chief's home chat.", {
+    throw new CreateFailedError(`The Orca CLI could not find ${botName}'s home chat.`, {
       detail,
       stage: "chat lookup",
       exitCode: 0,
@@ -244,6 +251,11 @@ export function parseChiefHomeChatId(stdout: string, secrets: readonly string[] 
     : chats.find((chat): chat is Raw => usableId(chat) && chat.home === true && openChat(chat));
   if (!picked || typeof picked.id !== "string") return fail();
   return picked.id;
+}
+
+/** Chief's home chat id from `orca bot chats --bot Chief --json`; see parseBotHomeChatId. */
+export function parseChiefHomeChatId(stdout: string, secrets: readonly string[] = []): string {
+  return parseBotHomeChatId(stdout, "Chief", secrets);
 }
 
 /**
