@@ -824,7 +824,7 @@ button {
 
 .answer-question {
   margin: 0;
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   font-weight: 600;
   white-space: pre-line;
   overflow-wrap: anywhere;
@@ -844,7 +844,7 @@ button {
   background: var(--surface);
   color: var(--ink);
   font: inherit;
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   font-weight: 550;
   cursor: pointer;
 }
@@ -865,23 +865,17 @@ button {
   gap: var(--space-2);
 }
 
+/* Border, radius, padding, height and the focus ring come from the base input rule. */
 .answer-text {
   flex: 1;
   min-width: 0;
-  min-height: var(--control-height);
-  padding: var(--space-1) var(--space-3);
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--text-sm);
+  font-size: var(--text-body);
 }
 
 .answer-submit {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
   flex: none;
 }
 
@@ -895,7 +889,7 @@ button {
 .answer-error {
   margin: 0;
   color: var(--urgent);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   overflow-wrap: anywhere;
 }
 
@@ -906,10 +900,10 @@ button {
 .answer-sent {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
   margin: 0;
   color: var(--primary);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   font-weight: 600;
 }
 
@@ -929,14 +923,14 @@ button {
 .answer-uncertain-draft {
   margin: 0;
   color: var(--ink);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   overflow-wrap: anywhere;
 }
 
 .answer-not-woken-text {
   margin: 0;
   color: var(--urgent);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -965,7 +959,8 @@ button {
 }
 
 .detail[data-slot="dialog-content"]:focus-visible {
-  outline: none;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
 }
 
 .detail-head {
@@ -987,8 +982,10 @@ button {
   flex: none;
   width: var(--control-height);
   height: var(--control-height);
-  padding: 7px;
-  margin: -4px -6px 0 0;
+  /* Padding leaves exactly the small icon's box inside the 32px button; the negative
+     margin pulls the button onto the dialog's padding edge. */
+  padding: var(--space-2);
+  margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-2)) 0 0;
 }
 
 .detail-close svg {
@@ -1009,7 +1006,7 @@ button {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   color: var(--ink-soft);
 }
 
@@ -1020,12 +1017,12 @@ button {
 
 .status-pill,
 .tag {
-  padding: 1px var(--space-2);
+  padding: 0 var(--space-2);
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--column);
   color: var(--ink-soft);
-  font-size: var(--text-xs);
+  font-size: var(--text-caption);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -1048,7 +1045,7 @@ button {
 
 .detail-heading {
   margin: 0;
-  font-size: var(--text-xs);
+  font-size: var(--text-caption);
   font-weight: 650;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -1058,6 +1055,7 @@ button {
 .detail-text,
 .event-text {
   margin: 0;
+  font-size: var(--text-body);
   overflow-wrap: anywhere;
 }
 
@@ -1082,7 +1080,7 @@ button {
 .markdown code {
   padding: 0.08em 0.32em;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: var(--column);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   /* 1em, never below the parent size: every markdown parent is at least the 12px floor. */
@@ -1103,7 +1101,7 @@ button {
   padding: 0;
   border: 0;
   background: none;
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   white-space: pre;
 }
 
@@ -1123,7 +1121,7 @@ button {
 .detail-loading {
   margin: 0;
   color: var(--ink-soft);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
 }
 
 .detail-error {
@@ -1156,30 +1154,21 @@ button {
 }
 
 .field label {
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   font-weight: 600;
 }
 
+/* Border, radius, padding, height, type and the focus ring all come from the base
+   input rule and the global :focus-visible treatment; fields only add width. */
 .field input,
 .field textarea {
   width: 100%;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
+  font-size: var(--text-body);
 }
 
 .field textarea {
   resize: vertical;
   min-height: 6rem;
-}
-
-.field input:focus-visible,
-.field textarea:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: var(--focus-offset);
 }
 
 .form-error {
@@ -1189,7 +1178,7 @@ button {
   border-radius: var(--radius);
   background: var(--urgent-wash);
   color: var(--urgent);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   overflow-wrap: anywhere;
 }
 
@@ -1218,13 +1207,14 @@ button {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
 }
 
 .detail-row a {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
+  min-height: var(--control-height);
   color: var(--primary);
   font-weight: 550;
   text-decoration: none;
@@ -1247,7 +1237,10 @@ button {
 .dependency-link {
   all: unset;
   cursor: pointer;
-  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  border-radius: var(--radius-control);
   color: var(--primary);
   font-weight: 550;
 }
@@ -1266,14 +1259,14 @@ button {
 .dependency-invalid {
   margin: 0;
   color: var(--urgent);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   font-weight: 600;
 }
 
 .event {
   padding: var(--space-2) var(--space-3);
   border-left: 2px solid var(--line-strong);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
 }
 
 .event.is-comment {
@@ -1286,9 +1279,9 @@ button {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
-  margin-bottom: 2px;
+  margin-bottom: var(--space-1);
   color: var(--ink-soft);
-  font-size: var(--text-xs);
+  font-size: var(--text-caption);
 }
 
 .event-who {
@@ -1420,14 +1413,14 @@ button {
   flex-wrap: wrap;
   gap: var(--space-1) var(--space-2);
   width: 100%;
-  min-height: 36px;
+  min-height: var(--control-height);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--ink);
   font: inherit;
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   text-align: left;
   cursor: pointer;
 }
@@ -1474,7 +1467,7 @@ button {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   overflow-wrap: anywhere;
 }
 
@@ -1486,7 +1479,7 @@ button {
 .automation-state {
   margin: 0;
   color: var(--ink-soft);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
 }
 
 .automation-error {
@@ -1497,9 +1490,9 @@ button {
   margin: 0;
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--urgent-line);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: var(--urgent-wash);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   overflow-wrap: anywhere;
 }
 
@@ -1511,7 +1504,7 @@ button {
   flex-direction: column;
   gap: var(--space-1);
   color: var(--ink-soft);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
 }
 
 .automation-runs li {
