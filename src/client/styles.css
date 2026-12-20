@@ -721,6 +721,31 @@ button {
   color: light-dark(oklch(1 0 0), oklch(0.18 0.02 38));
 }
 
+.orphans-open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.orphans-count {
+  min-width: 1.6rem;
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  background: var(--column);
+  border: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.orphans-open.has-orphans .orphans-count {
+  background: var(--urgent-strong);
+  border-color: var(--urgent-strong);
+  color: light-dark(oklch(1 0 0), oklch(0.18 0.02 38));
+}
+
 .decisions-view {
   flex: 1;
   width: 100%;
@@ -833,6 +858,162 @@ button {
 .decision-reason {
   font-weight: 600;
   color: var(--urgent);
+}
+
+/* Workers without a card view: read-only rows, same shell as decisions. */
+.orphans-view {
+  flex: 1;
+  width: 100%;
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.orphans-view[hidden] {
+  display: none;
+}
+
+.orphans-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.orphans-title {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 650;
+}
+
+.orphans-sub {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+}
+
+.orphans-close {
+  flex: none;
+  width: var(--control-height);
+  margin-left: auto;
+  padding: var(--space-2);
+}
+
+.orphans-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.orphans-empty,
+.orphans-checking,
+.orphans-found-none {
+  margin: 0;
+  padding: var(--space-5) var(--space-3);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+  text-align: center;
+}
+
+.orphans-banner {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--urgent-strong);
+  border-radius: var(--radius);
+  color: var(--ink);
+  font-size: var(--text-meta);
+  font-weight: 550;
+}
+
+.orphans-checked {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+}
+
+.orphans-banner + .orphans-found-none {
+  margin-top: var(--space-3);
+}
+
+.orphan-row {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  box-shadow: 0 1px 2px var(--shadow);
+  min-width: 0;
+}
+
+.orphan-title {
+  margin: 0;
+  font-size: var(--text-card-title);
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.orphan-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--text-meta);
+  color: var(--ink-soft);
+  min-width: 0;
+}
+
+.orphan-meta time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Long bot, agent, and state labels shrink and ellipsize inside the row
+   instead of sizing it (flex min-width 0), so every meta field stays inside
+   the card; the full label stays available as the element title. */
+.orphan-meta .owner,
+.orphan-agent,
+.orphan-state {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orphan-state {
+  font-weight: 600;
+}
+
+.orphan-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--text-meta);
+  color: var(--ink-soft);
+  min-width: 0;
+}
+
+.orphan-tag {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--column);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .cards {

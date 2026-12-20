@@ -30,6 +30,12 @@ export interface DecisionsConfig {
    * closing can never overwrite settings saved in the meantime.
    */
   setControlsDisabled: (disabled: boolean) => void;
+  /**
+   * Called as the view opens, before the board state is captured, so the
+   * board wiring can close a peer overlay view first (the workers without
+   * a card view). Mutual exclusion keeps exactly one full view open.
+   */
+  onOpen?: () => void;
 }
 
 /**
@@ -43,7 +49,7 @@ export interface DecisionsConfig {
  * missing piece returns a no-op handle, and update failures are caught, so
  * nothing here can break the board's own rendering or refresh.
  */
-export function initDecisions(config: DecisionsConfig): { update: () => void } {
+export function initDecisions(config: DecisionsConfig): { update: () => void; close: () => void } {
   const openButtonEl = document.getElementById("decisions-open") as HTMLButtonElement | null;
   const countEl = document.getElementById("decisions-count") as HTMLElement | null;
   const viewEl = document.getElementById("decisions-view") as HTMLElement | null;
@@ -51,7 +57,7 @@ export function initDecisions(config: DecisionsConfig): { update: () => void } {
   const closeEl = document.getElementById("decisions-close") as HTMLButtonElement | null;
   const detailEl = document.getElementById("detail") as DialogEl | null;
   if (!openButtonEl || !countEl || !viewEl || !listEl || !closeEl) {
-    return { update: () => {} };
+    return { update: () => {}, close: () => {} };
   }
   closeEl.innerHTML = CLOSE_ICON;
 
@@ -181,6 +187,7 @@ export function initDecisions(config: DecisionsConfig): { update: () => void } {
 
   function openView() {
     if (open || !viewEl) return;
+    config.onOpen?.();
     saved = snapshotBoardState(config.captureState());
     open = true;
     config.setControlsDisabled(true);
@@ -240,5 +247,7 @@ export function initDecisions(config: DecisionsConfig): { update: () => void } {
         );
       }
     },
+    /** Closes the view and restores the board, for mutual exclusion with peer overlay views. */
+    close: closeView,
   };
 }

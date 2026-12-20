@@ -15,6 +15,12 @@ export interface SearchConfig {
   getItems: () => readonly Item[];
   /** Opens one item's normal details. Search itself never changes board state. */
   openItem: (item: Item) => void;
+  /**
+   * Called as the panel opens, before it shows, so the board wiring can close
+   * a peer overlay view first (decisions, workers) through its restore. The
+   * panel then takes focus back for the query being typed.
+   */
+  onOpen?: () => void;
 }
 
 /**
@@ -26,14 +32,17 @@ export interface SearchConfig {
  * optional by design: missing elements give a no-op handle, like the
  * decisions view.
  */
-export function initSearch(config: SearchConfig): { update: () => void } {
+export function initSearch(config: SearchConfig): {
+  update: () => void;
+  close: () => void;
+} {
   const input = document.getElementById("board-search") as HTMLInputElement | null;
   const panel = document.getElementById("search-panel") as HTMLElement | null;
   const state = document.getElementById("search-state") as HTMLElement | null;
   const list = document.getElementById("search-list") as HTMLElement | null;
   const detailEl = document.getElementById("detail") as DialogEl | null;
   if (!input || !panel || !state || !list) {
-    return { update: () => {} };
+    return { update: () => {}, close: () => {} };
   }
   const searchInput = input as HTMLInputElement;
   const searchPanel = panel as HTMLElement;
@@ -42,6 +51,20 @@ export function initSearch(config: SearchConfig): { update: () => void } {
 
   let lastOpenedId: string | null = null;
   let detailOpen = false;
+  /**
+   * One-shot guard for programmatic focus returns: closing the panel puts
+   * focus back in the input, and that focus event must not reopen the panel
+   * the user just closed (Escape). The guard is consumed by the focus event
+   * the call itself fires synchronously, and cleared right after either way,
+   * so a genuine later focus into the box still opens the panel.
+   */
+  let suppressFocusOpen = false;
+
+  function focusInput() {
+    suppressFocusOpen = true;
+    searchInput.focus({ preventScroll: true });
+    suppressFocusOpen = false;
+  }
 
   const isOpen = () => !searchPanel.hidden;
 
@@ -54,14 +77,18 @@ export function initSearch(config: SearchConfig): { update: () => void } {
   }
 
   function showPanel() {
+    config.onOpen?.();
     searchPanel.hidden = false;
+    // A peer close may restore focus to a board card; the query being typed
+    // keeps the input, without scrolling for it.
+    if (document.activeElement !== searchInput) searchInput.focus({ preventScroll: true });
     render();
   }
 
   function closePanel(returnFocus: boolean) {
     if (searchPanel.hidden) return;
     searchPanel.hidden = true;
-    if (returnFocus) searchInput.focus({ preventScroll: true });
+    if (returnFocus) focusInput();
   }
 
   function render() {
@@ -146,6 +173,10 @@ export function initSearch(config: SearchConfig): { update: () => void } {
 
   searchInput.addEventListener("input", showPanel);
   searchInput.addEventListener("focus", () => {
+    if (suppressFocusOpen) {
+      suppressFocusOpen = false;
+      return;
+    }
     if (!isOpen()) showPanel();
   });
   document.addEventListener(
@@ -180,7 +211,7 @@ export function initSearch(config: SearchConfig): { update: () => void } {
     const id = lastOpenedId;
     const button = id ? rowButton(id) : null;
     if (button) button.focus({ preventScroll: true });
-    else searchInput.focus({ preventScroll: true });
+    else focusInput();
   });
 
   return {
@@ -188,5 +219,7 @@ export function initSearch(config: SearchConfig): { update: () => void } {
     update: () => {
       if (isOpen()) render();
     },
+    /** Hides the panel without moving focus, for mutual exclusion with peer overlay views. */
+    close: () => closePanel(false),
   };
 }
