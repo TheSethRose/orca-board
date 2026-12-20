@@ -1061,12 +1061,16 @@ type MultipartCreate =
  * that fails to parse is a named failure in the entries, never a refused save.
  */
 async function parseNewCardMultipart(req: Request): Promise<MultipartCreate> {
+  // A body past the total cap is refused before anything is created, with the total
+  // limit named plainly. The form caps staged bytes below this total, so its saves
+  // never reach here; a single file over the per-file limit is different: it parses
+  // as a named failure inside a saved card, below.
   const declaredLength = Number(req.headers.get("content-length") ?? NaN);
   if (Number.isFinite(declaredLength) && declaredLength > NEW_CARD_UPLOAD_MAX_BYTES) {
     return {
       ok: false,
       status: 413,
-      error: "That file is too large. Attachments take up to 10 MB.",
+      error: "The files together are too large. Attachments take up to 100 MB in total.",
     };
   }
   const bodyBytes = await readBoundedBody(req, NEW_CARD_UPLOAD_MAX_BYTES);
@@ -1074,7 +1078,7 @@ async function parseNewCardMultipart(req: Request): Promise<MultipartCreate> {
     return {
       ok: false,
       status: 413,
-      error: "That file is too large. Attachments take up to 10 MB.",
+      error: "The files together are too large. Attachments take up to 100 MB in total.",
     };
   }
   let form: FormData;
@@ -1769,10 +1773,13 @@ function logAttachmentFailure(stage: string, code: string, exitCode?: number) {
 const UPLOAD_BODY_SLACK_BYTES = 1024 * 1024;
 
 /**
- * The most one multipart save body may carry. A details upload sends one file per request,
- * so its own cap bounds it; this save sends every file in one body, so the body needs its
- * own bound before parsing: ten max-size files, plus the usual framing slack, all read
- * under a streamed cap. A larger body is refused unread, like an over-cap upload.
+ * The most one multipart save body may carry: 105,906,176 bytes (ten 10 MiB files plus
+ * 1 MiB of framing slack). A details upload sends one file per request, so its own cap
+ * bounds it; this save sends every file in one body, so the body needs its own bound
+ * before parsing, all read under a streamed cap. A larger body is refused unread with
+ * the total limit named, before any card is created. The form mirrors this total at
+ * staging time (NEW_CARD_STAGED_BYTES_LIMIT in src/client/new-card.ts caps the staged
+ * file bytes at the ten-file budget inside it), so form saves never reach the refusal.
  */
 const NEW_CARD_UPLOAD_MAX_BYTES = MAX_ATTACHMENT_BYTES * 10 + UPLOAD_BODY_SLACK_BYTES;
 

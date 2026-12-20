@@ -3,7 +3,11 @@ import { appendFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createNewCard, type NewCardDeps } from "../src/client/new-card";
+import {
+  createNewCard,
+  NEW_CARD_STAGED_BYTES_LIMIT,
+  type NewCardDeps,
+} from "../src/client/new-card";
 import { FakeDocument, FakeElement } from "./fake-dom";
 
 // The form module builds its picker options with document.createElement, so each
@@ -228,6 +232,7 @@ describe("new card form", () => {
     world.title.value = "Once only";
     submit(world);
     submit(world);
+    await waitFor(() => calls.length === 1, "the single save call");
     expect(calls).toHaveLength(1);
 
     release({
@@ -645,6 +650,17 @@ function dropFiles(world: World, files: File[]) {
 const textFile = (name: string) => new File([name], name, { type: "text/plain" });
 const imageFile = (name: string) => new File([name], name, { type: "image/png" });
 
+/**
+ * A stand-in file with small real content but a declared size: staging reads the
+ * declared size, so total-limit tests need no hundred-megabyte allocations. The
+ * content digest still hashes the real bytes, exactly as for a genuine file.
+ */
+function declaredSizeFile(name: string, declaredBytes: number, content = "x"): File {
+  const file = new File([content], name, { type: "text/plain" });
+  Object.defineProperty(file, "size", { value: declaredBytes });
+  return file;
+}
+
 describe("new card form staging files", () => {
   test("paste stages an image thumbnail and a file row, each with a remove button", () => {
     const { fetchFn } = recordingFetchAny(() => ({ status: 500, json: { ok: false } }));
@@ -814,6 +830,7 @@ describe("new card form staging files", () => {
 
     // Unchanged retry: same key, same staged file, no warning.
     submit(world);
+    await waitFor(() => calls.length === 2, "second save call");
     await waitFor(() => world.error.textContent.includes("not reachable"), "second lost reply");
     expect(calls).toHaveLength(2);
     expect(calls[1]?.form?.fields.idempotencyKey).toBe(calls[0]?.form?.fields.idempotencyKey);
@@ -837,6 +854,186 @@ describe("new card form staging files", () => {
     expect(calls).toHaveLength(3);
     expect(calls[2]?.form?.fields.idempotencyKey).not.toBe(calls[0]?.form?.fields.idempotencyKey);
     expect(calls[2]?.form?.files.map((file) => file.name)).toEqual(["other.txt"]);
+  });
+
+  test("swapping in different bytes with the same name and size after a lost reply warns first", async () => {
+    const { calls, fetchFn } = recordingFetchAny((call) =>
+      call === 1
+        ? "throw"
+        : {
+            status: 201,
+            json: {
+              ok: true,
+              number: 15,
+              title: "Swapped bytes",
+              woken: true,
+              bot: "Chief",
+              attachments: { saved: 1, failures: [] },
+            },
+          },
+    );
+    const world = stagedWorld(fetchFn);
+    world.title.value = "Swapped bytes";
+    pasteFiles(world, [new File(["aaaa"], "swap.txt", { type: "text/plain" })]);
+    submit(world);
+    await waitFor(() => world.error.textContent.includes("not reachable"), "lost reply error");
+    expect(calls).toHaveLength(1);
+
+    // Same name, same size, same type, different bytes: the content changed, so the
+    // first submit only warns and sends nothing under the old key.
+    const remove = world.attachRoot?.querySelectorAll(".pending-remove")[0];
+    if (!remove) throw new Error("no remove button");
+    fire(remove, "click");
+    pasteFiles(world, [new File(["bbbb"], "swap.txt", { type: "text/plain" })]);
+    submit(world);
+    await waitFor(
+      () => world.error.textContent.includes("could not be confirmed"),
+      "bytes-swapped warning",
+    );
+    await Bun.sleep(30);
+    expect(calls).toHaveLength(1);
+    expect(world.saved).toEqual([]);
+
+    submit(world);
+    await waitFor(() => world.saved.length === 1, "saved notice");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.form?.fields.idempotencyKey).not.toBe(calls[0]?.form?.fields.idempotencyKey);
+    const swapped = calls[1]?.form?.files[0];
+    if (!swapped) throw new Error("no sent file");
+    expect(await swapped.text()).toBe("bbbb");
+  });
+
+  test("re-staging identical bytes after a lost reply retries under the same key with no warning", async () => {
+    const { calls, fetchFn } = recordingFetchAny((call) =>
+      call === 1
+        ? "throw"
+        : {
+            status: 201,
+            json: {
+              ok: true,
+              number: 16,
+              title: "Identical bytes",
+              woken: true,
+              bot: "Chief",
+              attachments: { saved: 1, failures: [] },
+            },
+          },
+    );
+    const world = stagedWorld(fetchFn);
+    world.title.value = "Identical bytes";
+    pasteFiles(world, [new File(["aaaa"], "same.txt", { type: "text/plain" })]);
+    submit(world);
+    await waitFor(() => world.error.textContent.includes("not reachable"), "lost reply error");
+
+    const remove = world.attachRoot?.querySelectorAll(".pending-remove")[0];
+    if (!remove) throw new Error("no remove button");
+    fire(remove, "click");
+    pasteFiles(world, [new File(["aaaa"], "same.txt", { type: "text/plain" })]);
+    submit(world);
+    await waitFor(() => world.saved.length === 1, "saved notice");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.form?.fields.idempotencyKey).toBe(calls[0]?.form?.fields.idempotencyKey);
+    const resent = calls[1]?.form?.files[0];
+    if (!resent) throw new Error("no sent file");
+    expect(await resent.text()).toBe("aaaa");
+  });
+
+  test("removing one staged file after an uncertain reply counts as an edited draft", async () => {
+    const { calls, fetchFn } = recordingFetchAny((call) =>
+      call === 1
+        ? "throw"
+        : {
+            status: 201,
+            json: {
+              ok: true,
+              number: 17,
+              title: "Removed one",
+              woken: true,
+              bot: "Chief",
+              attachments: { saved: 1, failures: [] },
+            },
+          },
+    );
+    const world = stagedWorld(fetchFn);
+    world.title.value = "Removed one";
+    pasteFiles(world, [textFile("gone.txt"), textFile("kept.txt")]);
+    submit(world);
+    await waitFor(() => world.error.textContent.includes("not reachable"), "lost reply error");
+
+    const remove = world.attachRoot?.querySelectorAll(".pending-remove")[0];
+    if (!remove) throw new Error("no remove button");
+    fire(remove, "click");
+    submit(world);
+    await waitFor(
+      () => world.error.textContent.includes("could not be confirmed"),
+      "remove-one warning",
+    );
+    await Bun.sleep(30);
+    expect(calls).toHaveLength(1);
+
+    submit(world);
+    await waitFor(() => world.saved.length === 1, "saved notice");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.form?.fields.idempotencyKey).not.toBe(calls[0]?.form?.fields.idempotencyKey);
+    expect(calls[1]?.form?.files.map((file) => file.name)).toEqual(["kept.txt"]);
+  });
+
+  test("files past the total staged limit are not staged and are named in the form", async () => {
+    const { calls, fetchFn } = recordingFetchAny(() => ({
+      status: 201,
+      json: {
+        ok: true,
+        number: 18,
+        title: "Total limit",
+        woken: true,
+        bot: "Chief",
+        attachments: { saved: 10, failures: [] },
+      },
+    }));
+    const world = stagedWorld(fetchFn);
+    world.title.value = "Total limit";
+    const unit = NEW_CARD_STAGED_BYTES_LIMIT / 10;
+    // Eleven declared-10MiB stand-ins (small real content, declared sizes): the first
+    // ten fill the staged total exactly, the eleventh is excluded by name.
+    pasteFiles(
+      world,
+      Array.from({ length: 11 }, (_unused, index) =>
+        declaredSizeFile(`big-${index + 1}.txt`, unit),
+      ),
+    );
+    expect(stagedRows(world)).toHaveLength(10);
+    expect(world.attachRoot?.textContent).toContain(
+      "big-11.txt was not added: over the total size limit.",
+    );
+
+    submit(world);
+    await waitFor(() => world.saved.length === 1, "saved notice");
+    expect(calls[0]?.form?.files.map((file) => file.name)).toEqual(
+      Array.from({ length: 10 }, (_unused, index) => `big-${index + 1}.txt`),
+    );
+    expect(world.saved).toEqual(["Saved for Chief. Chief has been woken."]);
+  });
+
+  test("a later small file still stages in the same batch after an over-total file is excluded", () => {
+    const { fetchFn } = recordingFetchAny(() => ({ status: 500, json: { ok: false } }));
+    const world = stagedWorld(fetchFn);
+    pasteFiles(world, [
+      declaredSizeFile("huge.txt", NEW_CARD_STAGED_BYTES_LIMIT + 1),
+      textFile("small.txt"),
+    ]);
+    expect(stagedRows(world)).toHaveLength(1);
+    expect(stagedRows(world)[0]?.textContent).toContain("small.txt");
+    expect(world.attachRoot?.textContent).toContain(
+      "huge.txt was not added: over the total size limit.",
+    );
+  });
+
+  test("a single file over the per-file limit still stages, for the save-time refusal by name", () => {
+    const { fetchFn } = recordingFetchAny(() => ({ status: 500, json: { ok: false } }));
+    const world = stagedWorld(fetchFn);
+    pasteFiles(world, [declaredSizeFile("over-one.txt", 11 * 1024 * 1024)]);
+    expect(stagedRows(world)).toHaveLength(1);
+    expect(world.attachRoot?.textContent).not.toContain("was not added");
   });
 });
 

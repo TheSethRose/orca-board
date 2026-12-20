@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_ATTACHMENT_BYTES } from "../src/attachment";
@@ -405,6 +406,65 @@ describe("POST /api/items multipart saves with files", () => {
       expect(blockIndexes(blocks, isAdd)).toHaveLength(1);
       expect(blockIndexes(blocks, isComment)).toHaveLength(2);
       expect(seen).toHaveLength(1);
+    } finally {
+      stub.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a body past the total cap is refused with the total named, creating and waking nothing", async () => {
+    const { dir, seen, argsFile, stub, board } = await stagedBoard();
+    try {
+      // Stand-in for an over-total body: only the declared content-length is sent
+      // (one byte past the server cap of ten 10 MiB files plus 1 MiB of framing
+      // slack), with no body bytes at all, so the test allocates nothing large.
+      const declared = MAX_ATTACHMENT_BYTES * 10 + 1024 * 1024 + 1;
+      const reply = await new Promise<string>((resolve, reject) => {
+        let settled = false;
+        const socket = connect(board.port, "127.0.0.1", () => {
+          socket.write(
+            `POST /api/items HTTP/1.1\r\n` +
+              `Host: 127.0.0.1:${board.port}\r\n` +
+              `Content-Type: multipart/form-data; boundary=x\r\n` +
+              `Content-Length: ${declared}\r\n` +
+              `Connection: close\r\n\r\n`,
+          );
+        });
+        let data = "";
+        const finish = (value: string) => {
+          if (settled) return;
+          settled = true;
+          socket.destroy();
+          resolve(value);
+        };
+        socket.setTimeout(5_000, () => {
+          socket.destroy();
+          if (!settled) {
+            settled = true;
+            reject(new Error(`timed out waiting for the refusal; got: ${data.slice(0, 200)}`));
+          }
+        });
+        socket.on("data", (chunk) => {
+          data += chunk.toString();
+          if (data.includes("too large together")) finish(data);
+        });
+        socket.on("end", () => finish(data));
+        socket.on("error", (error) => {
+          if (!settled) {
+            settled = true;
+            reject(error);
+          }
+        });
+      });
+      expect(reply).toContain("413");
+      expect(reply).toContain(
+        "The files together are too large. Attachments take up to 100 MB in total.",
+      );
+      expect(reply).not.toContain("That file is too large.");
+      const blocks = argBlocks(await readFile(argsFile, "utf8"));
+      expect(blockIndexes(blocks, isAdd)).toHaveLength(0);
+      expect(blockIndexes(blocks, isComment)).toHaveLength(0);
+      expect(seen).toEqual([]);
     } finally {
       stub.stop(true);
       await rm(dir, { recursive: true, force: true });

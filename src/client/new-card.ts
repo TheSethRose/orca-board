@@ -11,6 +11,16 @@ type Dialog = HTMLElement & {
 /** The bot every card from this form goes to, matching the server's default when none is named. */
 export const NEW_CARD_DEFAULT_BOT = "Chief";
 
+/**
+ * The most staged file bytes the form accepts in total: ten max-size files, at the
+ * 10 MB per-file limit attachments already have. This mirrors the file-bytes budget
+ * inside the server's save request-body cap (NEW_CARD_UPLOAD_MAX_BYTES in
+ * src/server.ts), whose extra 1 MiB is multipart framing slack, so a save staged
+ * within this limit fits the body the server reads. A file that would take the
+ * staged total past it is not staged; the form names it instead.
+ */
+export const NEW_CARD_STAGED_BYTES_LIMIT = 10 * 10 * 1024 * 1024;
+
 /** The form's elements, by their index.html ids. */
 export interface NewCardElements {
   dialog: Dialog;
@@ -45,8 +55,9 @@ export interface NewCardDeps extends NewCardElements {
 
 /**
  * The fields as sent in one save body, minus the key itself. `files` is the staged set's
- * signature (each file's name, size, type, and stamp), so changing the staged files after
- * a lost reply counts as editing the draft exactly like changing the text does.
+ * content signature (each file's name, size, and byte digest), so replacing, adding, or
+ * removing a staged file after a lost reply counts as editing the draft exactly like
+ * changing the text does, even when the replacement file shares the same name and size.
  */
 interface SentFields {
   title: string;
@@ -58,8 +69,48 @@ function sameFields(a: SentFields, b: SentFields): boolean {
   return a.title === b.title && a.details === b.details && a.files === b.files;
 }
 
-function fileSignature(files: readonly File[]): string {
-  return JSON.stringify(files.map((file) => [file.name, file.size, file.type, file.lastModified]));
+/**
+ * A content identity for one staged file: a SHA-256 digest of its bytes, computed
+ * once when the file is staged. Name, size, and type alone cannot tell two files
+ * apart, so the edited-draft check compares these digests (with name and size,
+ * mirroring the server's save fingerprint) instead of metadata. Re-staging the
+ * identical bytes under the same name yields the identical identity.
+ */
+async function contentDigest(file: File): Promise<string> {
+  let bytes: Uint8Array<ArrayBuffer>;
+  try {
+    bytes = new Uint8Array(await file.arrayBuffer());
+  } catch {
+    return `unread:${file.name}:${file.size}`;
+  }
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    try {
+      const hash = await subtle.digest("SHA-256", bytes);
+      return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    } catch {
+      // Fall through to the plain byte hash below.
+    }
+  }
+  let fnv = 0x811c9dc5;
+  let djb = 5381;
+  for (const byte of bytes) {
+    fnv = Math.imul(fnv ^ byte, 0x01000193) >>> 0;
+    djb = (Math.imul(djb, 33) ^ byte) >>> 0;
+  }
+  return `bytes:${fnv.toString(16)}:${djb.toString(16)}`;
+}
+
+/**
+ * The staged set's identity for the sent-fields snapshot: each file's name, size,
+ * and content digest, in staged order. Resolving it awaits any digest still being
+ * computed, so a submit right after staging still compares contents.
+ */
+async function fileSignature(pending: readonly PendingFile[]): Promise<string> {
+  const parts = await Promise.all(
+    pending.map(async (entry) => [entry.file.name, entry.file.size, await entry.digest]),
+  );
+  return JSON.stringify(parts);
 }
 
 /** One file staged in the form, held locally until the card is saved. */
@@ -67,6 +118,8 @@ interface PendingFile {
   file: File;
   /** The preview object URL for an image, or null for a file row. */
   url: string | null;
+  /** The file's content identity, resolving once its bytes have been hashed. */
+  digest: Promise<string>;
 }
 
 /** Whether the staged preview shows a thumbnail: a raster image type, as saved attachments do. */
@@ -108,10 +161,14 @@ function makeSaveKey(): string {
  *
  * Files staged in the form ride that same keyed save: they are held locally until
  * submit, sent with it as multipart form data, and stored by the server on the new
- * item before the wake fires. The staged set is part of the sent-fields snapshot, so
- * changing it after a lost reply warns and saves under a fresh key just like editing
- * the text. A retry of the unchanged draft replays the server's stored outcome, file
- * failures included, without uploading anything again.
+ * item before the wake fires. The staged set is part of the sent-fields snapshot by
+ * content identity (a digest of each file's bytes), so replacing a file with
+ * different bytes, adding one, or removing one after a lost reply warns and saves
+ * under a fresh key just like editing the text, while re-staging the identical
+ * bytes retries under the same key. Staged bytes are capped in total at
+ * NEW_CARD_STAGED_BYTES_LIMIT; a file that would pass the cap is not staged and
+ * is named in the form instead. A retry of the unchanged draft replays the
+ * server's stored outcome, file failures included, without uploading again.
  */
 export function createNewCard(deps: NewCardDeps) {
   const lockable: HTMLElement[] = [deps.title, deps.details, deps.submit, deps.cancel, deps.close];
@@ -133,6 +190,13 @@ export function createNewCard(deps: NewCardDeps) {
    */
   let pendingFiles: PendingFile[] = [];
   let pendingList: HTMLElement | null = null;
+  let excludedList: HTMLElement | null = null;
+  /**
+   * Files refused at staging for the total size limit, by name and size, shown in the
+   * form until the staged set is dropped. A later file in the same batch can still
+   * stage when it fits; refusing one never blocks the rest.
+   */
+  let excludedFiles: { name: string; size: number }[] = [];
   let dropOverlay: HTMLElement | null = null;
   let dragDepth = 0;
 
@@ -195,11 +259,41 @@ export function createNewCard(deps: NewCardDeps) {
       return el("div", { className: "pending-attachment" }, [label, remove]);
     });
     pendingList.replaceChildren(...rows);
+    if (excludedList !== null) {
+      excludedList.replaceChildren(
+        ...excludedFiles.map((excluded) =>
+          el("p", { className: "attach-error", role: "alert" }, [
+            `${excluded.name} was not added: over the total size limit.`,
+          ]),
+        ),
+      );
+    }
   }
 
+  /**
+   * Stages each file in order while the staged total stays within
+   * NEW_CARD_STAGED_BYTES_LIMIT. A file that would pass the limit is not staged and
+   * is named in the form instead; later files in the batch can still stage when
+   * they fit. A single file over the per-file limit still stages here and is
+   * refused by name at save time, as a details upload is refused by its server.
+   */
   function addPending(files: Iterable<File>) {
     if (saving) return;
-    for (const file of files) pendingFiles.push({ file, url: previewUrl(file) });
+    let total = pendingFiles.reduce((sum, pending) => sum + pending.file.size, 0);
+    for (const file of files) {
+      const name = file.name || "attachment";
+      if (total + file.size <= NEW_CARD_STAGED_BYTES_LIMIT) {
+        pendingFiles.push({ file, url: previewUrl(file), digest: contentDigest(file) });
+        total += file.size;
+        excludedFiles = excludedFiles.filter(
+          (excluded) => !(excluded.name === name && excluded.size === file.size),
+        );
+      } else if (
+        !excludedFiles.some((excluded) => excluded.name === name && excluded.size === file.size)
+      ) {
+        excludedFiles.push({ name, size: file.size });
+      }
+    }
     renderPending();
   }
 
@@ -207,6 +301,7 @@ export function createNewCard(deps: NewCardDeps) {
   function clearPendingFiles() {
     for (const pending of pendingFiles) revokePreview(pending);
     pendingFiles = [];
+    excludedFiles = [];
     renderPending();
   }
 
@@ -229,9 +324,11 @@ export function createNewCard(deps: NewCardDeps) {
     });
     lockable.push(attachButton, attachInput);
     pendingList = el("div", { className: "new-card-pending" });
+    excludedList = el("div", { className: "attach-errors" });
     deps.attachRoot.append(
       el("div", { className: "attach-controls" }, [attachButton, attachInput]),
       pendingList,
+      excludedList,
     );
     renderPending();
 
@@ -353,11 +450,18 @@ export function createNewCard(deps: NewCardDeps) {
       deps.title.focus();
       return;
     }
-    const staged = pendingFiles.map((pending) => pending.file);
+    // Snapshot the staged set now, by reference: its content signature resolves
+    // asynchronously, and the save sends exactly this set even if a preview is
+    // removed while a digest is still being computed. The saving guard is taken
+    // synchronously here, before that await, so a second submit in the meantime
+    // sends nothing; the warning path below releases it again.
+    saving = true;
+    const stagedPending = [...pendingFiles];
+    const staged = stagedPending.map((pending) => pending.file);
     const fields: SentFields = {
       title,
       details: deps.details.value,
-      files: fileSignature(staged),
+      files: await fileSignature(stagedPending),
     };
     if (pendingKey !== null && pendingFields !== null && !sameFields(fields, pendingFields)) {
       // The draft changed after a save whose reply was lost. Sending it under
@@ -371,6 +475,7 @@ export function createNewCard(deps: NewCardDeps) {
             "Check the board before saving a changed copy. " +
             "Save again to save this edited draft as a new card.",
         );
+        saving = false;
         return;
       }
       pendingKey = deps.makeKey?.() ?? makeSaveKey();
