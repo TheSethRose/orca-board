@@ -16,15 +16,24 @@ export interface PasteDecisionInput {
   inField: boolean;
   /** How many files the clipboard carries. */
   fileCount: number;
+  /**
+   * Whether the clipboard carries text a field paste would insert. Omitted keeps the
+   * field guard absolute, which is the details attach rule. The New card form passes
+   * it always: a text-carrying paste in a field belongs to the field (text pastes as
+   * normal even when a picture rides along), while a picture-only paste attaches
+   * even from a field, because the field has no text to take.
+   */
+  hasText?: boolean;
 }
 
 /**
- * Whether a paste attaches files to the open card: only while the detail modal is open,
- * only when the paste does not belong to a field (the answer text box included), and only
- * when the clipboard actually carries files.
+ * Whether a paste attaches files to the open card: only while the modal is open, only
+ * when the clipboard actually carries files, and only when the paste does not belong
+ * to a field (the answer text box included) — except that a picture-only paste (no
+ * text for a field to take) still attaches from a field when `hasText` says so.
  */
 export function pasteAttaches(input: PasteDecisionInput): boolean {
-  return input.modalOpen && !input.inField && input.fileCount > 0;
+  return input.modalOpen && input.fileCount > 0 && !(input.inField && input.hasText !== false);
 }
 
 /** True when an event target is, or sits inside, a field a paste belongs to. */
@@ -38,6 +47,31 @@ export function isFieldTarget(target: EventTarget | null): boolean {
 interface FileSource {
   files?: ArrayLike<File> | null;
   items?: ArrayLike<{ kind?: string; getAsFile?: () => File | null }> | null;
+  types?: ArrayLike<string> | null;
+  getData?: (format: string) => string;
+}
+
+/**
+ * Whether a clipboard payload carries text a field paste would insert. The text
+ * itself decides when the payload can give it (a screenshot clipboard reports no
+ * text, a copied file reports its path); the format list is the fallback for
+ * payloads that cannot be read. Unreadable text counts as no text.
+ */
+export function pasteHasText(data: FileSource | null | undefined): boolean {
+  if (!data) return false;
+  if (typeof data.getData === "function") {
+    try {
+      return data.getData("text/plain").length > 0;
+    } catch {
+      return false;
+    }
+  }
+  if (data.types) {
+    for (const type of Array.from(data.types)) {
+      if (type === "text/plain") return true;
+    }
+  }
+  return false;
 }
 
 /** The files a clipboard or drop payload carries, preferring its file list over its items. */

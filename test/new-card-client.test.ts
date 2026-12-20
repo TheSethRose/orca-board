@@ -97,6 +97,17 @@ function makeWorld(fetchFn: typeof fetch, opts: { attach?: boolean } = {}): Worl
     attachRoot = mk("div");
     dropHost = mk("div");
     dialog.append(dropHost);
+    // The form and its fields sit inside the dialog, as in the real page: paste
+    // scope checks read that containment, so the fake page keeps it too.
+    form.append(
+      elements.title,
+      elements.details,
+      elements.submit,
+      elements.cancel,
+      elements.close,
+      elements.error,
+    );
+    dialog.append(form);
   }
   createNewCard({
     ...elements,
@@ -625,13 +636,43 @@ function stagedInput(world: World): FakeElement {
   return input;
 }
 
-function pasteFiles(world: World, files: File[], target: FakeElement = world.dialog) {
+/** Dispatches one paste on the document; returns whether the handler prevented it. */
+function pasteClipboard(
+  world: World,
+  clipboardData: unknown,
+  target: FakeElement = world.dialog,
+): boolean {
+  let prevented = false;
   world.document.dispatchEvent({
     type: "paste",
     target,
-    clipboardData: { files },
-    preventDefault() {},
+    clipboardData,
+    preventDefault() {
+      prevented = true;
+    },
   });
+  return prevented;
+}
+
+function pasteFiles(world: World, files: File[], target: FakeElement = world.dialog) {
+  return pasteClipboard(world, { files }, target);
+}
+
+/**
+ * The items-only clipboard shape some screenshot paths deliver: no file list at
+ * all, one file-kind item whose getAsFile() gives the picture, and no text.
+ */
+function pasteItemsOnly(world: World, files: File[], target: FakeElement = world.dialog) {
+  return pasteClipboard(
+    world,
+    {
+      files: [],
+      items: files.map((file) => ({ kind: "file", type: file.type, getAsFile: () => file })),
+      types: ["image/png"],
+      getData: () => "",
+    },
+    target,
+  );
 }
 
 function pickFiles(world: World, files: File[]) {
@@ -677,15 +718,91 @@ describe("new card form staging files", () => {
     expect(world.attachRoot?.querySelectorAll(".pending-remove")).toHaveLength(2);
   });
 
-  test("paste into a field or with the dialog closed stages nothing", () => {
+  test("an items-only paste stages a thumbnail preview, and remove takes it back", () => {
+    const { fetchFn } = recordingFetchAny(() => ({ status: 500, json: { ok: false } }));
+    const world = stagedWorld(fetchFn);
+    const prevented = pasteItemsOnly(world, [imageFile("items-shot.png")]);
+    expect(prevented).toBe(true);
+
+    const rows = stagedRows(world);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).toContain("items-shot.png");
+    expect(world.attachRoot?.querySelector(".attachment-thumb-img")).not.toBeNull();
+
+    const remove = world.attachRoot?.querySelectorAll(".pending-remove")[0];
+    if (!remove) throw new Error("no remove button");
+    fire(remove, "click");
+    expect(stagedRows(world)).toHaveLength(0);
+  });
+
+  test("a picture-only paste into Title or Details attaches, previews, and removes", () => {
+    const { fetchFn } = recordingFetchAny(() => ({ status: 500, json: { ok: false } }));
+    const world = stagedWorld(fetchFn);
+    // The pop-up opens with focus in Title, so this is the plain Cmd+V screenshot
+    // flow: no text on the clipboard for the field to take, so it attaches there.
+    expect(pasteItemsOnly(world, [imageFile("title-shot.png")], world.title)).toBe(true);
+    expect(stagedRows(world)).toHaveLength(1);
+    expect(world.attachRoot?.querySelector(".attachment-thumb-img")).not.toBeNull();
+    const removeTitle = world.attachRoot?.querySelectorAll(".pending-remove")[0];
+    if (!removeTitle) throw new Error("no remove button");
+    fire(removeTitle, "click");
+    expect(stagedRows(world)).toHaveLength(0);
+
+    expect(pasteItemsOnly(world, [imageFile("details-shot.png")], world.details)).toBe(true);
+    expect(stagedRows(world)).toHaveLength(1);
+    expect(stagedRows(world)[0]?.textContent).toContain("details-shot.png");
+  });
+
+  test("pasting text into Title or Details pastes text and stages nothing, picture or not", () => {
+    const { fetchFn } = recordingFetchAny(() => ({ status: 500, json: { ok: false } }));
+    const world = stagedWorld(fetchFn);
+    const shot = imageFile("alongside.png");
+    const withText = {
+      files: [shot],
+      items: [{ kind: "file", type: "image/png", getAsFile: () => shot }],
+      types: ["text/plain", "image/png"],
+      getData: (format: string) => (format === "text/plain" ? "typed words" : ""),
+    };
+    // Field target wins when the clipboard carries text: nothing is prevented,
+    // so the browser pastes the text into the field as normal.
+    expect(pasteClipboard(world, withText, world.title)).toBe(false);
+    expect(stagedRows(world)).toHaveLength(0);
+    expect(pasteClipboard(world, withText, world.details)).toBe(false);
+    expect(stagedRows(world)).toHaveLength(0);
+
+    // Text alone attaches nothing and prevents nothing, anywhere in the pop-up.
+    const textOnly = {
+      files: [],
+      items: [{ kind: "string", type: "text/plain", getAsFile: () => null }],
+      types: ["text/plain"],
+      getData: () => "plain words",
+    };
+    expect(pasteClipboard(world, textOnly, world.dialog)).toBe(false);
+    expect(pasteClipboard(world, textOnly, world.title)).toBe(false);
+    expect(stagedRows(world)).toHaveLength(0);
+  });
+
+  test("paste with the pop-up closed, or outside it, stages nothing", () => {
     const { fetchFn } = recordingFetchAny(() => ({ status: 500, json: { ok: false } }));
     const world = makeWorld(fetchFn, { attach: true });
-    pasteFiles(world, [textFile("closed.txt")]);
+    expect(pasteFiles(world, [textFile("closed.txt")])).toBe(false);
+    expect(pasteItemsOnly(world, [imageFile("closed.png")])).toBe(false);
     expect(stagedRows(world)).toHaveLength(0);
 
     open(world);
-    pasteFiles(world, [textFile("typed.txt")], world.details);
+    // Outside the pop-up (the board behind it, or the details surface): the open
+    // dialog alone is not enough; the paste must land inside the pop-up.
+    expect(pasteFiles(world, [textFile("outside.txt")], world.openButton)).toBe(false);
+    expect(pasteItemsOnly(world, [imageFile("outside.png")], world.openButton)).toBe(false);
     expect(stagedRows(world)).toHaveLength(0);
+  });
+
+  test("paste onto a button inside the pop-up attaches, like the details window", () => {
+    const { fetchFn } = recordingFetchAny(() => ({ status: 500, json: { ok: false } }));
+    const world = stagedWorld(fetchFn);
+    expect(pasteFiles(world, [textFile("button.txt")], world.submitButton)).toBe(true);
+    expect(stagedRows(world)).toHaveLength(1);
+    expect(stagedRows(world)[0]?.textContent).toContain("button.txt");
   });
 
   test("the picker stages a preview, and picking the same file again stages a second copy", () => {
@@ -1152,6 +1269,36 @@ describe("new card form attaching files against the real server with stubbed CLI
         expect(index).toBeLessThan(wakes[0] as number);
       }
       expect(seen).toEqual([{ bot: "Chief", number: 777, title: "Chief files card" }]);
+    } finally {
+      stub.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an items-only pasted picture is stored on the new item before the single wake", async () => {
+    const { dir, seen, argsFile, stub, board } = await stagedBoard();
+    try {
+      const fetchFn = (async (url: string, init?: RequestInit) =>
+        realFetch(`http://127.0.0.1:${board.port}${String(url)}`, init)) as typeof fetch;
+      const world = stagedWorld(fetchFn);
+      world.title.value = "Items paste card";
+      pasteItemsOnly(world, [imageFile("items-shot.png")]);
+      expect(stagedRows(world)).toHaveLength(1);
+      submit(world);
+      await waitFor(() => world.saved.length === 1, "saved notice");
+      expect(world.saved).toEqual(["Saved for Chief. Chief has been woken."]);
+
+      const blocks = argBlocks(await readFile(argsFile, "utf8"));
+      const adds = blockIndexes(blocks, isAdd);
+      const comments = blockIndexes(blocks, isComment);
+      const wakes = blockIndexes(blocks, isWake);
+      expect(adds).toHaveLength(1);
+      expect(comments).toHaveLength(1);
+      expect(wakes).toHaveLength(1);
+      expect(blocks[adds[0] as number]).toContain("bot:Chief");
+      expect(adds[0] as number).toBeLessThan(comments[0] as number);
+      expect(comments[0] as number).toBeLessThan(wakes[0] as number);
+      expect(seen).toEqual([{ bot: "Chief", number: 777, title: "Items paste card" }]);
     } finally {
       stub.stop(true);
       await rm(dir, { recursive: true, force: true });

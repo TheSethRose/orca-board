@@ -8,6 +8,7 @@ import {
   filesOf,
   formatBytes,
   pasteAttaches,
+  pasteHasText,
   renderAttachControls,
   runAttachBatch,
   uploadOne,
@@ -24,6 +25,47 @@ describe("pasteAttaches", () => {
     expect(pasteAttaches({ ...open, inField: true })).toBe(false);
     expect(pasteAttaches({ ...open, fileCount: 0 })).toBe(false);
     expect(pasteAttaches({ ...open, fileCount: 3 })).toBe(true);
+  });
+
+  test("a text-carrying paste in a field still belongs to the field; a picture-only paste does not", () => {
+    // hasText omitted keeps the details rule absolute: a field paste never attaches.
+    expect(pasteAttaches({ ...open, inField: true })).toBe(false);
+    // The clipboard carries text the field would insert: the field wins, picture or not.
+    expect(pasteAttaches({ ...open, inField: true, hasText: true })).toBe(false);
+    // The clipboard carries no text (a screenshot): nothing for the field to take,
+    // so the picture attaches even from a field.
+    expect(pasteAttaches({ ...open, inField: true, hasText: false })).toBe(true);
+    // Outside a field the text flag changes nothing.
+    expect(pasteAttaches({ ...open, hasText: true })).toBe(true);
+    expect(pasteAttaches({ ...open, hasText: false })).toBe(true);
+  });
+});
+
+describe("pasteHasText", () => {
+  test("reads the text itself when the payload can give it", () => {
+    expect(pasteHasText({ getData: () => "copied words" })).toBe(true);
+    // A screenshot clipboard: the format is there in name only, with no text behind it.
+    expect(pasteHasText({ types: ["image/png"], getData: () => "" })).toBe(false);
+    expect(pasteHasText({ getData: () => "" })).toBe(false);
+  });
+
+  test("falls back to the format list when the text cannot be read directly", () => {
+    expect(pasteHasText({ types: ["text/plain", "Files"] })).toBe(true);
+    expect(pasteHasText({ types: ["image/png"] })).toBe(false);
+    expect(pasteHasText({})).toBe(false);
+  });
+
+  test("reads nothing from an empty, missing, or unreadable payload", () => {
+    expect(pasteHasText(null)).toBe(false);
+    expect(pasteHasText(undefined)).toBe(false);
+    expect(
+      pasteHasText({
+        types: ["text/plain"],
+        getData: () => {
+          throw new Error("unreadable");
+        },
+      }),
+    ).toBe(false);
   });
 });
 

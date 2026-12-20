@@ -1,5 +1,5 @@
 import type { NewCardResponse } from "../new-card";
-import { filesOf, formatBytes, isFieldTarget, pasteAttaches } from "./attachment";
+import { filesOf, formatBytes, isFieldTarget, pasteAttaches, pasteHasText } from "./attachment";
 import { el, icon } from "./dom";
 import { CLOSE_ICON, FILE_ICON, PAPERCLIP_ICON } from "./icons";
 
@@ -432,17 +432,35 @@ export function createNewCard(deps: NewCardDeps) {
     );
     renderPending();
 
-    // Paste stages files the same way the details attach them: only while this dialog
-    // is open, only outside a field (a paste into Title or Details belongs there), and
-    // only when the clipboard carries files. The decision itself is the details' own.
+    // Paste-inside check: the event's path carries the pop-up when the paste lands
+    // anywhere in it (dialog background and buttons included); a paste outside it
+    // (the board behind, or the details surface) stages nothing here.
+    function pasteInsideDialog(event: ClipboardEvent): boolean {
+      const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+      if (path.length > 0) return path.includes(deps.dialog);
+      const target = event.target;
+      return target instanceof Element && (target === deps.dialog || deps.dialog.contains(target));
+    }
+
+    // Paste stages files the same way the details attach them, scoped to this
+    // pop-up: only while this dialog is open and the paste lands inside it, and
+    // only when the clipboard carries files (its file list, or file items alone
+    // via getAsFile). A paste into Title or Details that carries text belongs to
+    // that field and pastes text as normal, even when the clipboard also carries
+    // a picture. A picture-only paste (a screenshot) attaches anywhere in the
+    // pop-up, field included, because the field has no text to take. Text-only
+    // paste attaches nothing and prevents nothing. The decision itself is the
+    // details' own.
     document.addEventListener("paste", (event) => {
       const files = filesOf(event.clipboardData);
       if (
         saving ||
+        !pasteInsideDialog(event) ||
         !pasteAttaches({
           modalOpen: deps.dialog.open,
           inField: isFieldTarget(event.target),
           fileCount: files.length,
+          hasText: pasteHasText(event.clipboardData),
         })
       ) {
         return;
