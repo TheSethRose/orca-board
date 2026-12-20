@@ -3,6 +3,7 @@ import "@ui-sdk/web/collapsible";
 import "@ui-sdk/web/dialog";
 import "@ui-sdk/web/toggle";
 import {
+  type BotMessage,
   buildBoard,
   COLUMNS,
   type ColumnKey,
@@ -17,6 +18,7 @@ import {
   initialColumnSettings,
   insertionSlot,
   itemLabel,
+  type MessagesResponse,
   mergeVisibleOrder,
   moveColumnKey,
   NO_ACTIVE_WAIT_LABEL,
@@ -27,6 +29,7 @@ import {
   partitionPlanned,
   plannedBlocked,
   type ResolvedDependency,
+  recentMessageCounts,
   setBotHidden,
   setColumnHidden,
   setPlannedBlockedOpen,
@@ -52,6 +55,7 @@ import {
   REFRESH_ICON,
   STATUS_ICONS,
 } from "./icons";
+import { createMessagesPanel } from "./messages-panel";
 import { initNewCard } from "./new-card";
 
 const POLL_MS = 12_000;
@@ -76,6 +80,15 @@ const columnsListEl = document.getElementById("columns-list") as HTMLElement;
 const hideBotsButtonEl = document.getElementById("hide-bots-open") as HTMLButtonElement;
 const hideBotsPanelEl = document.getElementById("hide-bots-panel") as HTMLElement;
 const hideBotsListEl = document.getElementById("hide-bots-list") as HTMLElement;
+const messagesButtonEl = document.getElementById("messages-open") as HTMLButtonElement;
+const messagesPanelEl = document.getElementById("messages-panel") as HTMLElement;
+const messagesBackdropEl = document.getElementById("messages-backdrop") as HTMLElement;
+const messagesCloseEl = document.getElementById("messages-close") as HTMLButtonElement;
+const messagesFilterEl = document.getElementById("messages-filter") as HTMLElement;
+const messagesFilterLabelEl = document.getElementById("messages-filter-label") as HTMLElement;
+const messagesClearEl = document.getElementById("messages-clear") as HTMLButtonElement;
+const messagesStateEl = document.getElementById("messages-state") as HTMLElement;
+const messagesListEl = document.getElementById("messages-list") as HTMLElement;
 
 let items: Item[] = [];
 let loadedAt: number | null = null;
@@ -85,6 +98,11 @@ let bots = initialBots(location.search, readLocal(BOTS_KEY));
 let shownBots = bots;
 /** Every bot that owned a visible item at the last render, for the Hide bots picker. */
 let knownBots: string[] = [];
+
+/** The last good bot messages, refreshed on the board's own cycle. */
+let boardMessages: BotMessage[] = [];
+/** Whether the last messages read failed; the panel then shows its one-line error. */
+let messagesFailed = false;
 
 /** The stored Clear state, or null when Done was never cleared (or storage is invalid). */
 let doneClear: DoneClearState | null = parseDoneClear(readLocal(DONE_CLEARED_KEY), Date.now());
@@ -137,7 +155,7 @@ function writeLocal(key: string, value: string) {
 }
 
 /** Everything a card shows except its relative time, which the ticker updates in place. */
-const signature = (item: Item, dependencies?: DependencyState) =>
+const signature = (item: Item, dependencies?: DependencyState, messageCount = 0) =>
   JSON.stringify([
     item.title,
     item.status,
@@ -146,6 +164,8 @@ const signature = (item: Item, dependencies?: DependencyState) =>
     item.assignee,
     item.pr,
     item.questions,
+    // The message badge count is part of what the card shows, like the answer feedback.
+    messageCount,
     item.wait,
     // Dependency state decides the group, the blocked appearance and the waiting-on
     // line, so any change to it must count as a card change and force a re-render:
@@ -200,7 +220,7 @@ function renderWaitLines(item: Item): HTMLElement[] {
   return lines;
 }
 
-function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
+function renderCard(item: Item, dependencies?: DependencyState, messageCount = 0): HTMLElement {
   const meta = el("div", { className: "card-meta" }, [
     renderAvatar(item.owner),
     el("span", { className: "owner" }, [item.owner]),
@@ -236,7 +256,7 @@ function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
       className: ["card", blocked ? "is-blocked" : "", unseen ? "has-unseen" : ""]
         .filter(Boolean)
         .join(" "),
-      dataset: { id: item.id, sig: signature(item, dependencies) },
+      dataset: { id: item.id, sig: signature(item, dependencies, messageCount) },
     },
     [
       el("h3", { className: "card-title" }, [
@@ -268,21 +288,31 @@ function renderCard(item: Item, dependencies?: DependencyState): HTMLElement {
       }),
     );
   }
-  if (item.pr) {
-    card.append(
-      el("div", { className: "card-foot" }, [
-        el(
-          "a",
-          { className: "pr", href: item.pr.url, target: "_blank", rel: "noopener noreferrer" },
-          [
-            icon(PR_ICON, "pr-icon", "sm"),
-            item.pr.number ? `PR #${item.pr.number}` : "Pull request",
-            el("span", { className: "sr-only" }, [" (opens in a new tab)"]),
-          ],
-        ),
-      ]),
+  const foot: Node[] = [];
+  if (messageCount > 0) {
+    const cardLabel = fullLabel ?? item.title;
+    foot.push(
+      messagesPanel.badge(
+        { id: item.id, owner: item.owner, number: item.number },
+        messageCount,
+        cardLabel,
+      ),
     );
   }
+  if (item.pr) {
+    foot.push(
+      el(
+        "a",
+        { className: "pr", href: item.pr.url, target: "_blank", rel: "noopener noreferrer" },
+        [
+          icon(PR_ICON, "pr-icon", "sm"),
+          item.pr.number ? `PR #${item.pr.number}` : "Pull request",
+          el("span", { className: "sr-only" }, [" (opens in a new tab)"]),
+        ],
+      ),
+    );
+  }
+  if (foot.length) card.append(el("div", { className: "card-foot" }, foot));
   return card;
 }
 
@@ -476,6 +506,8 @@ function renderColumns() {
   const board = buildBoard(items, { now: Date.now(), bots, doneClear, columnSettings });
   knownBots = board.bots;
   renderChips(board.bots, board.selected);
+  // Badge counts are worked out once per render, not once per column.
+  const messageCounts = recentMessageCounts(boardMessages, items, Date.now());
   const sections: HTMLElement[] = [];
   for (const column of board.columns) {
     let section = boardEl.querySelector<HTMLElement>(`section[data-key="${column.key}"]`);
@@ -497,15 +529,16 @@ function renderColumns() {
     const fillList = (list: HTMLElement, listItems: Item[]): number => {
       const next = listItems.map((item) => {
         const dependencies = board.dependencies.get(item.id);
+        const messageCount = messageCounts.get(item.id) ?? 0;
         const old = existing.get(item.id);
-        if (old && old.dataset.sig === signature(item, dependencies)) {
+        if (old && old.dataset.sig === signature(item, dependencies, messageCount)) {
           const time = old.querySelector<HTMLElement>("time");
           if (time && time.dataset.ts !== String(validTime(item.changedAt) ?? "")) {
             setTime(time, item.changedAt);
           }
           return old;
         }
-        return renderCard(item, dependencies);
+        return renderCard(item, dependencies, messageCount);
       });
       // Reuse unchanged nodes so focus and open panels survive a refresh.
       next.forEach((node, i) => {
@@ -674,12 +707,16 @@ async function refresh() {
     failedAt = null;
     showError(null);
     showWarning(body.warning);
+    // The board paints first. Messages ride the same cycle but arrive separately, so a
+    // slow inbox read never delays the board; loadMessages updates badges when they land.
     renderColumns();
+    void loadMessages();
   } catch (error) {
     failedAt = Date.now();
     const message =
       error instanceof TypeError ? "The board server is not reachable." : (error as Error).message;
     showError(message);
+    void loadMessages();
   } finally {
     refreshing = false;
     setRefreshBusy(false);
@@ -698,6 +735,52 @@ async function refresh() {
 refreshButtonEl.addEventListener("click", () => {
   if (refreshing) return;
   void refresh();
+});
+
+/**
+ * Reads recent bot messages on the board's own refresh cycle, keeping the last good list on
+ * failure. This never blocks the board: it runs after the board paints, then refreshes the
+ * panel (while open) and the card badges into place when the list changes. A retained
+ * board whose items refresh failed likewise gets fresh badge counts, expiry included, on
+ * the next successful items refresh, which re-renders the counts against the new now.
+ */
+async function loadMessages() {
+  const before = JSON.stringify(boardMessages);
+  try {
+    const response = await fetch("/api/messages", { cache: "no-store" });
+    const body = (await response.json().catch(() => null)) as MessagesResponse | null;
+    if (body?.ok) {
+      boardMessages = body.messages;
+      messagesFailed = false;
+    } else {
+      messagesFailed = true;
+    }
+  } catch {
+    messagesFailed = true;
+  }
+  if (messagesPanel.isOpen()) messagesPanel.render();
+  if (loadedAt !== null && JSON.stringify(boardMessages) !== before) renderColumns();
+}
+
+/**
+ * The Messages panel and its wiring (header button, badge clicks, close paths, filter
+ * state) live in messages-panel.ts so tests can drive the real handlers. The board
+ * supplies the current messages, items, and read trigger; the panel renders from them.
+ */
+const messagesPanel = createMessagesPanel({
+  button: messagesButtonEl,
+  panel: messagesPanelEl,
+  backdrop: messagesBackdropEl,
+  close: messagesCloseEl,
+  filterBar: messagesFilterEl,
+  filterLabel: messagesFilterLabelEl,
+  clear: messagesClearEl,
+  state: messagesStateEl,
+  list: messagesListEl,
+  getMessages: () => boardMessages,
+  getItems: () => items,
+  isFailed: () => messagesFailed,
+  loadMessages: () => void loadMessages(),
 });
 
 function setBots(next: string[]) {
@@ -727,16 +810,18 @@ function openPrerequisite(prerequisite: ResolvedDependency) {
     statusDisplayLabel(target.status),
     () => refresh(),
     openPrerequisite,
+    items,
     () => rerenderBoard(),
   );
 }
 
 // A click anywhere on a card opens its details, except on the PR link, the item ID (which
-// stays selectable so it can be copied), its copy button, or its answer controls.
+// stays selectable so it can be copied), its copy button, its answer controls, or its
+// message badge.
 boardEl.addEventListener("click", (event) => {
   const target = event.target as HTMLElement;
   if (
-    target.closest("a, .item-id, .copy-id, .answer-controls") ||
+    target.closest("a, .item-id, .copy-id, .answer-controls, .card-message-badge") ||
     window.getSelection()?.toString()
   )
     return;
@@ -752,6 +837,7 @@ boardEl.addEventListener("click", (event) => {
       COLUMNS.find((c) => c.key === item.status)?.title ?? item.status,
       () => refresh(),
       openPrerequisite,
+      items,
       () => rerenderBoard(),
     );
 });

@@ -1890,6 +1890,315 @@ button {
   }
 }
 
+/* Bot-to-bot messages: header panel, card badges, and the details right column. */
+
+.messages-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.messages-icon {
+  flex: none;
+}
+
+.messages-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background: oklch(0 0 0 / 0.5);
+}
+
+.messages-backdrop[hidden] {
+  display: none;
+}
+
+.messages-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 56;
+  width: min(26rem, 100vw);
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--line-strong);
+  box-shadow: 0 0 var(--space-5) var(--shadow);
+}
+
+.messages-panel[hidden] {
+  display: none;
+}
+
+.messages-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.messages-title {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 650;
+}
+
+.messages-close {
+  margin-left: auto;
+  width: var(--control-height);
+  height: var(--control-height);
+  padding: var(--space-2);
+  border-radius: var(--radius-control);
+  color: var(--ink);
+}
+
+.messages-close svg {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.messages-close:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.messages-filter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.messages-filter[hidden] {
+  display: none;
+}
+
+.messages-filter-label {
+  font-size: var(--text-meta);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.messages-clear {
+  margin-left: auto;
+}
+
+.messages-state {
+  margin: 0;
+  padding: var(--space-4);
+  color: var(--ink-soft);
+  font-size: var(--text-meta);
+}
+
+.messages-state[hidden] {
+  display: none;
+}
+
+.messages-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.message-row {
+  border-bottom: 1px solid var(--line);
+}
+
+.message-head {
+  all: unset;
+  cursor: pointer;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+  min-height: var(--control-height);
+  padding: var(--space-3) var(--space-4);
+}
+
+.message-head:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: calc(-1 * var(--focus-offset));
+}
+
+.message-route {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--text-meta);
+  color: var(--ink-soft);
+}
+
+.message-from {
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.message-route time {
+  margin-left: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.message-subject {
+  font-size: var(--text-meta);
+  font-weight: 550;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.message-body {
+  padding: 0 var(--space-4) var(--space-3);
+}
+
+.message-body[hidden] {
+  display: none;
+}
+
+.message-text {
+  margin: 0;
+  font-size: var(--text-meta);
+  color: var(--ink);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.message-toggle {
+  all: unset;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  margin-top: var(--space-1);
+  margin-left: calc(-1 * var(--space-1));
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-control);
+  color: var(--primary);
+  font-size: var(--text-meta);
+  font-weight: 550;
+}
+
+.message-toggle:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.message-toggle:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.card-message-badge {
+  all: unset;
+  cursor: pointer;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--control-height);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--column);
+  color: var(--ink);
+  font-size: var(--text-caption);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-message-badge:hover {
+  border-color: var(--ink-soft);
+}
+
+.card-message-badge:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.card-message-icon {
+  flex: none;
+}
+
+.detail[data-slot="dialog-content"].detail-wide {
+  width: min(1100px, calc(100vw - 2 * var(--space-4)));
+}
+
+/* The two-column switch keys off the space inside the modal itself, not the viewport:
+   a fitted 1100px modal shows two columns even dropping under a 1281px viewport. */
+.detail-body {
+  container-type: inline-size;
+}
+
+.detail-layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+@container (min-width: 1000px) {
+  .detail-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    align-items: start;
+  }
+}
+
+.detail-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.detail-messages {
+  min-width: 0;
+}
+
+.detail-message-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.detail-message {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--column);
+}
+
+.detail-message-subject {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-meta);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .card-message-badge,
+  .message-head,
+  .message-toggle {
+    min-height: var(--control-height-coarse);
+  }
+
+  .messages-close {
+    width: var(--control-height-coarse);
+    height: var(--control-height-coarse);
+    min-width: var(--control-height-coarse);
+    min-height: var(--control-height-coarse);
+  }
+}
+
 /* Separate pending questions: read-only blocks for complex items, plus the
    context, detail and recommended markings the answer controls add. */
 
