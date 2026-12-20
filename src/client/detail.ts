@@ -6,6 +6,7 @@ import {
   MESSAGE_PREVIEW_LINES,
   type MessageCardRef,
   type MessagesResponse,
+  messageRouteLabel,
   messagesForCard,
   NO_ACTIVE_WAIT_LABEL,
   NO_DEADLINE_LABEL,
@@ -658,9 +659,7 @@ function detailMessageRow(message: BotMessage): HTMLElement {
   ]);
   const li = el("li", { className: "detail-message" }, [
     el("div", { className: "event-head" }, [
-      el("span", { className: "event-who" }, [
-        message.to ? `${message.from} → ${message.to}` : message.from,
-      ]),
+      el("span", { className: "event-who" }, [messageRouteLabel(message)]),
       time(message.at),
     ]),
     el("p", { className: "detail-message-subject" }, [message.subject]),
