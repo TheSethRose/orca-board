@@ -509,8 +509,9 @@ const detailPayload = {
 };
 
 function bodyFor(url: string) {
-  if (url === "/api/items") return itemsPayload;
-  if (url === "/api/items/itm_106") return detailPayload;
+  const path = url.split("?")[0];
+  if (path === "/api/items") return itemsPayload;
+  if (path === "/api/items/itm_106") return detailPayload;
   if (url === "/api/messages") return { ok: true, messages: [], fetchedAt: T0 };
   throw new Error("unexpected read " + url);
 }
@@ -658,7 +659,7 @@ try {
 
   (rowButtons[0] as FakeElement).dispatchEvent(click);
   await flush();
-  if (!fetchLog.includes("/api/items/itm_106")) {
+  if (!fetchLog.some((entry) => entry.startsWith("/api/items/itm_106"))) {
     throw new Error("opening the result made no detail read: " + fetchLog.join(","));
   }
   check("detail title", byId("detail-title").textContent, "Migrate old analytics");
