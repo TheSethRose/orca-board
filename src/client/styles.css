@@ -315,6 +315,10 @@ svg {
 
 .column-toggle {
   all: unset;
+  /* The SDK gives its trigger button position:relative at a zero-specificity :where()
+     rule, which all:unset above would beat; without a positioning context here, the
+     SDK coarse-pointer hit-area ::before positions against the viewport instead. */
+  position: relative;
   box-sizing: border-box;
   cursor: pointer;
   display: flex;
