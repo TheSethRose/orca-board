@@ -87,6 +87,7 @@ import {
   type ReadResult,
   spawnRunner,
 } from "./orca";
+import { fetchOwnAsset } from "./own-asset";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.PORT ?? 4317);
@@ -753,12 +754,31 @@ async function itemDetail(uid: string, query?: HistoryPageQuery): Promise<Detail
   }
 }
 
-/** A browser save must come from this board's own origin. No Origin header (curl) is fine. */
+/**
+ * The one non-loopback name served: Seth's Tailscale name, reached through `tailscale serve`
+ * on the https port below. The board still listens on loopback only; the serve proxy forwards
+ * the Host and Origin headers of the https URL unchanged.
+ */
+const TAILSCALE_HOST = "seths-m3-pro.tail2921d0.ts.net";
+const TAILSCALE_ORIGIN = `https://${TAILSCALE_HOST}:4317`;
+
+/**
+ * A browser save must come from this board's own origin. No Origin header (curl) is fine. On the
+ * Tailscale Host forms the only accepted Origin is the exact https origin of the serve URL: its
+ * page is https on port 4317 while the board itself is http, and an http Origin there is foreign.
+ * A present but blank Origin is foreign on those Host forms. On loopback hosts a blank Origin
+ * keeps the old treatment and counts as no Origin, as it always has.
+ */
 function hasForeignOrigin(req: Request): boolean {
   const origin = req.headers.get("origin");
-  if (!origin) return false;
+  if (origin === null) return false;
   const host = (req.headers.get("host") ?? "").toLowerCase();
-  return origin.toLowerCase() !== `http://${host}`;
+  const value = origin.toLowerCase();
+  if (host === TAILSCALE_HOST || host === `${TAILSCALE_HOST}:4317`) {
+    return value !== TAILSCALE_ORIGIN;
+  }
+  if (origin === "") return false;
+  return value !== `http://${host}`;
 }
 
 function isJsonRequest(req: Request): boolean {
@@ -1749,15 +1769,20 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * Blocks DNS rebinding: a page on another site can point its own hostname at 127.0.0.1, but the
- * browser still sends that hostname in the Host header, so only loopback names are served.
+ * browser still sends that hostname in the Host header, so only these exact names are served.
+ * Loopback names carry the listening port, as before. The Tailscale name is exact too, with no
+ * port or with the serve port 4317, and no other port: the public port never follows PORT.
+ * The lookup is a whole-value match on the lowercased header, so lookalike names never match.
  */
-const ALLOWED_HOSTS = new Set(
-  ["127.0.0.1", "localhost", "[::1]"].flatMap((name) =>
+const ALLOWED_HOSTS = new Set([
+  ...["127.0.0.1", "localhost", "[::1]"].flatMap((name) =>
     PORT === 80 ? [name, `${name}:${PORT}`] : [`${name}:${PORT}`],
   ),
-);
+  TAILSCALE_HOST,
+  `${TAILSCALE_HOST}:4317`,
+]);
 
-function isLoopbackHost(req: Request): boolean {
+function isAllowedHost(req: Request): boolean {
   return ALLOWED_HOSTS.has((req.headers.get("host") ?? "").toLowerCase());
 }
 
@@ -1770,9 +1795,27 @@ const forbidden = () => new Response("Forbidden host", { status: 403 });
 
 /**
  * Bun serves HTML imports only as static routes, which skip any check. So the page lives at a
- * random path no one can guess, and "/" fetches it after the Host check.
+ * random path no one can guess, and "/" fetches it after the Host check in development. The
+ * bundled assets are static routes too, so they skip the check as well: "/" rewrites their URLs
+ * to the guarded /_board_asset route below. In a production build the bundle route is omitted
+ * instead, so asset requests reach the fetch fallback, which serves the manifest files there
+ * after the same Host check. The manifest lists the built files; development has none.
  */
 const PAGE_PATH = `/_page-${crypto.randomUUID()}`;
+const ASSET_FILES = new Map<string, NonNullable<typeof index.files>[number]>(
+  (index.files ?? [])
+    .filter((file) => file.loader === "js" || file.loader === "css")
+    .map((file) => [`/${file.path.replace(/^\.\//, "")}`, file] as const),
+);
+const HTML_ENTRY = index.files?.find((file) => file.loader === "html");
+
+/** Points the script and style URLs in the page at the guarded asset route. */
+function withGuardedAssetUrls(html: string): string {
+  return html.replace(/(src|href)="([^"]+\.(?:js|css))"/g, (_match, attr: string, url: string) => {
+    const path = new URL(url, "http://x/").pathname;
+    return `${attr}="/_board_asset${path}"`;
+  });
+}
 
 const server: ReturnType<typeof Bun.serve> = Bun.serve({
   hostname: HOST,
@@ -1781,15 +1824,61 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
   idleTimeout: 255,
   development: !PRODUCTION,
   routes: {
-    [PAGE_PATH]: index,
+    ...(index.files ? {} : { [PAGE_PATH]: index }),
     "/": async (req) => {
-      if (!isLoopbackHost(req)) return forbidden();
+      if (!isAllowedHost(req)) return forbidden();
+      if (HTML_ENTRY) {
+        const html = await Bun.file(join(process.cwd(), HTML_ENTRY.path)).text();
+        return new Response(withGuardedAssetUrls(html), {
+          headers: { "content-type": HTML_ENTRY.headers["content-type"] },
+        });
+      }
       const page = await fetch(new URL(PAGE_PATH, server.url));
-      return new Response(page.body, page);
+      const headers = new Headers(page.headers);
+      headers.delete("content-length");
+      return new Response(withGuardedAssetUrls(await page.text()), {
+        status: page.status,
+        headers,
+      });
+    },
+    // Production assets come from the manifest files on disk, never from a fetched URL.
+    // Development assets are fetched only from this server's own emitted /_bun paths, with
+    // redirects refused rather than followed.
+    "/_board_asset/*": async (req) => {
+      if (!isAllowedHost(req)) return forbidden();
+      const path = new URL(req.url).pathname;
+      const original = path.slice("/_board_asset".length);
+      if (
+        (req.method !== "GET" && req.method !== "HEAD") ||
+        !(original.endsWith(".js") || original.endsWith(".css"))
+      ) {
+        return new Response("Not found", { status: 404 });
+      }
+      const file = ASSET_FILES.get(original);
+      if (file) {
+        return new Response(Bun.file(join(process.cwd(), file.path)), { headers: file.headers });
+      }
+      if (HTML_ENTRY) return new Response("Not found", { status: 404 });
+      const isDevAsset =
+        original.startsWith("/_bun/") &&
+        !original.includes("%") &&
+        !original.includes("\\") &&
+        !original.includes("..");
+      if (!isDevAsset) return new Response("Not found", { status: 404 });
+      const target = new URL(original, server.url);
+      try {
+        const asset = await fetchOwnAsset(target);
+        if (new URL(asset.url).origin !== target.origin) {
+          return new Response("Not found", { status: 404 });
+        }
+        return new Response(asset.body, asset);
+      } catch {
+        return new Response("Not found", { status: 404 });
+      }
     },
     "/api/items": {
       GET: async (req) => {
-        if (!isLoopbackHost(req)) return forbidden();
+        if (!isAllowedHost(req)) return forbidden();
         const body = await items();
         return Response.json(body, {
           status: body.ok ? 200 : 502,
@@ -1797,14 +1886,14 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
         });
       },
       POST: async (req) => {
-        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        if (!isAllowedHost(req) || !isLoopbackRequest(req)) return forbidden();
         return createCard(req);
       },
     },
     "/api/items/:uid": {
       // The computed page route widens every route's params to a string record.
       GET: async (req: BunRequest<string>) => {
-        if (!isLoopbackHost(req)) return forbidden();
+        if (!isAllowedHost(req)) return forbidden();
         const headers = { "cache-control": "no-store" };
         const uid = req.params.uid ?? "";
         if (!isValidUid(uid)) {
@@ -1825,7 +1914,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
     },
     "/api/automations/:id": {
       GET: async (req: BunRequest<string>) => {
-        if (!isLoopbackHost(req)) return forbidden();
+        if (!isAllowedHost(req)) return forbidden();
         const headers = { "cache-control": "no-store" };
         const id = req.params.id ?? "";
         if (!isValidUid(id)) {
@@ -1838,25 +1927,25 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
       // Bun would otherwise dispatch HEAD to the GET handler and run the CLI calls.
       // Headers only here: a HEAD must stay cheap and make no CLI calls.
       HEAD: async (req: BunRequest<string>) => {
-        if (!isLoopbackHost(req)) return forbidden();
+        if (!isAllowedHost(req)) return forbidden();
         return new Response(null, { headers: { "cache-control": "no-store" } });
       },
     },
     "/api/messages": {
       GET: async (req) => {
-        if (!isLoopbackHost(req)) return forbidden();
+        if (!isAllowedHost(req)) return forbidden();
         const { status, body } = await messagesReply();
         return Response.json(body, { status, headers: { "cache-control": "no-store" } });
       },
       // Same HEAD rule as automations: headers only, no CLI calls.
       HEAD: async (req) => {
-        if (!isLoopbackHost(req)) return forbidden();
+        if (!isAllowedHost(req)) return forbidden();
         return new Response(null, { headers: { "cache-control": "no-store" } });
       },
     },
     "/api/items/:uid/answers": {
       POST: async (req: BunRequest<string>) => {
-        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        if (!isAllowedHost(req) || !isLoopbackRequest(req)) return forbidden();
         const uid = req.params.uid ?? "";
         if (!isValidUid(uid)) {
           const body: AnswerResponse = { ok: false, error: "That item id is not valid." };
@@ -1867,7 +1956,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
     },
     "/api/items/:uid/attachments": {
       POST: async (req: BunRequest<string>) => {
-        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        if (!isAllowedHost(req) || !isLoopbackRequest(req)) return forbidden();
         const uid = req.params.uid ?? "";
         if (!isValidUid(uid)) {
           const body: AttachmentResponse = { ok: false, error: "That item id is not valid." };
@@ -1878,7 +1967,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
     },
     "/api/items/:uid/attachments/:attachmentId": {
       GET: async (req: BunRequest<string>) => {
-        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        if (!isAllowedHost(req) || !isLoopbackRequest(req)) return forbidden();
         const uid = req.params.uid ?? "";
         if (!isValidUid(uid)) {
           const body: AttachmentResponse = { ok: false, error: "That item id is not valid." };
@@ -1890,7 +1979,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
     },
     "/api/items/:uid/answers/wake": {
       POST: async (req: BunRequest<string>) => {
-        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        if (!isAllowedHost(req) || !isLoopbackRequest(req)) return forbidden();
         const uid = req.params.uid ?? "";
         if (!isValidUid(uid)) {
           const body: AnswerResponse = { ok: false, error: "That item id is not valid." };
@@ -1900,7 +1989,14 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
       },
     },
   },
-  fetch: (req) => (isLoopbackHost(req) ? new Response("Not found", { status: 404 }) : forbidden()),
+  fetch: (req) => {
+    if (!isAllowedHost(req)) return forbidden();
+    const file = ASSET_FILES.get(new URL(req.url).pathname);
+    if (!file || (req.method !== "GET" && req.method !== "HEAD")) {
+      return new Response("Not found", { status: 404 });
+    }
+    return new Response(Bun.file(join(process.cwd(), file.path)), { headers: file.headers });
+  },
 });
 
 console.log(`orca-board on ${server.url} (${FIXTURE ? `fixture ${FIXTURE}` : `CLI \`${CLI}\``})`);
