@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CHIEF_DONE_MEANS,
+  CreateFailedError,
+  CreateUncertainError,
   createChiefItem,
   isLoopbackAddress,
   parseCreatedNumber,
@@ -59,10 +61,24 @@ describe("parseCreatedNumber", () => {
     expect(parseCreatedNumber(JSON.stringify({ ok: true, result: { number: 7 } }))).toBe(7);
   });
 
-  test.each(["not json", "{}", JSON.stringify({ ok: true, result: {} })])(
-    "throws on %s",
+  test("an ok:false envelope is a definite failure", () => {
+    const stdout = JSON.stringify({ ok: false, error: { message: "nope" } });
+    expect(() => parseCreatedNumber(stdout)).toThrow(CreateFailedError);
+  });
+
+  test.each([1.5, -3, 0, 9_007_199_254_740_992])("rejects the number %s as uncertain", (number) => {
+    expect(() => parseCreatedNumber(created(number))).toThrow(CreateUncertainError);
+  });
+
+  test("a numeric id alone is not an item number", () => {
+    const stdout = JSON.stringify({ ok: true, result: { item: { id: 42 } } });
+    expect(() => parseCreatedNumber(stdout)).toThrow(CreateUncertainError);
+  });
+
+  test.each(["not json", "{}", JSON.stringify({ ok: true, result: {} }), "[]"])(
+    "unreadable replies are uncertain: %s",
     (stdout) => {
-      expect(() => parseCreatedNumber(stdout)).toThrow();
+      expect(() => parseCreatedNumber(stdout)).toThrow(CreateUncertainError);
     },
   );
 });
@@ -105,7 +121,37 @@ describe("createChiefItem", () => {
     const { run } = fakeRunner({ stdout: "", code: 1 });
     await expect(
       createChiefItem(run, { title: "Secret made up title", details: "secret details" }),
-    ).rejects.toThrow(/could not create/i);
+    ).rejects.toThrow(CreateFailedError);
+  });
+
+  test("a non-zero exit stays a definite failure even with a numbered reply", async () => {
+    const { run } = fakeRunner({ stdout: created(55), code: 1 });
+    await expect(createChiefItem(run, { title: "T", details: "" })).rejects.toThrow(
+      CreateFailedError,
+    );
+  });
+
+  test("an ok:false reply at exit 0 is a definite failure", async () => {
+    const { run } = fakeRunner({
+      stdout: JSON.stringify({ ok: false, error: { message: "nope" } }),
+    });
+    await expect(createChiefItem(run, { title: "T", details: "" })).rejects.toThrow(
+      CreateFailedError,
+    );
+  });
+
+  test("exit 0 without a usable number is uncertain, not a plain failure", async () => {
+    const { run } = fakeRunner({ stdout: JSON.stringify({ ok: true, result: {} }) });
+    await expect(createChiefItem(run, { title: "T", details: "" })).rejects.toThrow(
+      CreateUncertainError,
+    );
+  });
+
+  test("non-JSON output at exit 0 is uncertain", async () => {
+    const { run } = fakeRunner({ stdout: "saved, probably" });
+    await expect(createChiefItem(run, { title: "T", details: "" })).rejects.toThrow(
+      CreateUncertainError,
+    );
   });
 });
 
@@ -261,7 +307,10 @@ function httpRequest(
   path: string,
   body: string | undefined,
   host: string,
+  extraHeaders: Record<string, string> = {},
 ): Promise<{ status: number; body: string }> {
+  const headers: Record<string, string> = { host, ...extraHeaders };
+  if (body && !("content-type" in headers)) headers["content-type"] = "application/json";
   return new Promise((resolve, reject) => {
     const req = request(
       {
@@ -269,7 +318,7 @@ function httpRequest(
         port,
         path,
         method,
-        headers: { host, ...(body ? { "content-type": "application/json" } : {}) },
+        headers,
       },
       (res) => {
         let text = "";
@@ -285,17 +334,28 @@ function httpRequest(
   });
 }
 
-const postCard = (board: Board, payload: unknown, host?: string) =>
+const postCard = (
+  board: Board,
+  payload: unknown,
+  opts: { host?: string; origin?: string; contentType?: string } = {},
+) =>
   httpRequest(
     board.port,
     "POST",
     "/api/items",
     JSON.stringify(payload),
-    host ?? `127.0.0.1:${board.port}`,
+    opts.host ?? `127.0.0.1:${board.port}`,
+    {
+      ...(opts.origin ? { origin: opts.origin } : {}),
+      ...(opts.contentType ? { "content-type": opts.contentType } : {}),
+    },
   );
 
 /** A fake `orca` executable: records its arguments, then plays back canned JSON. */
-async function writeFakeOrca(dir: string): Promise<{ cli: string; argsFile: string }> {
+async function writeFakeOrca(
+  dir: string,
+  opts: { addReply?: string; addExit?: number } = {},
+): Promise<{ cli: string; argsFile: string }> {
   const argsFile = join(dir, "orca-args.txt");
   await writeFile(argsFile, "");
   const cli = join(dir, "fake-orca");
@@ -307,7 +367,8 @@ async function writeFakeOrca(dir: string): Promise<{ cli: string; argsFile: stri
       `printf '%s\\n' '---' >> '${argsFile}'`,
       'case " $* " in',
       '  *" item add "*)',
-      `    printf '%s\\n' '${created(777)}'`,
+      `    printf '%s\\n' '${opts.addReply ?? created(777)}'`,
+      ...(opts.addExit ? [`    exit ${opts.addExit}`] : []),
       "    ;;",
       '  *"bot list"*)',
       `    printf '%s\\n' '{"ok":true,"result":{"bots":[]}}'`,
@@ -321,6 +382,65 @@ async function writeFakeOrca(dir: string): Promise<{ cli: string; argsFile: stri
   );
   await chmod(cli, 0o755);
   return { cli, argsFile };
+}
+
+/**
+ * A fake `orca` whose first `bot list` call is slow, so a test can save a card while a board
+ * read is still in flight. It records every call, like writeFakeOrca.
+ */
+async function writeSlowListOrca(
+  dir: string,
+): Promise<{ cli: string; argsFile: string; startedFile: string }> {
+  const argsFile = join(dir, "orca-args.txt");
+  const counterFile = join(dir, "list-count.txt");
+  const startedFile = join(dir, "list-started.txt");
+  await writeFile(argsFile, "");
+  await writeFile(counterFile, "0");
+  const cli = join(dir, "fake-orca");
+  await writeFile(
+    cli,
+    [
+      "#!/bin/sh",
+      `printf '%s\\n' "$@" >> '${argsFile}'`,
+      `printf '%s\\n' '---' >> '${argsFile}'`,
+      'case " $* " in',
+      '  *" item add "*)',
+      `    printf '%s\\n' '${created(777)}'`,
+      "    ;;",
+      '  *"bot list"*)',
+      `    n=$(cat '${counterFile}' 2>/dev/null || echo 0)`,
+      "    n=$((n + 1))",
+      `    printf '%s' "$n" > '${counterFile}'`,
+      '    if [ "$n" = "1" ]; then',
+      `      touch '${startedFile}'`,
+      "      sleep 3",
+      `      printf '%s\\n' '{"ok":true,"result":{"bots":[{"name":"atlas"}]}}'`,
+      "    else",
+      `      printf '%s\\n' '{"ok":true,"result":{"bots":[]}}'`,
+      "    fi",
+      "    ;;",
+      "  *)",
+      `    printf '%s\\n' '{"ok":true,"result":{"items":[]}}'`,
+      "    ;;",
+      "esac",
+      "",
+    ].join("\n"),
+  );
+  await chmod(cli, 0o755);
+  return { cli, argsFile, startedFile };
+}
+
+async function waitForFile(path: string, timeoutMs = 8_000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    try {
+      await readFile(path, "utf8");
+      return;
+    } catch {
+      await Bun.sleep(20);
+    }
+  }
+  throw new Error(`timed out waiting for ${path}`);
 }
 
 function argBlocks(text: string): string[][] {
@@ -379,11 +499,43 @@ describe("POST /api/items with a stubbed orca executable", () => {
       const evil = await postCard(
         board,
         { title: "Made up title", details: "" },
-        `evil.example:${board.port}`,
+        { host: `evil.example:${board.port}` },
       );
       expect(evil.status).toBe(403);
       // The rejected request never reached the CLI.
       expect(argBlocks(await readFile(argsFile, "utf8"))).toHaveLength(1);
+
+      const foreign = await postCard(
+        board,
+        { title: "Made up title", details: "" },
+        { origin: "https://evil.example" },
+      );
+      expect(foreign.status).toBe(403);
+
+      const plain = await postCard(
+        board,
+        { title: "Made up title", details: "" },
+        { contentType: "text/plain" },
+      );
+      expect(plain.status).toBe(415);
+      // Neither rejected request reached the CLI.
+      expect(argBlocks(await readFile(argsFile, "utf8"))).toHaveLength(1);
+
+      const sameOrigin = await postCard(
+        board,
+        { title: "Same origin card", details: "" },
+        { origin: `http://127.0.0.1:${board.port}` },
+      );
+      expect(sameOrigin.status).toBe(201);
+      expect(JSON.parse(sameOrigin.body).ok).toBe(true);
+
+      const withCharset = await postCard(
+        board,
+        { title: "Charset card", details: "" },
+        { contentType: "application/json; charset=utf-8" },
+      );
+      expect(withCharset.status).toBe(201);
+      expect(argBlocks(await readFile(argsFile, "utf8"))).toHaveLength(3);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -453,6 +605,75 @@ describe("POST /api/items with a stubbed orca executable", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+  test("exit 0 without a number warns the card may already have been saved", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-"));
+    try {
+      const { cli } = await writeFakeOrca(dir, {
+        addReply: JSON.stringify({ ok: true, result: {} }),
+      });
+      const board = await startBoard({
+        ORCA_CLI: cli,
+        ORCA_BOARD_WAKE_URL_FILE: join(dir, "missing-wake-url"),
+      });
+      const saved = await postCard(board, { title: "Maybe saved", details: "" });
+      expect(saved.status).toBe(502);
+      expect(JSON.parse(saved.body)).toEqual({
+        ok: false,
+        error: "This card may already have been saved. Check the board before trying again.",
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a non-zero CLI exit stays a definite failure", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-"));
+    try {
+      const { cli } = await writeFakeOrca(dir, {
+        addReply: JSON.stringify({ ok: false, error: { message: "nope" } }),
+        addExit: 1,
+      });
+      const board = await startBoard({
+        ORCA_CLI: cli,
+        ORCA_BOARD_WAKE_URL_FILE: join(dir, "missing-wake-url"),
+      });
+      const saved = await postCard(board, { title: "Not saved", details: "" });
+      expect(saved.status).toBe(502);
+      expect(JSON.parse(saved.body)).toEqual({
+        ok: false,
+        error: "Could not save the card. Try again.",
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a save during an in-flight read stops that read filling the cache", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-"));
+    try {
+      const { cli, argsFile, startedFile } = await writeSlowListOrca(dir);
+      const board = await startBoard({
+        ORCA_CLI: cli,
+        ORCA_BOARD_WAKE_URL_FILE: join(dir, "missing-wake-url"),
+      });
+      const host = `127.0.0.1:${board.port}`;
+      const firstGet = httpRequest(board.port, "GET", "/api/items", undefined, host);
+      await waitForFile(startedFile);
+      const saved = await postCard(board, { title: "Saved mid-read", details: "" });
+      expect(saved.status).toBe(201);
+      const first = await firstGet;
+      expect(first.status).toBe(200);
+      const second = await httpRequest(board.port, "GET", "/api/items", undefined, host);
+      expect(second.status).toBe(200);
+      const listBlocks = argBlocks(await readFile(argsFile, "utf8")).filter(
+        (block) => block[0] === "bot" && block[1] === "list",
+      );
+      // A second bot list means the pre-save read never repopulated the cache.
+      expect(listBlocks).toHaveLength(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("POST /api/items in fixture mode", () => {
@@ -483,6 +704,71 @@ describe("POST /api/items in fixture mode", () => {
       expect(card.owner).toBe("Chief");
       expect(card.number).toBe(999);
       expect(card.status).toBe("planned");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a fixture save never reads or calls the wake URL", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-"));
+    let hits = 0;
+    const stub = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => {
+        hits++;
+        return new Response(null, { status: 200 });
+      },
+    });
+    try {
+      const wakeFile = join(dir, "wake-url");
+      await writeFile(wakeFile, `http://127.0.0.1:${stub.port}/fake-wake`);
+      const board = await startBoard({
+        ORCA_BOARD_FIXTURE: "fixtures/items.json",
+        ORCA_CLI: "/nonexistent/orca",
+        ORCA_BOARD_WAKE_URL_FILE: wakeFile,
+      });
+      const saved = await postCard(board, { title: "Quiet fixture card", details: "" });
+      expect(saved.status).toBe(201);
+      expect(JSON.parse(saved.body).woken).toBe(false);
+      expect(hits).toBe(0);
+    } finally {
+      stub.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the detail route serves a fixture-created card with its markdown details", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-newcard-"));
+    try {
+      const board = await startBoard({
+        ORCA_BOARD_FIXTURE: "fixtures/items.json",
+        ORCA_CLI: "/nonexistent/orca",
+        ORCA_BOARD_WAKE_URL_FILE: join(dir, "missing-wake-url"),
+      });
+      const host = `127.0.0.1:${board.port}`;
+      const details = "**Bold** fixture details\n\n- one\n- two";
+      const saved = await postCard(board, { title: "Detail card", details });
+      expect(saved.status).toBe(201);
+
+      const list = JSON.parse(
+        (await httpRequest(board.port, "GET", "/api/items", undefined, host)).body,
+      );
+      const card = list.items.find((i: { title: string }) => i.title === "Detail card");
+      expect(card).toBeDefined();
+
+      const detail = await httpRequest(board.port, "GET", `/api/items/${card.id}`, undefined, host);
+      expect(detail.status).toBe(200);
+      const body = JSON.parse(detail.body);
+      expect(body.ok).toBe(true);
+      expect(body.item.title).toBe("Detail card");
+      expect(body.item.owner).toBe("Chief");
+      expect(body.item.statusLabel).toBe("Planned");
+      expect(body.item.doneMeans).toBe(CHIEF_DONE_MEANS);
+      expect(body.item.description).toBe(details);
+
+      const unknown = await httpRequest(board.port, "GET", "/api/items/itm_999", undefined, host);
+      expect(unknown.status).toBe(404);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

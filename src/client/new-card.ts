@@ -13,10 +13,20 @@ const titleEl = document.getElementById("new-card-title") as HTMLInputElement;
 const detailsEl = document.getElementById("new-card-details") as HTMLTextAreaElement;
 const errorEl = document.getElementById("new-card-error") as HTMLElement;
 const submitEl = document.getElementById("new-card-submit") as HTMLButtonElement;
+const cancelEl = document.getElementById("new-card-cancel") as HTMLButtonElement;
+const closeEl = document.getElementById("new-card-close") as HTMLButtonElement;
+const lockable: HTMLElement[] = [titleEl, detailsEl, submitEl, cancelEl, closeEl];
 
 (document.getElementById("new-card-close") as HTMLElement).innerHTML = CLOSE_ICON;
 
 let saving = false;
+
+/** Locks every control while a save runs, so the dialog cannot be dismissed mid-save. */
+function setLocked(locked: boolean) {
+  for (const el of lockable) el.toggleAttribute("disabled", locked);
+  if (locked) dialogEl.setAttribute("dismissible", "false");
+  else dialogEl.removeAttribute("dismissible");
+}
 
 function showError(message: string | null) {
   errorEl.hidden = message === null;
@@ -30,8 +40,15 @@ export function initNewCard(onSaved: (message: string) => void) {
     if (!dialogEl.open) dialogEl.api.open();
   });
 
-  document.getElementById("new-card-cancel")?.addEventListener("click", () => {
+  cancelEl.addEventListener("click", () => {
     if (!saving) dialogEl.api.close();
+  });
+
+  closeEl.addEventListener("click", (event) => {
+    if (saving) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
   });
 
   formEl.addEventListener("submit", async (event) => {
@@ -44,7 +61,7 @@ export function initNewCard(onSaved: (message: string) => void) {
       return;
     }
     saving = true;
-    submitEl.disabled = true;
+    setLocked(true);
     submitEl.textContent = "Saving…";
     showError(null);
     try {
@@ -74,7 +91,7 @@ export function initNewCard(onSaved: (message: string) => void) {
       showError("The board server is not reachable. The card was not saved.");
     } finally {
       saving = false;
-      submitEl.disabled = false;
+      setLocked(false);
       submitEl.textContent = "Save card";
     }
   });

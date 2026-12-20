@@ -315,9 +315,14 @@ function showWarning(message: unknown) {
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 let refreshing = false;
+/** A refresh asked for mid-read (such as right after a save) runs again once this read settles. */
+let trailingRefresh = false;
 
 async function refresh() {
-  if (refreshing) return;
+  if (refreshing) {
+    trailingRefresh = true;
+    return;
+  }
   refreshing = true;
   clearTimeout(timer);
   const startedAt = Date.now();
@@ -345,6 +350,11 @@ async function refresh() {
     refreshing = false;
   }
   tick();
+  if (trailingRefresh) {
+    trailingRefresh = false;
+    void refresh();
+    return;
+  }
   timer = setTimeout(refresh, nextPollDelay(startedAt, Date.now(), POLL_MS));
 }
 

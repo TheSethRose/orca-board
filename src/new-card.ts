@@ -35,37 +35,43 @@ export function parseNewCardInput(value: unknown): NewCardInput {
   return { title, details };
 }
 
+/** The CLI definitely did not create the item (non-zero exit, or an `ok:false` reply). */
+export class CreateFailedError extends Error {}
+
+/**
+ * The CLI reported success but its reply could not be read, so the item may already exist.
+ * Callers must not invite a blind retry.
+ */
+export class CreateUncertainError extends Error {}
+
+const UNCERTAIN_MESSAGE = "The Orca CLI reply could not be read after the item was created.";
+
+/** A usable item number: an explicit positive safe integer, nothing else. */
 function itemNumber(value: unknown): number | null {
-  if (typeof value === "number" && Number.isInteger(value) && value > 0) return value;
-  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
-    const n = Number(value.trim());
-    return n > 0 ? n : null;
-  }
-  return null;
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
 /**
- * Parses the stdout of `orca bot item add --json` and returns the new item's number from the
- * JSON reply (its `result`, or the item inside it). Throws when the reply has no usable number.
+ * Parses the stdout of `orca bot item add --json` like the other CLI parsers in this repo: a
+ * success envelope (`ok:true` with a `result` object) carrying the new item's number, either
+ * as `result.item.number` or `result.number`. An `ok:false` reply is a definite failure. Any
+ * other unreadable reply after a zero exit is uncertain: the item may already have been made.
  */
 export function parseCreatedNumber(stdout: string): number {
   let data: unknown;
   try {
     data = JSON.parse(stdout);
   } catch {
-    throw new Error("The Orca CLI returned output that is not JSON.");
+    throw new CreateUncertainError(UNCERTAIN_MESSAGE);
   }
-  if (!isObject(data)) throw new Error("The Orca CLI returned an unexpected shape.");
-  const result = isObject(data.result) ? data.result : data;
-  const item = isObject(result.item) ? result.item : result;
-  const number =
-    itemNumber(item.number) ??
-    itemNumber(result.number) ??
-    itemNumber(item.id) ??
-    itemNumber(data.number);
-  if (number === null) {
-    throw new Error("The Orca CLI reply did not include the new item number.");
+  if (!isObject(data)) throw new CreateUncertainError(UNCERTAIN_MESSAGE);
+  if (data.ok === false) throw new CreateFailedError("The Orca CLI could not create the item.");
+  if (data.ok !== true || !isObject(data.result)) {
+    throw new CreateUncertainError(UNCERTAIN_MESSAGE);
   }
+  const item = isObject(data.result.item) ? data.result.item : null;
+  const number = itemNumber(item?.number) ?? itemNumber(data.result.number);
+  if (number === null) throw new CreateUncertainError(UNCERTAIN_MESSAGE);
   return number;
 }
 
@@ -79,7 +85,8 @@ export async function createChiefItem(run: Runner, input: NewCardInput): Promise
   if (input.details.trim()) args.push("--description", input.details);
   args.push("--done-means", CHIEF_DONE_MEANS, "--for", "bot:Chief", "--json");
   const { stdout, code } = await run(args);
-  if (code !== 0) throw new Error("The Orca CLI could not create the item.");
+  // A non-zero exit is a definite failure, whatever the reply says.
+  if (code !== 0) throw new CreateFailedError("The Orca CLI could not create the item.");
   return parseCreatedNumber(stdout);
 }
 
