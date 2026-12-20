@@ -17,6 +17,7 @@ import {
   type ItemsResponse,
   initialColumnSettings,
   insertionSlot,
+  isRecentMessage,
   itemLabel,
   type MessagesResponse,
   mergeVisibleOrder,
@@ -67,6 +68,8 @@ import {
   LOCK_ICON,
   PR_ICON,
   REFRESH_ICON,
+  SEARCH_ICON,
+  SLIDERS_ICON,
   STATUS_ICONS,
 } from "./icons";
 import { createMessagesPanel } from "./messages-panel";
@@ -74,6 +77,7 @@ import { initNewCard } from "./new-card";
 import { initOrphans } from "./orphans";
 import { initSearch } from "./search";
 import { initStale } from "./stale";
+import { createViewMenu, type ViewMenu } from "./view-menu";
 import { createEllipsisMeasurer, nameBelowFloor } from "./worker-fit";
 
 const POLL_MS = 12_000;
@@ -91,6 +95,11 @@ const savedNoticeEl = document.getElementById("saved-notice") as HTMLElement;
 const updatedEl = document.getElementById("updated") as HTMLElement;
 const refreshButtonEl = document.getElementById("board-refresh") as HTMLButtonElement;
 refreshButtonEl.append(icon(REFRESH_ICON, "refresh-icon", "md"));
+const searchIconEl = document.querySelector(".search-icon");
+if (searchIconEl) searchIconEl.innerHTML = SEARCH_ICON;
+const viewButtonEl = document.getElementById("view-open") as HTMLButtonElement | null;
+const viewMenuEl = document.getElementById("view-menu") as HTMLElement | null;
+if (viewButtonEl) viewButtonEl.prepend(icon(SLIDERS_ICON, "view-icon", "sm"));
 const filterEl = document.getElementById("bot-filter") as HTMLElement & { value: string[] };
 const columnsButtonEl = document.getElementById("columns-open") as HTMLButtonElement;
 const columnsPanelEl = document.getElementById("columns-panel") as HTMLElement;
@@ -478,6 +487,9 @@ function renderHideButton(key: ColumnKey, title: string): HTMLElement {
     event.stopPropagation();
     saveColumnSettings(setColumnHidden(columnSettings, key, true));
     columnsButtonEl.focus();
+    // The Columns button sits in the closed View menu on desktop, where it
+    // cannot take focus; the View button is the visible way back to it.
+    if (document.activeElement !== columnsButtonEl) viewButtonEl?.focus();
   });
   return button;
 }
@@ -615,6 +627,11 @@ function renderColumns() {
   renderChips(board.bots, board.selected);
   // Badge counts are worked out once per render, not once per column.
   const messageCounts = recentMessageCounts(boardMessages, items, Date.now());
+  // The header Messages badge counts recent messages in the same 24-hour
+  // window as the card badges, and hides at zero.
+  messagesPanel.setUnreadBadge(
+    boardMessages.filter((message) => isRecentMessage(message.at, Date.now())).length,
+  );
   const sections: HTMLElement[] = [];
   for (const column of board.columns) {
     let section = boardEl.querySelector<HTMLElement>(`section[data-key="${column.key}"]`);
@@ -1210,7 +1227,12 @@ function createPicker(config: {
     close: (returnFocus: boolean) => {
       if (config.panel.hidden) return;
       config.panel.hidden = true;
-      if (returnFocus) config.button.focus();
+      if (returnFocus) {
+        config.button.focus();
+        // On desktop the picker buttons sit in the closed View menu, where
+        // they cannot take focus; the View button is the visible way back.
+        if (document.activeElement !== config.button) viewButtonEl?.focus();
+      }
     },
   };
   pickers.push(picker);
@@ -1278,6 +1300,22 @@ snoozedPicker = createPicker({
   render: renderSnoozedList,
   onOpen: () => closePeerViews(),
 });
+
+/**
+ * The View menu holding the Columns, Hide bots and Snoozed buttons on desktop.
+ * It is created after the pickers, so a click on a menu item runs the picker's
+ * own handler first and this menu's close second, leaving the picker's focus
+ * where it landed. Kept so peer overlay views can close it through the shared hook.
+ */
+let viewMenu: ViewMenu | null = null;
+if (viewButtonEl && viewMenuEl) {
+  viewMenu = createViewMenu({
+    button: viewButtonEl,
+    menu: viewMenuEl,
+    onOpen: () => closePeerViews(),
+    escapeEnabled: () => !pickers.some((candidate) => candidate.isOpen()),
+  });
+}
 
 function clearDropIndicator() {
   for (const node of boardEl.querySelectorAll(".column.drop-before, .column.drop-after")) {
@@ -1531,7 +1569,7 @@ initNewCard(
 
 /**
  * The one peer-switch hook: opening any header view (decisions, stale,
- * snoozed, search, workers) closes the others through their own
+ * snoozed, search, workers, the View menu) closes the others through their own
  * close-and-restore, so the board comes back exactly once and no peer
  * button is left disabled trapping the user in the open view. Each close
  * is a no-op when its view is not open, including the opener itself, which
@@ -1543,6 +1581,7 @@ function closePeerViews(): void {
   orphansView?.close();
   searchView?.close();
   snoozedPicker?.close(false);
+  viewMenu?.close(false);
 }
 
 /** Disables the header controls a full overlay view replaces, closing any open picker. Shared by decisions and orphans. */
@@ -1553,8 +1592,11 @@ function setViewControlsDisabled(disabled: boolean) {
   }
   columnsButtonEl.disabled = disabled;
   hideBotsButtonEl.disabled = disabled;
+  // The View button stays enabled while a peer overlay is open, so opening it
+  // closes the peer through the shared hook instead of forcing close-first.
   if (disabled) {
     for (const picker of pickers) picker.close(false);
+    viewMenu?.close(false);
   }
 }
 

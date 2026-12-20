@@ -210,7 +210,10 @@ export function initOrphans(config: OrphansConfig): {
   function updateCount() {
     const report = config.getReport();
     if (!report) {
-      if (countEl) countEl.textContent = "…";
+      if (countEl) {
+        countEl.textContent = "…";
+        countEl.hidden = false;
+      }
       openButtonEl?.setAttribute("aria-label", "Workers without a card, checking; not yet known");
       openButtonEl?.classList.remove("has-orphans");
       return;
@@ -220,7 +223,10 @@ export function initOrphans(config: OrphansConfig): {
       // badge says so visibly with the same ellipsis the checking state uses,
       // so it never reads as a complete total.
       const found = report.orphans.length;
-      if (countEl) countEl.textContent = found ? `${found}…` : "…";
+      if (countEl) {
+        countEl.textContent = found ? `${found}…` : "…";
+        countEl.hidden = false;
+      }
       openButtonEl?.setAttribute(
         "aria-label",
         found
@@ -231,7 +237,11 @@ export function initOrphans(config: OrphansConfig): {
       return;
     }
     const total = report.total ?? report.orphans.length;
-    if (countEl) countEl.textContent = String(total);
+    if (countEl) {
+      countEl.textContent = String(total);
+      // A known zero hides the badge; checking states above stay visible.
+      countEl.hidden = total === 0;
+    }
     openButtonEl?.setAttribute(
       "aria-label",
       total === 0 ? "Workers without a card, none" : `Workers without a card, ${total}`,

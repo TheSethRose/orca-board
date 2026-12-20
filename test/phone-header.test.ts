@@ -12,12 +12,9 @@ const main = await Bun.file(new URL("../src/client/main.ts", import.meta.url)).t
 const header = html.slice(html.indexOf('<header class="bar">'), html.indexOf("</header>"));
 const barTop = header.slice(
   header.indexOf('<div class="bar-top">'),
-  header.indexOf('<div class="bar-controls">'),
+  header.indexOf('<span class="bar-row-break"'),
 );
-const controls = header.slice(
-  header.indexOf('<div class="bar-controls">'),
-  header.indexOf('<ui-toggle-group id="bot-filter"'),
-);
+const controls = header.slice(header.indexOf('<div class="bar-controls">'));
 
 // The phone block is the max-width: 760px block that carries the header rows.
 let mediaStart = -1;
@@ -46,14 +43,14 @@ function ruleBody(source: string, selector: string): string {
 }
 
 const CONTROL_IDS = [
+  "messages-open",
+  "new-card-open",
   "decisions-open",
   "stale-open",
   "orphans-open",
-  "messages-open",
   "columns-open",
   "hide-bots-open",
   "snoozed-open",
-  "new-card-open",
 ] as const;
 
 describe("phone header markup", () => {
@@ -67,7 +64,7 @@ describe("phone header markup", () => {
     );
   });
 
-  test("all seven controls and New card sit in one controls row, in order", () => {
+  test("all controls sit in the controls group, in order", () => {
     const positions = CONTROL_IDS.map((id) => controls.indexOf(`id="${id}"`));
     for (const [index, position] of positions.entries()) {
       expect(position, CONTROL_IDS[index]).toBeGreaterThanOrEqual(0);
@@ -75,18 +72,29 @@ describe("phone header markup", () => {
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
   });
 
-  test("bot chips follow the controls row in the header", () => {
+  test("bot chips sit between the top group and the controls group in the header", () => {
     const filterAt = header.indexOf('<ui-toggle-group id="bot-filter"');
-    expect(filterAt).toBeGreaterThan(header.indexOf('<div class="bar-controls">'));
+    expect(filterAt).toBeGreaterThan(header.indexOf('<span class="bar-row-break"'));
+    expect(filterAt).toBeLessThan(header.indexOf('<div class="bar-controls">'));
     expect(header.slice(filterAt)).toContain('value="*"');
     expect(header.slice(filterAt)).toContain(">All</button>");
   });
 });
 
 describe("phone header rows at the 760px breakpoint", () => {
-  test("search is usable full width on the first screen", () => {
+  test("search is usable full width on the first screen, with no desktop width cap", () => {
     expect(ruleBody(phoneCss, ".bar-top .search")).toContain("flex: 1 1 100%");
     expect(ruleBody(phoneCss, ".bar-top .search")).toContain("min-width: 0");
+    expect(ruleBody(phoneCss, ".bar-top .search")).toContain("max-width: none");
+  });
+
+  test("the View menu items render inline in the phone controls row", () => {
+    // The hidden attribute must not win over the phone layout, or Columns,
+    // Hide bots and Snoozed would have no rendered box on phones.
+    expect(ruleBody(phoneCss, ".view-menu[hidden]")).toContain("display: contents");
+    expect(ruleBody(phoneCss, ".bar-controls .view-menu-item")).toContain("flex: none");
+    // The Messages count badge stays off phones so the button keeps its width.
+    expect(ruleBody(phoneCss, ".messages-count")).toContain("display: none");
   });
 
   test("controls form one sideways-scrolling row with no wrapping", () => {
@@ -105,8 +113,8 @@ describe("phone header rows at the 760px breakpoint", () => {
     expect(body).toContain("flex-wrap: nowrap");
     expect(body).toContain("overflow-x: auto");
     expect(ruleBody(phoneCss, "#bot-filter > *")).toContain("flex: none");
-    // The wrapping layout stays only above the phone breakpoint.
-    expect(ruleBody(baseCss, '.filter[data-slot="toggle-group"]')).toContain("flex-wrap: wrap");
+    // On desktop the chips also stay on one row and scroll inside the group.
+    expect(ruleBody(baseCss, '.filter[data-slot="toggle-group"]')).toContain("flex-wrap: nowrap");
   });
 
   test("empty columns take one compact line at phone width", () => {
@@ -122,28 +130,28 @@ describe("phone header rows at the 760px breakpoint", () => {
   });
 });
 
-describe("desktop header is unchanged above the breakpoint", () => {
+describe("desktop header is two rows above the breakpoint", () => {
   test("the phone wrappers have no box of their own on desktop", () => {
     expect(ruleBody(baseCss, ".bar-top,\n.bar-controls")).toContain("display: contents");
   });
 
-  test("desktop order restores title, chips, search, controls, updated line", () => {
+  test("desktop order puts title, updated line, search, Messages and New card on row one", () => {
     expect(ruleBody(baseCss, ".bar h1")).toContain("order: 1");
-    expect(ruleBody(baseCss, ".filter")).toContain("order: 2");
+    expect(ruleBody(baseCss, ".updated-group")).toContain("order: 2");
     expect(ruleBody(baseCss, ".search")).toContain("order: 3");
-    const orders: Record<string, number> = {
-      "decisions-open": 4,
-      "stale-open": 5,
-      "orphans-open": 6,
-      "messages-open": 7,
-      "columns-open": 8,
-      "hide-bots-open": 9,
-      "snoozed-open": 10,
-      "new-card-open": 11,
-    };
-    for (const [id, order] of Object.entries(orders)) {
-      expect(ruleBody(baseCss, `#${id}`), id).toContain(`order: ${order}`);
-    }
-    expect(ruleBody(baseCss, ".updated-group")).toContain("order: 12");
+    expect(ruleBody(baseCss, ".search")).toContain("max-width: 360px");
+    expect(ruleBody(baseCss, ".search")).toContain("min-width: 12rem");
+    expect(ruleBody(baseCss, "#messages-open")).toContain("order: 4");
+    expect(ruleBody(baseCss, "#new-card-open")).toContain("order: 5");
+    expect(ruleBody(baseCss, ".bar-row-break")).toContain("flex: 0 0 100%");
+  });
+
+  test("desktop order puts chips, divider, attention chips and View on row two", () => {
+    expect(ruleBody(baseCss, "#bot-filter")).toContain("order: 7");
+    expect(ruleBody(baseCss, ".bar-divider")).toContain("order: 8");
+    expect(ruleBody(baseCss, "#decisions-open")).toContain("order: 9");
+    expect(ruleBody(baseCss, "#stale-open")).toContain("order: 10");
+    expect(ruleBody(baseCss, "#orphans-open")).toContain("order: 11");
+    expect(ruleBody(baseCss, ".view-group")).toContain("order: 12");
   });
 });

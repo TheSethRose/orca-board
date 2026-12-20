@@ -38,6 +38,8 @@ export interface MessagesPanel {
   /** Rebuilds the rows from the current messages and filter. */
   render: () => void;
   isOpen: () => boolean;
+  /** Shows the header unread badge at `count` recent messages; at zero the badge hides. */
+  setUnreadBadge: (count: number) => void;
   /** Opens the panel filtered to one card, from its badge. */
   openForCard: (card: MessageCardRef) => void;
   /** The small badge button a card shows with its recent message count. */
@@ -171,6 +173,13 @@ export function createMessagesPanel(deps: MessagesPanelDeps): MessagesPanel {
   return {
     render,
     isOpen: () => !deps.panel.hidden,
+    setUnreadBadge: (count: number) => {
+      const badge = deps.button.querySelector<HTMLElement>(".messages-count");
+      if (!badge) return;
+      badge.textContent = String(count);
+      badge.hidden = count === 0;
+      deps.button.setAttribute("aria-label", count > 0 ? `Messages, ${count} recent` : "Messages");
+    },
     openForCard: (card) => {
       filter = panelFilterForOpen("badge", card);
       open();

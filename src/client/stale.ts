@@ -171,7 +171,10 @@ export function initStale(config: StaleConfig): { update: () => void; close: () 
 
   function updateCount() {
     const count = entriesForView().length;
-    if (countEl) countEl.textContent = String(count);
+    if (countEl) {
+      countEl.textContent = String(count);
+      countEl.hidden = count === 0;
+    }
     openButtonEl?.setAttribute(
       "aria-label",
       count === 1 ? "Stale, 1 item" : `Stale, ${count} items`,

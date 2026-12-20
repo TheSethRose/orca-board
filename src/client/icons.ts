@@ -60,6 +60,14 @@ export const MESSAGE_ICON = svg(
   '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
 );
 
+/** Magnifier for the header search box. Decorative; the input label says the same thing. */
+export const SEARCH_ICON = svg('<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>');
+
+/** Sliders for the View button: three stepped lines, feather style like REFRESH_ICON. Decorative; the button label says View. */
+export const SLIDERS_ICON = svg(
+  '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/>',
+);
+
 /** Drag grip: two columns of dots. Decorative; the handle button carries the label. */
 export const GRIP_ICON = svg(
   '<circle cx="9" cy="5" r="1.8" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="9" cy="19" r="1.8" fill="currentColor" stroke="none"/><circle cx="15" cy="5" r="1.8" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="15" cy="19" r="1.8" fill="currentColor" stroke="none"/>',

@@ -1013,6 +1013,44 @@ try {
   byId("stale-open").dispatchEvent(click);
   await flush();
   check("stale row before refresh", byId("stale-list").querySelectorAll(".stale-open").length, 1);
+  console.log("STEP view-takeover-from-peers");
+  check("view enabled under stale", byId("view-open").disabled, false);
+  byId("view-open").dispatchEvent(click);
+  await flush();
+  check("view menu open from stale", byId("view-menu").hidden, false);
+  check("stale closed by view", byId("stale-view").hidden, true);
+  check("board back under view menu", board.hidden, false);
+  check("focus first view item", doc.activeElement, byId("columns-open"));
+  byId("view-open").dispatchEvent(click);
+  await flush();
+  check("view menu toggled shut", byId("view-menu").hidden, true);
+  checkBoardIntact("view takeover from stale close:");
+  byId("decisions-open").dispatchEvent(click);
+  await flush();
+  check("decisions open for view switch", byId("decisions-view").hidden, false);
+  check("view enabled under decisions", byId("view-open").disabled, false);
+  byId("view-open").dispatchEvent(click);
+  await flush();
+  check("view menu open from decisions", byId("view-menu").hidden, false);
+  check("decisions closed by view", byId("decisions-view").hidden, true);
+  checkBoardIntact("view takeover from decisions close:");
+  doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  await flush();
+  check("view menu escape closed", byId("view-menu").hidden, true);
+  check("view escape focus", doc.activeElement, byId("view-open"));
+  byId("orphans-open").dispatchEvent(click);
+  await flush();
+  check("workers view open for view switch", byId("orphans-view").hidden, false);
+  check("view enabled under workers", byId("view-open").disabled, false);
+  byId("view-open").dispatchEvent(click);
+  await flush();
+  check("view menu open from workers", byId("view-menu").hidden, false);
+  check("workers closed by view", byId("orphans-view").hidden, true);
+  checkBoardIntact("view takeover from workers close:");
+  byId("stale-open").dispatchEvent(click);
+  await flush();
+  check("stale reopened for refresh", byId("stale-view").hidden, false);
+  check("view menu closed by stale open", byId("view-menu").hidden, true);
   itemsPayload = {
     ok: true,
     fetchedAt: T0,
@@ -1078,6 +1116,7 @@ describe("stale view through the real client entry", () => {
       expect(stdout).toContain("STEP search-reopen-after-row-escape");
       expect(stdout).toContain("STEP input-escape-then-stale-search-click");
       expect(stdout).toContain("STEP filter-set-atlas planned=0 in-progress=2");
+      expect(stdout).toContain("STEP view-takeover-from-peers");
       expect(stdout).toContain("STEP refresh-recomputes-open-list");
       expect(stdout).toContain("DONE");
     } finally {
