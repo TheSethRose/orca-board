@@ -49,12 +49,27 @@ import { ARROW_ICON, CLOSE_ICON, PR_ICON } from "./icons";
 
 type Dialog = HTMLElement & { open: boolean; api: { open: () => unknown } };
 
-const dialogEl = document.getElementById("detail") as Dialog;
-const titleEl = document.getElementById("detail-title") as HTMLElement;
-const bodyEl = document.getElementById("detail-body") as HTMLElement;
+/**
+ * The dialog elements, looked up on each use rather than captured once at
+ * import. In the browser they are the same nodes either way; resolving them
+ * per use keeps the module free of import-time element access, so a test
+ * file that installs a fresh fake document drives its own elements.
+ */
+function dialogEl(): Dialog {
+  return document.getElementById("detail") as Dialog;
+}
 
-const closeEl = document.getElementById("detail-close") as HTMLButtonElement;
-closeEl.innerHTML = CLOSE_ICON;
+function titleEl(): HTMLElement {
+  return document.getElementById("detail-title") as HTMLElement;
+}
+
+function bodyEl(): HTMLElement {
+  return document.getElementById("detail-body") as HTMLElement;
+}
+
+function closeEl(): HTMLButtonElement {
+  return document.getElementById("detail-close") as HTMLButtonElement;
+}
 
 /**
  * Locks the modal while an answer submission is in flight, so it cannot be dismissed
@@ -65,9 +80,9 @@ let detailLocked = false;
 function setDetailLocked(locked: boolean) {
   if (detailLocked === locked) return;
   detailLocked = locked;
-  closeEl.toggleAttribute("disabled", locked);
-  if (locked) dialogEl.setAttribute("dismissible", "false");
-  else dialogEl.removeAttribute("dismissible");
+  closeEl().toggleAttribute("disabled", locked);
+  if (locked) dialogEl().setAttribute("dismissible", "false");
+  else dialogEl().removeAttribute("dismissible");
 }
 
 /** The item the modal shows. A newer open makes older replies stale. */
@@ -152,12 +167,12 @@ function wireAttachInput() {
   if (attachWired) return;
   attachWired = true;
   dropOverlay = el("div", { className: "drop-overlay", hidden: true }, ["Drop files to attach"]);
-  (dialogEl.querySelector("ui-dialog-content") ?? dialogEl).append(dropOverlay);
+  (dialogEl().querySelector("ui-dialog-content") ?? dialogEl()).append(dropOverlay);
   document.addEventListener("paste", (event) => {
     const files = filesOf(event.clipboardData);
     if (
       !pasteAttaches({
-        modalOpen: dialogEl.open,
+        modalOpen: dialogEl().open,
         inField: isFieldTarget(event.target),
         fileCount: files.length,
       })
@@ -172,26 +187,26 @@ function wireAttachInput() {
   // Drag and drop attach only on the dialog content. The backdrop keeps its normal
   // behavior (a click there closes): its handlers only stop the browser navigating
   // to a dropped file and clear the overlay, and never attach.
-  const content = (dialogEl.querySelector("ui-dialog-content") ?? dialogEl) as HTMLElement;
+  const content = (dialogEl().querySelector("ui-dialog-content") ?? dialogEl()) as HTMLElement;
   content.addEventListener("dragenter", (event) => {
-    if (!dialogEl.open || !hasFiles(event)) return;
+    if (!dialogEl().open || !hasFiles(event)) return;
     event.preventDefault();
     dragDepth++;
     if (dropOverlay) dropOverlay.hidden = false;
   });
   content.addEventListener("dragover", (event) => {
-    if (!dialogEl.open || !hasFiles(event)) return;
+    if (!dialogEl().open || !hasFiles(event)) return;
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
     if (dropOverlay) dropOverlay.hidden = false;
   });
   content.addEventListener("dragleave", () => {
-    if (!dialogEl.open) return;
+    if (!dialogEl().open) return;
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0 && dropOverlay) dropOverlay.hidden = true;
   });
   content.addEventListener("drop", (event) => {
-    if (!dialogEl.open) return;
+    if (!dialogEl().open) return;
     event.preventDefault();
     hideDropOverlay();
     const files = filesOf(event.dataTransfer);
@@ -200,11 +215,11 @@ function wireAttachInput() {
       void controls.attach(files);
     }
   });
-  dialogEl.addEventListener("dragover", (event) => {
-    if (dialogEl.open && hasFiles(event)) event.preventDefault();
+  dialogEl().addEventListener("dragover", (event) => {
+    if (dialogEl().open && hasFiles(event)) event.preventDefault();
   });
-  dialogEl.addEventListener("drop", (event) => {
-    if (!dialogEl.open) return;
+  dialogEl().addEventListener("drop", (event) => {
+    if (!dialogEl().open) return;
     event.preventDefault();
     hideDropOverlay();
   });
@@ -469,7 +484,7 @@ function historyRow(itemId: string, row: HistoryRow): HTMLElement {
  * clamp unless the session store holds them expanded.
  */
 function measureComments() {
-  const toggles = bodyEl.querySelectorAll<HTMLButtonElement>(".comment-toggle");
+  const toggles = bodyEl().querySelectorAll<HTMLButtonElement>(".comment-toggle");
   if (!toggles.length) return;
   for (const toggle of toggles) toggle.previousElementSibling?.classList.remove("is-clamped");
   for (const toggle of toggles) {
@@ -531,7 +546,7 @@ function detailMessageRow(message: BotMessage): HTMLElement {
 
 /** Widens the dialog while the two-column layout (details plus card messages) is shown. */
 function setDetailWide(wide: boolean) {
-  dialogEl.querySelector('[data-slot="dialog-content"]')?.classList.toggle("detail-wide", wide);
+  dialogEl().querySelector('[data-slot="dialog-content"]')?.classList.toggle("detail-wide", wide);
 }
 
 let resizeWired = false;
@@ -622,9 +637,9 @@ function messagesAside(cardMessages: readonly BotMessage[]): HTMLElement {
  * single column exactly as painted.
  */
 function insertMessagesColumn(matched: readonly BotMessage[]) {
-  if (!matched.length || bodyEl.querySelector(".detail-messages")) return;
+  if (!matched.length || bodyEl().querySelector(".detail-messages")) return;
   const active = document.activeElement as HTMLElement | null;
-  const restoreFocus = active !== null && bodyEl.contains(active) ? active : null;
+  const restoreFocus = active !== null && bodyEl().contains(active) ? active : null;
   const tag = restoreFocus?.tagName;
   const field =
     tag === "INPUT" || tag === "TEXTAREA"
@@ -633,8 +648,10 @@ function insertMessagesColumn(matched: readonly BotMessage[]) {
   const selection =
     field !== null ? { start: field.selectionStart, end: field.selectionEnd } : null;
   const main = el("div", { className: "detail-main" });
-  main.append(...bodyEl.childNodes);
-  bodyEl.replaceChildren(el("div", { className: "detail-layout" }, [main, messagesAside(matched)]));
+  main.append(...bodyEl().childNodes);
+  bodyEl().replaceChildren(
+    el("div", { className: "detail-layout" }, [main, messagesAside(matched)]),
+  );
   setDetailWide(true);
   if (restoreFocus !== null) {
     restoreFocus.focus({ preventScroll: true });
@@ -854,8 +871,8 @@ interface ScrollAnchor {
 
 function captureScrollAnchor(scope: HTMLElement): ScrollAnchor | null {
   try {
-    const containerTop = bodyEl.getBoundingClientRect().top;
-    const scrollTop = bodyEl.scrollTop || 0;
+    const containerTop = bodyEl().getBoundingClientRect().top;
+    const scrollTop = bodyEl().scrollTop || 0;
     for (const row of scope.querySelectorAll<HTMLElement>(".event")) {
       if (row.getBoundingClientRect().bottom > containerTop) {
         const eventId = row.dataset.eventId ?? "";
@@ -882,8 +899,8 @@ function restoreScrollAnchor(scope: HTMLElement, anchor: ScrollAnchor | null) {
     for (const row of scope.querySelectorAll<HTMLElement>(".event")) {
       if (row.dataset.eventId !== anchor.eventId) continue;
       const offset =
-        row.getBoundingClientRect().top - bodyEl.getBoundingClientRect().top + bodyEl.scrollTop;
-      bodyEl.scrollTop = scrollTopForAnchor(anchor.scrollTop, anchor.offset, offset);
+        row.getBoundingClientRect().top - bodyEl().getBoundingClientRect().top + bodyEl().scrollTop;
+      bodyEl().scrollTop = scrollTopForAnchor(anchor.scrollTop, anchor.offset, offset);
       return;
     }
   } catch {
@@ -910,7 +927,7 @@ async function loadOlderHistory(itemId: string) {
   ) {
     return;
   }
-  const section = bodyEl.querySelector<HTMLElement>(".history-section");
+  const section = bodyEl().querySelector<HTMLElement>(".history-section");
   const affordance = section ? findLoadOlderAffordance(section) : null;
   if (!section || !affordance) return;
   const cursor = paging.nextCursor;
@@ -991,14 +1008,14 @@ async function refreshHistory(id: string, onAnswered?: () => void) {
     setHistoryPaging(body.item.id, pagingInfo);
     loadedHistory = [...body.item.history];
     const rebuilt = historySection(body.item, pagingInfo);
-    const existing = bodyEl.querySelector(".history-section");
+    const existing = bodyEl().querySelector(".history-section");
     if (existing && rebuilt) existing.replaceWith(rebuilt);
-    else if (rebuilt) bodyEl.append(rebuilt);
+    else if (rebuilt) bodyEl().append(rebuilt);
     else existing?.remove();
     // The rebuilt history carries fresh comment rows: clamp long ones like a full load.
     measureComments();
     wireCommentResize();
-    titleEl.textContent = body.item.title;
+    titleEl().textContent = body.item.title;
     // Still viewing this item: the refreshed history is seen, so it clears the card's dot.
     recordViewedDetail(body.item);
   } catch {
@@ -1044,13 +1061,13 @@ async function load(
       const pagingInfo = pagingInfoOf(body.hasMore, body.nextCursor);
       setHistoryPaging(body.item.id, pagingInfo);
       loadedHistory = [...body.item.history];
-      bodyEl.replaceChildren(
+      bodyEl().replaceChildren(
         ...renderDetail(body.item, onAnswered, onUncertain, onOpenItem, false, [], pagingInfo),
       );
       measureComments();
       wireCommentResize();
-      titleEl.textContent = body.item.title;
-      bodyEl.removeAttribute("aria-busy");
+      titleEl().textContent = body.item.title;
+      bodyEl().removeAttribute("aria-busy");
       // The details now showing count as seen: store their newest events so the
       // card behind loses its dot on the next board render.
       recordViewedDetail(body.item);
@@ -1072,9 +1089,9 @@ async function load(
   clearAttachControls();
   historyPaging = null;
   loadedHistory = [];
-  bodyEl.removeAttribute("aria-busy");
-  bodyEl.querySelector(".detail-loading")?.remove();
-  bodyEl.append(
+  bodyEl().removeAttribute("aria-busy");
+  bodyEl().querySelector(".detail-loading")?.remove();
+  bodyEl().append(
     el("div", { className: "detail-error", role: "alert" }, [
       el("strong", {}, ["Can't load details."]),
       el("span", {}, [message]),
@@ -1096,6 +1113,7 @@ export function openDetail(
 ) {
   setDetailLocked(false);
   setDetailWide(false);
+  wireDetailChrome();
   wireAttachInput();
   current = item.id;
   // Detach the previous card's attach controls synchronously, before the new detail
@@ -1103,13 +1121,13 @@ export function openDetail(
   clearAttachControls();
   historyPaging = null;
   loadedHistory = [];
-  titleEl.textContent = item.title;
-  bodyEl.setAttribute("aria-busy", "true");
-  bodyEl.replaceChildren(
+  titleEl().textContent = item.title;
+  bodyEl().setAttribute("aria-busy", "true");
+  bodyEl().replaceChildren(
     summary(columnTitle, item.status, item.owner, item.number, item.assignee, item.changedAt),
     el("p", { className: "detail-loading" }, ["Loading"]),
   );
-  if (!dialogEl.open) dialogEl.api.open();
+  if (!dialogEl().open) dialogEl().api.open();
   // An uncertain outcome refreshes the board behind the modal, like a confirmed one.
   load(item.id, onAnswered, onAnswered, onOpenItem, boardItems, onViewed);
 }
@@ -1122,32 +1140,44 @@ export function openDetail(
  */
 export function openDetailReadOnly(detail: ItemDetail) {
   setDetailLocked(false);
+  wireDetailChrome();
   current = detail.id;
   clearAttachControls();
   // Read-only details carry no paging fields and no "Load older" affordance.
   historyPaging = null;
   loadedHistory = [...detail.history];
-  titleEl.textContent = detail.title;
-  bodyEl.replaceChildren(...renderDetail(detail, undefined, undefined, undefined, true));
+  titleEl().textContent = detail.title;
+  bodyEl().replaceChildren(...renderDetail(detail, undefined, undefined, undefined, true));
   measureComments();
   wireCommentResize();
-  bodyEl.removeAttribute("aria-busy");
-  if (!dialogEl.open) dialogEl.api.open();
+  bodyEl().removeAttribute("aria-busy");
+  if (!dialogEl().open) dialogEl().api.open();
 }
 
-// If the card was redrawn while the modal was open, the dialog can't return focus to the old
-// button, so send it to the card's current button.
-dialogEl.addEventListener("openchangecomplete", (event) => {
-  if ((event as CustomEvent<{ value: boolean }>).detail.value) return;
-  hideDropOverlay();
-  clearAttachControls();
-  if (!current) return;
-  const id = current;
-  current = null;
-  historyPaging = null;
-  loadedHistory = [];
-  if (document.activeElement && document.activeElement !== document.body) return;
-  document
-    .querySelector<HTMLElement>(`.card[data-id="${CSS.escape(id)}"] button.card-open`)
-    ?.focus();
-});
+let detailChromeWired = false;
+
+/**
+ * Wires the close icon and the close listener once, on the first open, so
+ * importing this module touches no element, like wireAttachInput. If the
+ * card was redrawn while the modal was open, the dialog can't return focus
+ * to the old button, so closing sends it to the card's current button.
+ */
+function wireDetailChrome() {
+  if (detailChromeWired) return;
+  detailChromeWired = true;
+  closeEl().innerHTML = CLOSE_ICON;
+  dialogEl().addEventListener("openchangecomplete", (event) => {
+    if ((event as CustomEvent<{ value: boolean }>).detail.value) return;
+    hideDropOverlay();
+    clearAttachControls();
+    if (!current) return;
+    const id = current;
+    current = null;
+    historyPaging = null;
+    loadedHistory = [];
+    if (document.activeElement && document.activeElement !== document.body) return;
+    document
+      .querySelector<HTMLElement>(`.card[data-id="${CSS.escape(id)}"] button.card-open`)
+      ?.focus();
+  });
+}
