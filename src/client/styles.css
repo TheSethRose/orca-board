@@ -303,6 +303,12 @@ button {
   cursor: pointer;
 }
 
+.updated-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .updated {
   margin: 0;
   color: var(--ink-soft);
@@ -314,6 +320,39 @@ button {
 
 .updated.is-stale {
   color: var(--urgent);
+}
+
+.refresh-button {
+  all: unset;
+  box-sizing: border-box;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-height);
+  height: var(--control-height);
+  border-radius: var(--radius-control);
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.refresh-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.refresh-button:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.refresh-button:hover:not(:disabled) {
+  color: var(--ink);
+  background: color-mix(in oklch, var(--ink-soft) 14%, transparent);
+}
+
+:where(.refresh-button.is-busy .refresh-icon) svg {
+  animation: refresh-spin 800ms linear infinite;
 }
 
 .alert {
@@ -1389,6 +1428,12 @@ button {
   }
 }
 
+@keyframes refresh-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+
 @media (pointer: coarse) {
   .pr,
   .column-toggle,
@@ -1423,6 +1468,13 @@ button {
     min-height: var(--control-height-coarse);
   }
 
+  .refresh-button {
+    width: var(--control-height-coarse);
+    height: var(--control-height-coarse);
+    min-width: var(--control-height-coarse);
+    min-height: var(--control-height-coarse);
+  }
+
   /* The Done header carries one control too many for a touch row: the toggle stays
      with the grip on the first row, and hide and Clear wrap to a second row. */
   .column[data-key="done"] .column-head {
@@ -1450,9 +1502,12 @@ button {
     order: 2;
   }
 
-  .updated {
+  .updated-group {
     flex-basis: 100%;
     order: 3;
+  }
+
+  .updated {
     text-align: left;
     min-width: 0;
   }
@@ -1479,6 +1534,10 @@ button {
 
 @media (prefers-reduced-motion: reduce) {
   .card {
+    animation: none;
+  }
+
+  :where(.refresh-button.is-busy .refresh-icon) svg {
     animation: none;
   }
 

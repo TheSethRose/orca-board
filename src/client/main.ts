@@ -43,6 +43,7 @@ import {
   GRIP_ICON,
   LOCK_ICON,
   PR_ICON,
+  REFRESH_ICON,
   STATUS_ICONS,
 } from "./icons";
 import { initNewCard } from "./new-card";
@@ -60,6 +61,8 @@ const alertEl = document.getElementById("alert") as HTMLElement;
 const noticeEl = document.getElementById("notice") as HTMLElement;
 const savedNoticeEl = document.getElementById("saved-notice") as HTMLElement;
 const updatedEl = document.getElementById("updated") as HTMLElement;
+const refreshButtonEl = document.getElementById("board-refresh") as HTMLButtonElement;
+refreshButtonEl.append(icon(REFRESH_ICON, "refresh-icon", "md"));
 const filterEl = document.getElementById("bot-filter") as HTMLElement & { value: string[] };
 const columnsButtonEl = document.getElementById("columns-open") as HTMLButtonElement;
 const columnsPanelEl = document.getElementById("columns-panel") as HTMLElement;
@@ -585,12 +588,19 @@ let refreshing = false;
 /** A refresh asked for mid-read (such as right after a save) runs again once this read settles. */
 let trailingRefresh = false;
 
+/** Busy state for the header refresh button, shown for manual and periodic reads alike. */
+function setRefreshBusy(busy: boolean) {
+  refreshButtonEl.disabled = busy;
+  refreshButtonEl.classList.toggle("is-busy", busy);
+}
+
 async function refresh() {
   if (refreshing) {
     trailingRefresh = true;
     return;
   }
   refreshing = true;
+  setRefreshBusy(true);
   clearTimeout(timer);
   const startedAt = Date.now();
   try {
@@ -615,6 +625,7 @@ async function refresh() {
     showError(message);
   } finally {
     refreshing = false;
+    setRefreshBusy(false);
   }
   tick();
   if (trailingRefresh) {
@@ -624,6 +635,13 @@ async function refresh() {
   }
   timer = setTimeout(refresh, nextPollDelay(startedAt, Date.now(), POLL_MS));
 }
+
+// Manual refresh uses the same path as the periodic timer. A click while a read is
+// already in flight starts no second one (and queues no trailing read either).
+refreshButtonEl.addEventListener("click", () => {
+  if (refreshing) return;
+  void refresh();
+});
 
 function setBots(next: string[]) {
   bots = next;
