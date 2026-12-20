@@ -1394,13 +1394,25 @@ function isUrlStop(ch: string): boolean {
 }
 
 /**
+ * Placeholder for masked characters: neither a word character nor whitespace, and not
+ * a character any bot name, number, or uid can contain. Masking replaces characters
+ * one-for-one with it, same length and same offsets, so no two prose tokens can merge
+ * across a masked span, no qualified match can jump one (its whitespace runs cannot
+ * cross it), and no uid token gains or loses a character at a mask edge.
+ */
+const MASK_PLACEHOLDER = "\u0000";
+
+/**
  * Stage 1 of matching: the message masked once, in a single pass over the original text.
- * Markdown link destinations are blanked whole (the link text stays): the walk counts
- * balanced parentheses and consumes backslash pairs, so `\(` and `\)` are escaped
- * literals that neither open nor close depth, and a doubled backslash is one escaped
- * backslash after which a parenthesis is real again. Bare URL tokens (scheme://... up
- * to whitespace or a prose delimiter) are blanked too. Nothing inside any URL can
- * count as a card reference in any later stage.
+ * A Markdown destination is found structurally at `](` and blanked whole to its
+ * matching close paren (the walk counts balanced parentheses and consumes backslash
+ * pairs, so `\(` and `\)` are escaped literals and a doubled backslash is one escaped
+ * backslash after which a parenthesis is real again), spaces inside the destination
+ * included. The link text stays, whatever it contains. Outside destinations, bare URL
+ * tokens (scheme://... up to whitespace, a prose delimiter, or a bracket boundary `]`,
+ * `[`, or an unmatched `(` / `)`; balanced parens and backslash pairs inside the token
+ * stay part of it) are blanked the same way. Nothing inside any URL can count as a card
+ * reference in any later stage, and every masked character becomes one placeholder.
  */
 function maskMessageText(text: string): string {
   let out = "";
@@ -1420,14 +1432,28 @@ function maskMessageText(text: string): string {
         else if (ch === ")") depth -= 1;
         j += 1;
       }
-      out += ")";
+      out += MASK_PLACEHOLDER.repeat(Math.max(0, j - (i + 2))) + ")";
       i = j;
       continue;
     }
     if (isBareUrlStart(text, i)) {
       let j = i;
-      while (j < text.length && !isUrlStop(text[j] as string)) j += 1;
-      out += " ";
+      let depth = 0;
+      while (j < text.length) {
+        const ch = text[j] as string;
+        if (ch === "\\") {
+          j += 2;
+          continue;
+        }
+        if (isUrlStop(ch) || ch === "[" || ch === "]") break;
+        if (ch === "(") depth += 1;
+        else if (ch === ")") {
+          if (depth === 0) break;
+          depth -= 1;
+        }
+        j += 1;
+      }
+      out += MASK_PLACEHOLDER.repeat(j - i);
       i = j;
       continue;
     }
@@ -1494,7 +1520,12 @@ function qualifiedMessageKeys(
   return { keys, rest: blankSpans(masked, spans) };
 }
 
-/** The text with every span blanked out in one merged sweep; overlaps merge away. */
+/**
+ * The text with every span blanked out in one merged sweep; overlaps merge away. Span
+ * characters become placeholders one-for-one (see MASK_PLACEHOLDER), never a single
+ * collapsing space, so tokens either side of a span cannot merge or align into a
+ * qualified-looking pair across it.
+ */
 function blankSpans(text: string, spans: readonly (readonly [number, number])[]): string {
   if (!spans.length) return text;
   const sorted = [...spans].sort((a, b) => a[0] - b[0]);
@@ -1502,8 +1533,9 @@ function blankSpans(text: string, spans: readonly (readonly [number, number])[])
   let pos = 0;
   for (const [start, end] of sorted) {
     if (end <= pos) continue;
-    out += text.slice(pos, Math.max(start, pos)) + " ";
-    pos = Math.max(pos, end);
+    const from = Math.max(start, pos);
+    out += text.slice(pos, from) + MASK_PLACEHOLDER.repeat(end - from);
+    pos = end;
   }
   return out + text.slice(pos);
 }
@@ -1601,11 +1633,12 @@ function analyzeMessage(message: BotMessage, owners: readonly string[]): Analyze
   }
   // Stage 1 masks once (link destinations and bare URLs), pull request prose comes out
   // with it, stage 2 decides qualified matches on that masked text, and stage 3 blanks
-  // the collected spans once. UID and bare matching then run on the blanked result, so
-  // the protections hold through the mask rather than through later passes.
+  // the collected spans once. The UID scan reads the stage 1 masked text, where every
+  // original token boundary still stands; bare matching reads the stage 3 result. The
+  // protections hold through the mask rather than through later passes.
   const masked = stripPullRequestProse(maskMessageText(`${message.subject}\n${message.body}`));
   const { keys, rest } = qualifiedMessageKeys(masked, owners);
-  return { message, text: rest, qualifiedKeys: keys, bareNumbers: bareMessageNumbers(rest) };
+  return { message, text: masked, qualifiedKeys: keys, bareNumbers: bareMessageNumbers(rest) };
 }
 
 function analyzedNamesCard(

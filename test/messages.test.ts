@@ -35,6 +35,7 @@ const pr54: MessageCardRef = { id: "itm_pr_54", owner: "PR", number: 54 };
 const xatlas101: MessageCardRef = { id: "itm_xatlas_101", owner: "xatlas", number: 101 };
 const bot202: MessageCardRef = { id: "itm_101bot_202", owner: "101-bot", number: 202 };
 const nova202: MessageCardRef = { id: "itm_nova_202", owner: "nova", number: 202 };
+const atlas202: MessageCardRef = { id: "itm_atlas_202", owner: "atlas", number: 202 };
 const allCards = [atlas54, nova54, eng37, atlas101];
 
 const message = (overrides: Partial<BotMessage>): BotMessage => ({
@@ -352,6 +353,38 @@ describe("the naming rule", () => {
     expect(
       messageNamesCard(message({ body: "the shot is itm_101 in prose" }), atlas101, allCards),
     ).toBe(true);
+  });
+
+  test("a bare URL in link text ends at the bracket, the following reference is prose", () => {
+    const cards = [atlas101, nova202];
+    const got = message({ body: "[https://example.test/itm_101]#202" });
+    expect(messageNamesCard(got, nova202, cards)).toBe(true);
+    expect(messageNamesCard(got, atlas101, cards)).toBe(false);
+  });
+
+  test("a destination with a space inside is masked whole despite URL link text", () => {
+    expect(
+      messageNamesCard(
+        message({ body: "[see https://example.test/notes](https://example.test/shot #101)" }),
+        atlas101,
+        allCards,
+      ),
+    ).toBe(false);
+  });
+
+  test("qualified matching does not cross a masked URL", () => {
+    const got = message({ body: "atlas https://example.test/notes #202" });
+    const both = [atlas202, nova202];
+    expect(messageNamesCard(got, atlas202, both)).toBe(false);
+    expect(messageNamesCard(got, nova202, both)).toBe(false);
+    expect(messageNamesCard(got, atlas202, [atlas202])).toBe(true);
+  });
+
+  test("a uid glued after a qualified number does not badge its card", () => {
+    const cards = [atlas101, nova202];
+    const got = message({ body: "atlas #101itm_nova_202" });
+    expect(messageNamesCard(got, nova202, cards)).toBe(false);
+    expect(messageNamesCard(got, atlas101, cards)).toBe(true);
   });
 
   test("atlas #101-bot #202 reads the same in both bot orders", () => {
