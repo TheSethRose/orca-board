@@ -14,6 +14,20 @@
       <ui-toggle-group id="bot-filter" class="filter" multiple aria-label="Bots">
         <ui-toggle value="*"><button type="button" class="chip">All</button></ui-toggle>
       </ui-toggle-group>
+      <div class="search">
+        <label class="sr-only" for="board-search">Search finished and open work</label>
+        <input
+          id="board-search"
+          class="search-input"
+          type="search"
+          placeholder="Search title, number, bot, or PR"
+          autocomplete="off"
+        />
+        <div class="search-panel" id="search-panel" hidden>
+          <p class="search-state" id="search-state" hidden></p>
+          <div class="search-list" id="search-list"></div>
+        </div>
+      </div>
       <button
         type="button"
         class="button-secondary decisions-open"

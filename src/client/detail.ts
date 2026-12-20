@@ -759,6 +759,9 @@ function renderDetail(
   const parts: Node[] = [
     summary(item.statusLabel, item.status, item.owner, item.number, item.assignee, item.changedAt),
   ];
+  if (item.closeNote) {
+    parts.push(el("p", { className: "detail-close-note" }, [`Close note: ${item.closeNote}`]));
+  }
   if (
     !readOnly &&
     (answerFeedback(item.id) || (item.status === "needs_you" && item.questions.length > 0))
