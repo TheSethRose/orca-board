@@ -1359,3 +1359,472 @@ export type ItemsResponse =
       warning?: string;
     }
   | { ok: false; error: string; fetchedAt: number };
+
+/**
+ * One structured item reference a message carries in its payload, as read by the server:
+ * the item uid when given, the owning bot's name (`itemOwner` in the payload), and the
+ * bot's own number for the item. Any part may be missing; a reference with only a number
+ * is a bare number, handled like bare text below.
+ */
+export interface MessageItemRef {
+  uid: string | null;
+  owner: string | null;
+  number: number | null;
+}
+
+/**
+ * One bot-to-bot message from `orca orchestration inbox --json --full`, as the board
+ * serves it. `from` is the display sender (the concise `from`, else the full `from_handle`)
+ * and `to` the same for the recipient, or null when the row names none. `at` is the send
+ * time in ms from the full row's `created_at`, or null when the row carries no usable
+ * time. `body` is the whole body with `--full`; the concise view's 200-character preview
+ * is only ever a fallback. `itemRefs` are the structured references read from the payload.
+ */
+export interface BotMessage {
+  id: string;
+  from: string;
+  to: string | null;
+  subject: string;
+  body: string;
+  at: number | null;
+  type: string | null;
+  itemRefs: MessageItemRef[];
+}
+
+/** Body of GET /api/messages. */
+export type MessagesResponse =
+  | { ok: true; messages: BotMessage[]; fetchedAt: number }
+  | { ok: false; error: string; fetchedAt: number };
+
+/** How many lines of a message body a preview shows before Show more. */
+export const MESSAGE_PREVIEW_LINES = 3;
+
+/** How far back a message still counts on a card badge: the same 24 hours as Done. */
+export const MESSAGE_WINDOW_MS = DONE_WINDOW_MS;
+
+/** The parts of a card the message naming rule reads. */
+export type MessageCardRef = Pick<Item, "id" | "owner" | "number">;
+
+/** A copy of the messages newest first. Messages with no usable time go last, in their given order. */
+export function sortBotMessages(messages: readonly BotMessage[]): BotMessage[] {
+  return [...messages].sort(
+    (a, b) => (b.at ?? Number.NEGATIVE_INFINITY) - (a.at ?? Number.NEGATIVE_INFINITY),
+  );
+}
+
+/** The body broken into lines, for the first-lines preview. An empty body has no lines. */
+export function splitMessageLines(body: string): string[] {
+  return body === "" ? [] : body.split(/\r?\n/);
+}
+
+/**
+ * Whether a message at `at` counts in the 24-hour badge window ending at `now`. A future
+ * timestamp never counts: the age is capped at now, so a message dated ahead of the clock
+ * waits until the clock reaches it.
+ */
+export function isRecentMessage(at: number | null, now: number): boolean {
+  if (at === null) return false;
+  const age = now - at;
+  return age >= 0 && age <= MESSAGE_WINDOW_MS;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const URL_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+
+/** Whether a bare URL token starts at `i`: a scheme at a token boundary. */
+function isBareUrlStart(text: string, i: number): boolean {
+  const before = i > 0 ? (text[i - 1] as string) : "";
+  if (/[A-Za-z0-9+.-]/.test(before)) return false;
+  return URL_SCHEME.test(text.slice(i));
+}
+
+/** Whether `ch` ends a bare URL token: whitespace or a prose delimiter a URL cannot carry. */
+function isUrlStop(ch: string): boolean {
+  return /\s/.test(ch) || ch === "<" || ch === ">" || ch === '"' || ch === "'" || ch === "`";
+}
+
+/**
+ * Placeholder for masked characters: neither a word character nor whitespace, and not
+ * a character any bot name, number, or uid can contain. Masking replaces characters
+ * one-for-one with it, same length and same offsets, so no two prose tokens can merge
+ * across a masked span, no qualified match can jump one (its whitespace runs cannot
+ * cross it), and no uid token gains or loses a character at a mask edge.
+ */
+const MASK_PLACEHOLDER = "\u0000";
+
+/**
+ * Stage 1 of matching: the message masked once, in a single pass over the original text.
+ * A Markdown destination is found structurally at `](` and blanked whole to its
+ * matching close paren (the walk counts balanced parentheses and consumes backslash
+ * pairs, so `\(` and `\)` are escaped literals and a doubled backslash is one escaped
+ * backslash after which a parenthesis is real again), spaces inside the destination
+ * included. The link text stays, whatever it contains. Outside destinations, bare URL
+ * tokens (scheme://... up to whitespace, a prose delimiter, or a bracket boundary `]`,
+ * `[`, or an unmatched `(` / `)`; balanced parens and backslash pairs inside the token
+ * stay part of it) are blanked the same way. Nothing inside any URL can count as a card
+ * reference in any later stage, and every masked character becomes one placeholder.
+ */
+function maskMessageText(text: string): string {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text.startsWith("](", i)) {
+      out += "](";
+      let depth = 1;
+      let j = i + 2;
+      while (j < text.length && depth > 0) {
+        const ch = text[j] as string;
+        if (ch === "\\") {
+          j = Math.min(j + 2, text.length);
+          continue;
+        }
+        if (ch === "(") depth += 1;
+        else if (ch === ")") depth -= 1;
+        j += 1;
+      }
+      // The closer is consumed exactly once: placeholders cover the interior only, and
+      // the real closing paren (when the walk found one) is emitted as itself. No span
+      // runs past the text end; an unbalanced destination simply ends at the text end.
+      const interiorEnd = depth === 0 ? j - 1 : j;
+      out += MASK_PLACEHOLDER.repeat(Math.max(0, interiorEnd - (i + 2)));
+      if (depth === 0) out += ")";
+      i = j;
+      continue;
+    }
+    if (isBareUrlStart(text, i)) {
+      let j = i;
+      const openers: number[] = [];
+      while (j < text.length) {
+        const ch = text[j] as string;
+        if (ch === "\\") {
+          j = Math.min(j + 2, text.length);
+          continue;
+        }
+        if (isUrlStop(ch) || ch === "[" || ch === "]") break;
+        if (ch === "(") openers.push(j);
+        else if (ch === ")") {
+          if (openers.length === 0) break;
+          openers.pop();
+        }
+        j += 1;
+      }
+      // An opener still unmatched at the token boundary is prose again: the token ends
+      // before the first unmatched opener, and it with everything after it reads as
+      // ordinary text (a #reference there is a real mention, not URL content).
+      if (openers.length > 0) j = openers[0] as number;
+      out += MASK_PLACEHOLDER.repeat(j - i);
+      i = j;
+      continue;
+    }
+    out += text[i];
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Message text with pull request prose ("PR #54", "Pull request #54") masked in the
+ * same same-length way as URLs: one placeholder per character, offsets preserved, so
+ * the surrounding tokens can never join across the span and read as a qualified pair.
+ * A word glued straight after the PR number ("PR #99itm_1") is inside the mask too,
+ * suffix and all. That wording is about a pull request, never a card, and wins over
+ * bot-name matching even when a bot is literally named PR. A differently shaped
+ * reference to such a bot (for example "PR item:54") carries no `#` right after the
+ * word and survives.
+ */
+function maskPullRequestProse(text: string): string {
+  return text.replace(/\b(?:PR|pull\s+request)\s*#\s*\d+[A-Za-z0-9_-]*/gi, (matched) =>
+    MASK_PLACEHOLDER.repeat(matched.length),
+  );
+}
+
+/** Whether `uid` appears in `text` as a whole token, not as a prefix or slice of a longer id. */
+function textHasUidToken(text: string, uid: string): boolean {
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf(uid, from);
+    if (at < 0) return false;
+    const before = at > 0 ? (text[at - 1] as string) : "";
+    const after = text[at + uid.length] ?? "";
+    if (!/[A-Za-z0-9_-]/.test(before) && !/[A-Za-z0-9_-]/.test(after)) return true;
+    from = at + 1;
+  }
+}
+
+/**
+ * The `owner#number` keys qualified bot-and-number references in the masked text name,
+ * among the bot names in `owners`: forms like "Eng-Lead #37", "[Eng-Lead #37](item:37)",
+ * "Eng-Lead item:37", and "Eng-Lead item 37". Bot names match without regard to case. All
+ * matched spans come back blanked in `rest` by one merged sweep, so the number inside
+ * "nova #102" is never re-read as a bare "#102" afterwards.
+ */
+function qualifiedMessageKeys(
+  masked: string,
+  owners: readonly string[],
+): { keys: Set<string>; rest: string } {
+  const keys = new Set<string>();
+  const spans: [number, number][] = [];
+  // Stage 2: decide every bot's qualified matches against the single masked text,
+  // collecting all spans without mutating anything between bots. A bot name glued to a
+  // preceding word character is the suffix of another word ("xatlas #101" for atlas),
+  // not that bot: it earns no key. Because no span is blanked while deciding, the
+  // result cannot depend on the order bots are processed in: overlapping mentions
+  // ("atlas #101-bot #202") read the same whichever bot is looked at first.
+  for (const owner of owners) {
+    const source = `${escapeRegExp(owner)}\\s+(?:#\\s*|item\\b\\s*[:#]?\\s*)(\\d+)`;
+    for (const match of masked.matchAll(new RegExp(source, "gi"))) {
+      spans.push([match.index, match.index + match[0].length]);
+      const before = match.index > 0 ? (masked[match.index - 1] as string) : "";
+      if (/[A-Za-z0-9_-]/.test(before)) continue;
+      const number = Number(match[1]);
+      if (Number.isSafeInteger(number) && number > 0) keys.add(`${owner.toLowerCase()}#${number}`);
+    }
+  }
+  // Stage 3: blank every collected span, accepted or rejected, in one merged pass, so
+  // no qualified-shaped number is ever re-read as a standalone bare token afterwards.
+  return { keys, rest: blankSpans(masked, spans) };
+}
+
+/**
+ * The text with every span blanked out in one merged sweep; overlaps merge away. Span
+ * characters become placeholders one-for-one (see MASK_PLACEHOLDER), never a single
+ * collapsing space, so tokens either side of a span cannot merge or align into a
+ * qualified-looking pair across it.
+ */
+function blankSpans(text: string, spans: readonly (readonly [number, number])[]): string {
+  if (!spans.length) return text;
+  const sorted = [...spans].sort((a, b) => a[0] - b[0]);
+  let out = "";
+  let pos = 0;
+  for (const [start, end] of sorted) {
+    if (end <= pos) continue;
+    const from = Math.max(start, pos);
+    out += text.slice(pos, from) + MASK_PLACEHOLDER.repeat(end - from);
+    pos = end;
+  }
+  return out + text.slice(pos);
+}
+
+/**
+ * The bare numbers in `text`: `#<number>` and `item <number>` / `item:<number>` with no
+ * bot attached, each as a whole token. Pull request references ("PR #214", "Pull
+ * request #214", "acme/web#214") are prose about a pull request, not this card, and
+ * never count here.
+ */
+function bareMessageNumbers(text: string): Set<number> {
+  const cleaned = maskPullRequestProse(text);
+  const numbers = new Set<number>();
+  for (const match of cleaned.matchAll(/(?:^|[^A-Za-z0-9/])#(\d+)/g)) {
+    const number = Number(match[1]);
+    if (Number.isSafeInteger(number) && number > 0) numbers.add(number);
+  }
+  for (const match of cleaned.matchAll(/\bitem\b\s*[:#]?\s*(\d+)/gi)) {
+    const number = Number(match[1]);
+    if (Number.isSafeInteger(number) && number > 0) numbers.add(number);
+  }
+  return numbers;
+}
+
+/**
+ * Which card holds each item number, built once per matching pass: the holder count and
+ * the (first) holder's id. A bare number counts only when its count is exactly one.
+ */
+interface HolderIndex {
+  count: number;
+  id: string;
+}
+
+function buildHolderIndex(items: readonly MessageCardRef[]): Map<number, HolderIndex> {
+  const holders = new Map<number, HolderIndex>();
+  for (const item of items) {
+    if (item.number === null) continue;
+    const held = holders.get(item.number);
+    if (held) held.count += 1;
+    else holders.set(item.number, { count: 1, id: item.id });
+  }
+  return holders;
+}
+
+function isUniqueHolder(
+  holders: ReadonlyMap<number, HolderIndex>,
+  number: number,
+  card: MessageCardRef,
+): boolean {
+  const held = holders.get(number);
+  return held !== undefined && held.count === 1 && held.id === card.id;
+}
+
+function structuredRefNamesCard(
+  ref: MessageItemRef,
+  card: MessageCardRef,
+  holders: ReadonlyMap<number, HolderIndex>,
+): boolean {
+  // When a uid is present it alone decides: one reference can never name two cards, so
+  // its number (possibly another bot's) is ignored.
+  if (ref.uid !== null) return card.id !== "" && ref.uid === card.id;
+  if (
+    ref.owner !== null &&
+    ref.number !== null &&
+    card.number !== null &&
+    ref.owner.toLowerCase() === card.owner.toLowerCase() &&
+    ref.number === card.number
+  )
+    return true;
+  // A structured reference with only a number is bare: it counts only when the number
+  // belongs to exactly one loaded card, this one.
+  if (ref.owner === null && ref.number !== null && card.number === ref.number)
+    return isUniqueHolder(holders, ref.number, card);
+  return false;
+}
+
+/**
+ * One message parsed once for matching: its destination-stripped text, the qualified
+ * bot-and-number keys it carries, and its bare numbers. A batch pass parses each message
+ * a single time instead of once per card.
+ */
+interface AnalyzedMessage {
+  message: BotMessage;
+  text: string;
+  qualifiedKeys: ReadonlySet<string>;
+  bareNumbers: ReadonlySet<number>;
+}
+
+const EMPTY_KEYS: ReadonlySet<string> = new Set();
+const EMPTY_NUMBERS: ReadonlySet<number> = new Set();
+
+function analyzeMessage(message: BotMessage, owners: readonly string[]): AnalyzedMessage {
+  if (message.itemRefs.length) {
+    return { message, text: "", qualifiedKeys: EMPTY_KEYS, bareNumbers: EMPTY_NUMBERS };
+  }
+  // Stage 1 masks once (link destinations and bare URLs), pull request prose comes out
+  // with it, stage 2 decides qualified matches on that masked text, and stage 3 blanks
+  // the collected spans once. The UID scan reads the stage 1 masked text, where every
+  // original token boundary still stands; bare matching reads the stage 3 result. The
+  // protections hold through the mask rather than through later passes.
+  const masked = maskPullRequestProse(maskMessageText(`${message.subject}\n${message.body}`));
+  const { keys, rest } = qualifiedMessageKeys(masked, owners);
+  return { message, text: masked, qualifiedKeys: keys, bareNumbers: bareMessageNumbers(rest) };
+}
+
+function analyzedNamesCard(
+  analyzed: AnalyzedMessage,
+  card: MessageCardRef,
+  holders: ReadonlyMap<number, HolderIndex>,
+): boolean {
+  const { message } = analyzed;
+  if (message.itemRefs.length) {
+    return message.itemRefs.some((ref) => structuredRefNamesCard(ref, card, holders));
+  }
+  if (card.id !== "" && textHasUidToken(analyzed.text, card.id)) return true;
+  if (card.number === null) return false;
+  const key = `${card.owner.toLowerCase()}#${card.number}`;
+  if (analyzed.qualifiedKeys.has(key)) return true;
+  return analyzed.bareNumbers.has(card.number) && isUniqueHolder(holders, card.number, card);
+}
+
+function matchingOwners(items: readonly MessageCardRef[], extra?: string): string[] {
+  return [...new Set([...items.map((item) => item.owner), ...(extra ? [extra] : [])])];
+}
+
+/**
+ * Whether a message names a card. The rule, in order:
+ *
+ * 1. Structured references first. When the message carries payload item references
+ *    (`itemRefs`), they alone decide. A reference with a uid names only the card with
+ *    that uid, its number ignored; without a uid it names by owning bot plus number. A
+ *    message whose references point elsewhere never names this card, even when its text
+ *    mentions this card's bot and number.
+ * 2. Otherwise the subject and body text, with Markdown link destinations blanked. The
+ *    card's full uid as a whole token names it; a uid prefix inside a longer id does not.
+ *    A qualified bot-and-number reference ("Eng-Lead #37", "Eng-Lead item:37") names only
+ *    that bot's card, so a reference to another bot's card with the same number never
+ *    counts here, and a bot name that is only the suffix of another word does not count
+ *    either. A bare "#37" or "item:37" whole token with no bot attached counts only when
+ *    exactly one loaded card holds that number and it is this card; numbers repeat
+ *    across bots, so an ambiguous bare number names no card. Pull request references in
+ *    prose ("PR #37", "Pull request #37") name no card. The sender and recipient handles
+ *    never count as bot context: in the real inbox data they are session handles, not
+ *    bot names.
+ *
+ * `allItems` is the full loaded card list, for the bot names and the uniqueness check.
+ */
+export function messageNamesCard(
+  message: BotMessage,
+  card: MessageCardRef,
+  allItems: readonly MessageCardRef[],
+): boolean {
+  const owners = matchingOwners(allItems, card.owner);
+  return analyzedNamesCard(analyzeMessage(message, owners), card, buildHolderIndex(allItems));
+}
+
+/** The messages that name a card, newest first. No time window applies here. */
+export function messagesForCard(
+  messages: readonly BotMessage[],
+  card: MessageCardRef,
+  allItems: readonly MessageCardRef[],
+): BotMessage[] {
+  const owners = matchingOwners(allItems, card.owner);
+  const holders = buildHolderIndex(allItems);
+  return sortBotMessages(
+    messages.filter((message) => analyzedNamesCard(analyzeMessage(message, owners), card, holders)),
+  );
+}
+
+/** How many messages name a card inside the 24-hour window ending at `now`. */
+export function recentMessageCount(
+  messages: readonly BotMessage[],
+  card: MessageCardRef,
+  allItems: readonly MessageCardRef[],
+  now: number,
+): number {
+  const owners = matchingOwners(allItems, card.owner);
+  const holders = buildHolderIndex(allItems);
+  return messages.filter(
+    (message) =>
+      isRecentMessage(message.at, now) &&
+      analyzedNamesCard(analyzeMessage(message, owners), card, holders),
+  ).length;
+}
+
+/**
+ * Recent naming-message counts for every card in `items`, keyed by item id. Cards with
+ * none are absent. Each in-window message is parsed once and the number holders are
+ * indexed once, whatever the card count.
+ */
+export function recentMessageCounts(
+  messages: readonly BotMessage[],
+  items: readonly MessageCardRef[],
+  now: number,
+): Map<string, number> {
+  const owners = matchingOwners(items);
+  const holders = buildHolderIndex(items);
+  const analyzed = messages
+    .filter((message) => isRecentMessage(message.at, now))
+    .map((message) => analyzeMessage(message, owners));
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    let count = 0;
+    for (const entry of analyzed) {
+      if (analyzedNamesCard(entry, item, holders)) count += 1;
+    }
+    if (count > 0) counts.set(item.id, count);
+  }
+  return counts;
+}
+
+/** Where the messages panel was opened from: the header button, or a card badge. */
+export type MessagePanelOpenSource = "header" | "badge";
+
+/**
+ * The card filter a panel opening starts with. Opening from the header always starts
+ * unfiltered; opening from a card badge filters to that card.
+ */
+export function panelFilterForOpen(
+  source: MessagePanelOpenSource,
+  card: MessageCardRef | null,
+): MessageCardRef | null {
+  return source === "badge" ? card : null;
+}

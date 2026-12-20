@@ -1,0 +1,70 @@
+{
+  "ok": true,
+  "result": {
+    "messages": [
+      {
+        "id": "msg_fix_atlas_102",
+        "from_handle": "nova",
+        "to_handle": "atlas",
+        "subject": "Re: Fix login redirect (#102)",
+        "body": "Checked the redirect fix on atlas #102.\nThe stale link now points at /home.\nCI is green on the branch.\nPlease re-run the deploy check.\nTell me if the staging host still 404s.",
+        "type": "handoff",
+        "payload": "",
+        "created_at": "2026-01-15T12:50:00Z",
+        "delivered_at": "2026-01-15T12:50:00Z"
+      },
+      {
+        "id": "msg_fix_quill_301",
+        "from_handle": "ember",
+        "to_handle": "quill",
+        "subject": "Search index review handed over",
+        "body": "Review notes for the search index card are in.\nThe first blocking comment is on ranking.\nThe second is only a suggestion.",
+        "type": "handoff",
+        "payload": "{\"botItems\":[{\"uid\":\"itm_301\",\"number\":301,\"eventId\":\"e301\",\"kind\":\"handoff\"}],\"itemOwner\":{\"botId\":\"bot_quill\",\"name\":\"quill\"}}",
+        "created_at": "2026-01-15T12:00:00Z",
+        "delivered_at": "2026-01-15T12:00:00Z"
+      },
+      {
+        "id": "msg_fix_eng_37",
+        "from_handle": "Chief",
+        "to_handle": "Eng-Lead",
+        "subject": "Report data (#37)",
+        "body": "Eng-Lead #37 data is published.\nThe report page can build on it now.\nPing me when analytics lands.",
+        "type": "handoff",
+        "created_at": "2026-01-15T10:30:00Z",
+        "delivered_at": "2026-01-15T10:30:00Z"
+      },
+      {
+        "id": "msg_fix_nova_201",
+        "from_handle": "atlas",
+        "to_handle": "nova",
+        "subject": "item:201 docs host",
+        "body": "item:201 is ready for the host pick.\nStatic hosting is the cheaper option.",
+        "type": "handoff",
+        "created_at": "2026-01-15T09:30:00Z",
+        "delivered_at": "2026-01-15T09:30:00Z"
+      },
+      {
+        "id": "msg_fix_wrong_bot",
+        "from_handle": "ember",
+        "to_handle": "atlas",
+        "subject": "Wrong shelf note",
+        "body": "nova #102 is a different card on another board.\nThis note is only about that one.",
+        "type": "handoff",
+        "created_at": "2026-01-15T07:30:00Z",
+        "delivered_at": "2026-01-15T07:30:00Z"
+      },
+      {
+        "id": "msg_fix_old_303",
+        "from_handle": "atlas",
+        "to_handle": "quill",
+        "subject": "Old flag cleanup note (#303)",
+        "body": "quill #303 was already done last week.\nNothing left to do there.",
+        "type": "status",
+        "created_at": "2026-01-14T07:30:00Z",
+        "delivered_at": "2026-01-14T07:30:00Z"
+      }
+    ],
+    "count": 6
+  }
+}

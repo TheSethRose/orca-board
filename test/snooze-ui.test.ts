@@ -371,7 +371,17 @@ const hiddenPanel = (id: string) => {
   el.hidden = true;
   return el;
 };
-for (const id of ["columns-panel", "hide-bots-panel", "snoozed-panel", "alert", "notice"]) {
+for (const id of [
+  "columns-panel",
+  "hide-bots-panel",
+  "snoozed-panel",
+  "messages-panel",
+  "messages-backdrop",
+  "messages-filter",
+  "messages-state",
+  "alert",
+  "notice",
+]) {
   hiddenPanel(id);
 }
 doc.register("saved-notice", doc.createElement("p")).hidden = true;
