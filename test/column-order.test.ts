@@ -606,6 +606,38 @@ describe("insertionSlot", () => {
     expect(insertionSlot(row, "b", 800, 10)).toEqual({ index: 2, targetKey: "c", before: false });
   });
 
+  test("two stacked columns insert by vertical midpoint, dragging down", () => {
+    const stacked = [rect("a", 0, 0), rect("b", 0, 420)];
+    // Pointer below b's midpoint (620) but at the left edge: after b, not by X.
+    expect(insertionSlot(stacked, "a", 10, 700)).toEqual({
+      index: 1,
+      targetKey: "b",
+      before: false,
+    });
+    // Pointer above b's midpoint but at the right edge: before b, not by X.
+    expect(insertionSlot(stacked, "a", 500, 500)).toEqual({
+      index: 0,
+      targetKey: "b",
+      before: true,
+    });
+  });
+
+  test("two stacked columns insert by vertical midpoint, dragging up", () => {
+    const stacked = [rect("a", 0, 0), rect("b", 0, 420)];
+    // Pointer above a's midpoint (200) but at the right edge: before a, not by X.
+    expect(insertionSlot(stacked, "b", 500, 100)).toEqual({
+      index: 0,
+      targetKey: "a",
+      before: true,
+    });
+    // Pointer below a's midpoint but at the left edge: after a, not by X.
+    expect(insertionSlot(stacked, "b", 10, 300)).toEqual({
+      index: 1,
+      targetKey: "a",
+      before: false,
+    });
+  });
+
   test("with no other columns there is no marked target", () => {
     expect(insertionSlot([rect("done", 0, 0)], "done", 10, 10)).toEqual({
       index: 0,

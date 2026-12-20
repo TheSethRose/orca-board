@@ -451,7 +451,9 @@ export interface InsertionSlot {
 /**
  * The insertion slot for a pointer over laid-out columns. Columns are grouped into rows
  * by their tops; the pointer Y picks the row, then X is compared only with that row's
- * columns, so a wrapped multi-row layout inserts where the pointer actually is.
+ * columns, so a wrapped multi-row layout inserts where the pointer actually is. When
+ * every row holds just one column (a single-column stack), Y is compared with the
+ * columns' vertical midpoints in stack order instead.
  */
 export function insertionSlot(
   rects: readonly ColumnRect[],
@@ -468,6 +470,17 @@ export function insertionSlot(
     const rowTop = row?.[0]?.top;
     if (row && rowTop !== undefined && Math.abs(rect.top - rowTop) <= 4) row.push(rect);
     else rows.push([rect]);
+  }
+  // Single-column stack: every row holds one column, so the pointer Y decides against
+  // the vertical midpoints in stack order. X says nothing useful here.
+  if (rows.every((row) => row.length === 1)) {
+    for (const rect of others) {
+      if (clientY < rect.top + rect.height / 2) {
+        return { index: others.indexOf(rect), targetKey: rect.key, before: true };
+      }
+    }
+    const last = others[others.length - 1] ?? first;
+    return { index: others.length, targetKey: last.key, before: false };
   }
   let targetRow = rows[rows.length - 1] ?? [first];
   for (const row of rows) {

@@ -386,6 +386,9 @@ function renderColumns() {
     }
   }
   boardEl.setAttribute("aria-busy", "false");
+  // A render during a drag may have moved the geometry: re-measure and re-mark the
+  // slot from the current pointer position. The drop still commits the marked slot.
+  if (columnDrag?.dragging) updateColumnInsertion(columnDrag, columnDrag.lastX, columnDrag.lastY);
   restoreFocus(spot, before);
 }
 
@@ -768,12 +771,18 @@ function dragEdgeScroll(drag: ColumnDrag): boolean {
   return scrolled;
 }
 
-/** Keeps edge scrolling and the marked slot current every frame while a drag is held still. */
+/**
+ * Runs every frame while a drag is held still: edge scrolling, then a fresh measure
+ * from live rects at the current pointer position. Measuring every frame (not only
+ * after a scroll or a move) means a refresh render that changes geometry mid-drag
+ * re-marks the slot at once, even with the pointer stationary away from any edge.
+ */
 function dragScrollLoop() {
   dragFrameId = null;
   const drag = columnDrag;
   if (!drag?.dragging) return;
-  if (dragEdgeScroll(drag)) updateColumnInsertion(drag, drag.lastX, drag.lastY);
+  dragEdgeScroll(drag);
+  updateColumnInsertion(drag, drag.lastX, drag.lastY);
   dragFrameId = requestAnimationFrame(dragScrollLoop);
 }
 
