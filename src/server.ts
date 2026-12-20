@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { BunRequest } from "bun";
@@ -10,6 +11,15 @@ import {
   recordAnswer,
   wakeItemOwner,
 } from "./answer";
+import {
+  AttachmentFailedError,
+  type AttachmentResponse,
+  AttachmentValidationError,
+  MAX_ATTACHMENT_BYTES,
+  parseAttachmentUpload,
+  sanitizeFilename,
+  storeAttachment,
+} from "./attachment";
 import { type Item, type ItemsResponse, parseDependsOnLine, resolveDependencyChain } from "./board";
 import index from "./client/index.html";
 import {
@@ -18,10 +28,13 @@ import {
   AutomationNotFoundError,
   type AutomationResponse,
   fetchAutomationDetail,
+  findAttachment,
   type ItemDetail,
   type ItemDetailResponse,
   ItemNotFoundError,
+  isStoredAttachmentPath,
   isValidUid,
+  publicItemDetail,
   readAutomationFixture,
   readDetailFixture,
   withDependencyChain,
@@ -82,6 +95,9 @@ const fixtureCreatedDetails = new Map<string, ItemDetail>();
 const fixtureAnswered = new Set<string>();
 /** Fixture answers by uid, so a retry of the same submission is wake-only, never a conflict. */
 const fixtureAnswers = new Map<string, { answer: string; questionId: string | null }>();
+/** Files uploaded in fixture mode, kept in memory only: nothing is ever written to a real item. */
+const fixtureAttachments = new Map<string, { bytes: Uint8Array; filename: string; type: string }>();
+let fixtureAttachmentSeq = 0;
 
 async function load(): Promise<ReadResult> {
   if (FIXTURE) {
@@ -329,11 +345,14 @@ async function itemDetail(uid: string): Promise<DetailReply> {
   // the detail as read rather than failing the open.
   const item = alignedFixtureDetail(reply.body.item);
   if (!parseDependsOnLine(item.description).refs.length) {
-    return { status: 200, body: { ok: true, item } };
+    return { status: 200, body: { ok: true, item: publicItemDetail(item) } };
   }
   const list = await items();
-  if (!list.ok) return { status: 200, body: { ok: true, item } };
-  return { status: 200, body: { ok: true, item: withDependencyChain(item, list.items) } };
+  if (!list.ok) return { status: 200, body: { ok: true, item: publicItemDetail(item) } };
+  return {
+    status: 200,
+    body: { ok: true, item: publicItemDetail(withDependencyChain(item, list.items)) },
+  };
 }
 
 /** A browser save must come from this board's own origin. No Origin header (curl) is fine. */
@@ -936,6 +955,205 @@ async function wakeCard(req: Request, uid: string): Promise<Response> {
   return json(200, { ok: true, state: "answered" });
 }
 
+/** A browser upload must be multipart form data. Checked before the body is read. */
+function isMultipartRequest(req: Request): boolean {
+  const type = (req.headers.get("content-type") ?? "").toLowerCase();
+  return type.split(";")[0]?.trim() === "multipart/form-data";
+}
+
+/** The one log format for the attachment path: fixed stage and code only, never file content. */
+function logAttachmentFailure(stage: string, code: string, exitCode?: number) {
+  const exit = exitCode !== undefined ? ` exit=${exitCode}` : "";
+  console.error(`[orca-board] attachment_failed stage=${stage} code=${code}${exit}`);
+}
+
+/** Multipart bodies carry the file plus a little framing; anything past this cannot fit the cap. */
+const UPLOAD_BODY_SLACK_BYTES = 1024 * 1024;
+
+/**
+ * Handles POST /api/items/:uid/attachments with the same guards as an answer, except the body
+ * is multipart form data instead of JSON: foreign origins and non-multipart bodies are rejected
+ * before the body is read, and an over-cap declared length is refused unread. The item is
+ * re-read fresh and must exist in served data. Storage runs through the CLI as the owning bot's
+ * home chat (or stays in memory in fixture mode) and drops every cached read of the item.
+ */
+async function attachCard(req: Request, uid: string): Promise<Response> {
+  const headers = { "cache-control": "no-store" };
+  const json = (status: number, body: AttachmentResponse) =>
+    Response.json(body, { status, headers });
+  if (hasForeignOrigin(req)) {
+    return json(403, { ok: false, error: "This upload did not come from the board page." });
+  }
+  if (!isMultipartRequest(req)) {
+    return json(415, { ok: false, error: "Send the attachment as multipart form data." });
+  }
+  const declaredLength = Number(req.headers.get("content-length") ?? NaN);
+  if (
+    Number.isFinite(declaredLength) &&
+    declaredLength > MAX_ATTACHMENT_BYTES + UPLOAD_BODY_SLACK_BYTES
+  ) {
+    return json(413, {
+      ok: false,
+      error: "That file is too large. Attachments take up to 10 MB.",
+    });
+  }
+  let upload: Awaited<ReturnType<typeof parseAttachmentUpload>>;
+  try {
+    upload = await parseAttachmentUpload(await req.formData());
+  } catch (error) {
+    if (error instanceof AttachmentValidationError) {
+      return json(error.status, { ok: false, error: error.message });
+    }
+    return json(400, { ok: false, error: "Send the attachment as multipart form data." });
+  }
+  let detail: ItemDetail;
+  try {
+    detail = await loadDetail(uid);
+  } catch (error) {
+    if (error instanceof ItemNotFoundError) {
+      return json(404, { ok: false, error: "That item is no longer on the board." });
+    }
+    logAttachmentFailure("lookup", "unavailable");
+    return json(502, { ok: false, error: "Could not attach the file. Try again." });
+  }
+  const invalidate = () => {
+    invalidateReads();
+    detailCache.delete(uid);
+    detailInFlight.delete(uid);
+  };
+  if (FIXTURE) {
+    // Fixture mode keeps the bytes in memory only: no CLI call, no real comment.
+    fixtureAttachmentSeq++;
+    const eventId = `e-fixture-${fixtureAttachmentSeq}`;
+    const attachmentId = `${eventId}__0`;
+    fixtureAttachments.set(`${uid} ${attachmentId}`, {
+      bytes: upload.bytes,
+      filename: upload.filename,
+      type: upload.type,
+    });
+    invalidate();
+    return json(201, {
+      ok: true,
+      eventId,
+      attachmentId,
+      filename: upload.filename,
+      type: upload.type,
+      size: upload.bytes.length,
+    });
+  }
+  let eventId: string | null;
+  try {
+    eventId = await storeAttachment(run, {
+      uid,
+      owner: detail.owner,
+      filename: upload.filename,
+      bytes: upload.bytes,
+    });
+  } catch (error) {
+    if (!(error instanceof AttachmentFailedError)) throw error;
+    logAttachmentFailure(error.stage, error.code, error.exitCode);
+    return json(502, { ok: false, error: "Could not attach the file. Try again." });
+  }
+  invalidate();
+  return json(201, {
+    ok: true,
+    eventId,
+    attachmentId: eventId === null ? null : `${eventId}__0`,
+    filename: upload.filename,
+    type: upload.type,
+    size: upload.bytes.length,
+  });
+}
+
+/** Made-up bytes for fixture attachments named in fixture detail data. */
+const FIXTURE_PNG_BYTES = Uint8Array.from(
+  atob(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+  ),
+  (char) => char.charCodeAt(0),
+);
+const FIXTURE_FILE_BYTES = new TextEncoder().encode("Fixture attachment contents.\n");
+
+/** Only ids in the `<event id>__<index>` shape detail replies carry can resolve. */
+const ATTACHMENT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+/**
+ * Handles GET /api/items/:uid/attachments/:attachmentId: serves the bytes of one attachment
+ * named in a fresh read of the item, never a client-supplied path. In fixture mode the bytes
+ * are the in-memory upload or made-up fixture bytes, with no CLI call and no disk read.
+ */
+async function readAttachment(uid: string, attachmentId: string): Promise<Response> {
+  const headers = { "cache-control": "no-store" };
+  const fail = (status: number, error: string) =>
+    Response.json({ ok: false, error }, { status, headers });
+  if (!ATTACHMENT_ID.test(attachmentId)) {
+    return fail(404, "That attachment is no longer on the item.");
+  }
+  let detail: ItemDetail;
+  try {
+    detail = await loadDetail(uid);
+  } catch (error) {
+    if (error instanceof ItemNotFoundError) {
+      return fail(404, "That item is no longer on the board.");
+    }
+    logAttachmentFailure("lookup", "unavailable");
+    return fail(502, "Could not load the attachment. Try again.");
+  }
+  let bytes: Uint8Array;
+  let type: string;
+  let filename: string;
+  if (FIXTURE) {
+    // An upload made in this fixture session lives only in memory; the static fixture
+    // detail never gains it, so the store is checked before the detail's own attachments.
+    const kept = fixtureAttachments.get(`${uid} ${attachmentId}`);
+    if (kept) {
+      bytes = kept.bytes;
+      type = kept.type;
+      filename = kept.filename;
+    } else {
+      const found = findAttachment(detail, attachmentId);
+      if (!found) return fail(404, "That attachment is no longer on the item.");
+      if (found.kind === "image") {
+        bytes = FIXTURE_PNG_BYTES;
+        type = found.type ?? "image/png";
+      } else {
+        bytes = FIXTURE_FILE_BYTES;
+        type = found.type ?? "text/plain";
+      }
+      filename = found.name;
+    }
+  } else {
+    const found = findAttachment(detail, attachmentId);
+    if (!found) return fail(404, "That attachment is no longer on the item.");
+    const path = found.path;
+    if (!path || !isStoredAttachmentPath(path)) {
+      logAttachmentFailure("read", "unavailable");
+      return fail(502, "Could not load the attachment. Try again.");
+    }
+    try {
+      bytes = new Uint8Array(await readFile(path));
+    } catch {
+      logAttachmentFailure("read", "unavailable");
+      return fail(502, "Could not load the attachment. Try again.");
+    }
+    type = found.type ?? "application/octet-stream";
+    filename = found.name;
+  }
+  const body = bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer;
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "cache-control": "no-store",
+      "content-type": type,
+      "content-disposition": `inline; filename="${sanitizeFilename(filename)}"`,
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -1035,6 +1253,29 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
           return Response.json(body, { status: 400, headers: { "cache-control": "no-store" } });
         }
         return answerCard(req, uid);
+      },
+    },
+    "/api/items/:uid/attachments": {
+      POST: async (req: BunRequest<string>) => {
+        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        const uid = req.params.uid ?? "";
+        if (!isValidUid(uid)) {
+          const body: AttachmentResponse = { ok: false, error: "That item id is not valid." };
+          return Response.json(body, { status: 400, headers: { "cache-control": "no-store" } });
+        }
+        return attachCard(req, uid);
+      },
+    },
+    "/api/items/:uid/attachments/:attachmentId": {
+      GET: async (req: BunRequest<string>) => {
+        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        const uid = req.params.uid ?? "";
+        if (!isValidUid(uid)) {
+          const body: AttachmentResponse = { ok: false, error: "That item id is not valid." };
+          return Response.json(body, { status: 400, headers: { "cache-control": "no-store" } });
+        }
+        const attachmentId = req.params.attachmentId ?? "";
+        return readAttachment(uid, attachmentId);
       },
     },
     "/api/items/:uid/answers/wake": {
