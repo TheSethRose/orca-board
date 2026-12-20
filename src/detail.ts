@@ -39,6 +39,22 @@ export interface DetailLink {
 export type HistoryKind =
   "created" | "comment" | "status" | "linked" | "reassigned" | "edited" | "wait_ended" | "other";
 
+/**
+ * One file attached to a comment. `id` is `<event id>__<index>`, unique within the item.
+ * `path` is the host attachment-store path the bytes live at; it stays server-side and is
+ * stripped from detail replies (see publicItemDetail).
+ */
+export interface DetailAttachment {
+  id: string;
+  kind: "image" | "file";
+  name: string;
+  path?: string;
+  /** MIME type from the file name's extension, or null when the extension is not known. */
+  type: string | null;
+  /** Stored size in bytes. The CLI reply carries it for images; null when it carries none. */
+  bytes: number | null;
+}
+
 /** One event in an item's history. All text is plain text; render it as text, never as HTML. */
 export interface HistoryEntry {
   id: string;
@@ -47,6 +63,8 @@ export interface HistoryEntry {
   authorKind: "bot" | "you" | "orca" | "unknown";
   at: number;
   text: string;
+  /** Files attached to a comment, when the event carries any. Absent on every other entry. */
+  attachments?: DetailAttachment[];
 }
 
 export interface ItemDetail {
@@ -207,6 +225,165 @@ const withNote = (text: string, note: unknown) => {
   return n ? `${text}: ${n}` : text;
 };
 
+const ATTACHMENT_TYPES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  svg: "image/svg+xml",
+  pdf: "application/pdf",
+  txt: "text/plain",
+  log: "text/plain",
+  md: "text/markdown",
+  html: "text/html",
+  htm: "text/html",
+  json: "application/json",
+  csv: "text/csv",
+  zip: "application/zip",
+};
+
+/** The MIME type a file name's extension names, or null when the extension is not known. */
+export function attachmentTypeForName(name: string): string | null {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return null;
+  return ATTACHMENT_TYPES[name.slice(dot + 1).toLowerCase()] ?? null;
+}
+
+/** The store's own `<upload id>/<name>` layout, whose files never change once committed. */
+const UPLOAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isStoredAttachmentPath(path: string): boolean {
+  const parts = path.split(/[\\/]/);
+  const store = parts.lastIndexOf("agent-session-attachments");
+  if (store < 0 || store !== parts.length - 3) return false;
+  const name = parts[store + 2];
+  return UPLOAD_ID.test(parts[store + 1] ?? "") && !!name && name !== ".upload.part";
+}
+
+/**
+ * `@path` file references in comment text, in text order: quoted forms, store-layout paths
+ * (whose directories may contain spaces), then bare tokens. Only committed store paths
+ * survive the caller's check; duplicates are dropped there.
+ */
+function fileRefsOf(text: string): string[] {
+  const found: { at: number; path: string }[] = [];
+  for (const match of text.matchAll(/@"((?:\\.|[^"])*)"|@'([^']*)'/g)) {
+    found.push({ at: match.index, path: (match[1] ?? match[2] ?? "").replace(/\\"/g, '"') });
+  }
+  const layout =
+    /@([A-Za-z0-9_.\-\\/ ]*agent-session-attachments[\\/][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\\/][^\s"'\n]+)/gi;
+  for (const match of text.matchAll(layout)) {
+    found.push({ at: match.index, path: match[1] as string });
+  }
+  for (const match of text.matchAll(/@(\S+)/g)) {
+    found.push({ at: match.index, path: match[1] as string });
+  }
+  found.sort((a, b) => a.at - b.at);
+  return found.map((entry) => entry.path);
+}
+
+/** A display name: the last path segment, control characters removed. */
+function attachmentName(name: string, path: string): string {
+  const leaf = (value: string) => {
+    const segment = value.split(/[\\/]/).findLast((part) => part.length > 0) ?? "";
+    return [...segment]
+      .filter((char) => {
+        const code = char.codePointAt(0) ?? 0;
+        return code > 31 && code !== 127;
+      })
+      .join("");
+  };
+  return leaf(name).trim() || leaf(path).trim() || "attachment";
+}
+
+/**
+ * A commented event's attachments, from the host-verified metadata on the event first.
+ * Images ride in `data.images` as `{path, name, bytes}`: the structured field the host
+ * writes for image files it copied into its attachment store (botItemCommentImages in
+ * the installed shared/bots/bot-items.js; the same shape rides on question.images).
+ * Other files have no structured field: when the host prepares a comment it copies
+ * non-image files into the same store and appends `@<stored path>` references to the
+ * comment text, claimed for the item chat, so file references are read from the text
+ * but only ever in committed store shape. Listing is not serving: the read endpoint
+ * re-verifies every resolved path against the real store root before sending bytes.
+ * Entries shaped otherwise are dropped, and a path named twice is kept once. Ids are
+ * `<event id>__<index>` in reply order: structured images first, then file references.
+ */
+function attachmentsOf(eventId: string, data: Raw): DetailAttachment[] {
+  const out: DetailAttachment[] = [];
+  const seen = new Set<string>();
+  const add = (
+    kind: DetailAttachment["kind"],
+    path: string,
+    name: string,
+    bytes: number | null,
+  ) => {
+    if (seen.has(path)) return;
+    seen.add(path);
+    const display = attachmentName(name, path);
+    out.push({
+      id: `${eventId}__${out.length}`,
+      kind,
+      name: display,
+      path,
+      type: attachmentTypeForName(display),
+      bytes,
+    });
+  };
+  if (Array.isArray(data.images)) {
+    for (const image of data.images) {
+      if (!isObject(image)) continue;
+      const { path, name, bytes } = image;
+      if (typeof path !== "string" || path === "") continue;
+      if (!isStoredAttachmentPath(path)) continue;
+      if (typeof name !== "string" || name === "") continue;
+      if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) continue;
+      add("image", path, name, bytes);
+    }
+  }
+  for (const path of fileRefsOf(str(data.text) ?? "")) {
+    if (!isStoredAttachmentPath(path)) continue;
+    add("file", path, path, null);
+  }
+  return out;
+}
+
+/** The attachment with this id anywhere in the detail's history, or null when none matches. */
+export function findAttachment(detail: ItemDetail, attachmentId: string): DetailAttachment | null {
+  for (const entry of detail.history) {
+    for (const attachment of entry.attachments ?? []) {
+      if (attachment.id === attachmentId) return attachment;
+    }
+  }
+  return null;
+}
+
+/** The detail as replies carry it: attachment store paths are server-side only. */
+export function publicItemDetail(detail: ItemDetail): ItemDetail {
+  if (!detail.history.some((entry) => entry.attachments?.length)) return detail;
+  return {
+    ...detail,
+    history: detail.history.map((entry) => {
+      if (!entry.attachments?.length) return entry;
+      return {
+        ...entry,
+        attachments: entry.attachments.map((attachment) => ({
+          id: attachment.id,
+          kind: attachment.kind,
+          name: attachment.name,
+          type: attachment.type,
+          bytes: attachment.bytes,
+        })),
+      };
+    }),
+  };
+}
+
 /** "doneMeans" -> "done means". */
 const fieldWords = (name: string) => name.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
 
@@ -275,11 +452,14 @@ function readHistory(events: unknown[], botNames: Map<string, string>): HistoryE
     const at = validTime(event.at);
     if (!kind || at === null) return;
     const data = isObject(event.data) ? event.data : {};
+    const id = str(event.id) ?? `event-${index}`;
+    const attachments = kind === "commented" ? attachmentsOf(id, data) : [];
     entries.push({
-      id: str(event.id) ?? `event-${index}`,
+      id,
       ...describeEvent(kind, data, botNames),
       ...author(event.actor, botNames),
       at,
+      ...(attachments.length ? { attachments } : {}),
     });
   });
   // Array.prototype.sort is stable, so events that share a time keep the CLI's order.

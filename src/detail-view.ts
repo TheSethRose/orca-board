@@ -1,4 +1,4 @@
-import type { HistoryEntry } from "./detail";
+import type { DetailAttachment, HistoryEntry } from "./detail";
 
 /** Returns the URL when it is an absolute http or https link, otherwise null. Use for every href. */
 export function safeHref(url: unknown): string | null {
@@ -17,6 +17,8 @@ export interface HistoryRow {
   at: number;
   text: string;
   isComment: boolean;
+  /** Files attached to this comment, empty when the comment carries none. */
+  attachments: DetailAttachment[];
 }
 
 function who(entry: HistoryEntry): string {
@@ -36,5 +38,6 @@ export function historyRows(history: readonly HistoryEntry[]): HistoryRow[] {
       at: entry.at,
       text: entry.text,
       isComment: entry.kind === "comment",
+      attachments: entry.attachments ?? [],
     }));
 }

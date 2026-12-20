@@ -32,8 +32,14 @@
             {
               "question": "Which headline?",
               "replies": [
-                { "label": "Option A", "recommended": false },
-                { "label": "Option B", "recommended": false }
+                {
+                  "label": "Option A",
+                  "recommended": false
+                },
+                {
+                  "label": "Option B",
+                  "recommended": false
+                }
               ]
             }
           ]
@@ -465,15 +471,31 @@
             {
               "question": "Which tone should the launch copy use?",
               "replies": [
-                { "label": "Option A", "detail": "Short and direct", "recommended": true },
-                { "label": "Option B", "detail": "Warm and friendly", "recommended": false }
+                {
+                  "label": "Option A",
+                  "detail": "Short and direct",
+                  "recommended": true
+                },
+                {
+                  "label": "Option B",
+                  "detail": "Warm and friendly",
+                  "recommended": false
+                }
               ]
             },
             {
               "question": "Where should it run first?",
               "replies": [
-                { "label": "Option A", "detail": "Homepage hero", "recommended": false },
-                { "label": "Option B", "detail": "Email header", "recommended": true }
+                {
+                  "label": "Option A",
+                  "detail": "Homepage hero",
+                  "recommended": false
+                },
+                {
+                  "label": "Option B",
+                  "detail": "Email header",
+                  "recommended": true
+                }
               ]
             }
           ]
@@ -522,16 +544,28 @@
                 {
                   "prompt": "Which tone should the launch copy use?",
                   "options": [
-                    { "label": "Option A", "detail": "Short and direct" },
-                    { "label": "Option B", "detail": "Warm and friendly" }
+                    {
+                      "label": "Option A",
+                      "detail": "Short and direct"
+                    },
+                    {
+                      "label": "Option B",
+                      "detail": "Warm and friendly"
+                    }
                   ],
                   "recommended": 0
                 },
                 {
                   "prompt": "Where should it run first?",
                   "options": [
-                    { "label": "Option A", "detail": "Homepage hero" },
-                    { "label": "Option B", "detail": "Email header" }
+                    {
+                      "label": "Option A",
+                      "detail": "Homepage hero"
+                    },
+                    {
+                      "label": "Option B",
+                      "detail": "Email header"
+                    }
                   ],
                   "recommended": 1
                 }
@@ -571,9 +605,19 @@
               "question": "Which channels should the announcement run on?",
               "multi": true,
               "replies": [
-                { "label": "Email", "detail": "Weekly digest", "recommended": true },
-                { "label": "Homepage banner", "recommended": false },
-                { "label": "Social post", "recommended": false }
+                {
+                  "label": "Email",
+                  "detail": "Weekly digest",
+                  "recommended": true
+                },
+                {
+                  "label": "Homepage banner",
+                  "recommended": false
+                },
+                {
+                  "label": "Social post",
+                  "recommended": false
+                }
               ]
             }
           ]
@@ -622,9 +666,16 @@
                 {
                   "prompt": "Which channels should the announcement run on?",
                   "options": [
-                    { "label": "Email", "detail": "Weekly digest" },
-                    { "label": "Homepage banner" },
-                    { "label": "Social post" }
+                    {
+                      "label": "Email",
+                      "detail": "Weekly digest"
+                    },
+                    {
+                      "label": "Homepage banner"
+                    },
+                    {
+                      "label": "Social post"
+                    }
                   ],
                   "recommended": 0,
                   "multi": true
@@ -664,14 +715,26 @@
             {
               "question": "When should the rollout start?",
               "replies": [
-                { "label": "Option A", "recommended": false },
-                { "label": "Option B", "recommended": false }
+                {
+                  "label": "Option A",
+                  "recommended": false
+                },
+                {
+                  "label": "Option B",
+                  "recommended": false
+                }
               ]
             },
             {
               "replies": [
-                { "label": "Option A", "recommended": false },
-                { "label": "Option B", "recommended": false }
+                {
+                  "label": "Option A",
+                  "recommended": false
+                },
+                {
+                  "label": "Option B",
+                  "recommended": false
+                }
               ]
             }
           ]
@@ -719,7 +782,14 @@
               "questions": [
                 {
                   "prompt": "When should the rollout start?",
-                  "options": [{ "label": "Option A" }, { "label": "Option B" }]
+                  "options": [
+                    {
+                      "label": "Option A"
+                    },
+                    {
+                      "label": "Option B"
+                    }
+                  ]
                 }
               ]
             }
@@ -876,6 +946,67 @@
             "text": "Which date should the release ship?"
           },
           "at": 1799999500000
+        }
+      ]
+    }
+  },
+  "itm_att": {
+    "ok": true,
+    "result": {
+      "item": {
+        "uid": "itm_att",
+        "number": 900,
+        "owner": {
+          "botId": "bot_atlas",
+          "name": "atlas"
+        },
+        "assignee": {
+          "kind": "bot",
+          "botId": "bot_atlas",
+          "name": "atlas"
+        },
+        "title": "Fixture item with attachments",
+        "description": null,
+        "doneMeans": "The screenshot and log are on the item.",
+        "status": "in_progress",
+        "links": [],
+        "lastActivityAt": 1799990000000,
+        "createdAt": 1799900000000,
+        "updatedAt": 1799990000000,
+        "closedAt": null
+      },
+      "events": [
+        {
+          "id": "e1",
+          "kind": "made",
+          "actor": {
+            "kind": "owner"
+          },
+          "data": {
+            "title": "Fixture item with attachments",
+            "status": "in_progress"
+          },
+          "at": 1799900000000
+        },
+        {
+          "id": "e2",
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "bot_atlas",
+            "chatId": "fake-chat-1"
+          },
+          "data": {
+            "text": "Screenshot and log attached.\n\n@/Users/fixture/Library/Application Support/orca/agent-session-attachments/11111111-2222-4333-8444-555555555555/fixture-log.txt",
+            "images": [
+              {
+                "path": "/Users/fixture/Library/Application Support/orca/agent-session-attachments/22222222-3333-4444-8555-666666666666/fixture-shot.png",
+                "name": "fixture-shot.png",
+                "bytes": 1234
+              }
+            ]
+          },
+          "at": 1799990000000
         }
       ]
     }
