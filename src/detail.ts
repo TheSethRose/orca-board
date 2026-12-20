@@ -469,19 +469,36 @@ function cronSchedule(rrule: string): string | null {
   const [minField = "", hourField = "", domField = "", monField = "", dowField = ""] = fields;
   const mins = intList(minField);
   const hours = intList(hourField);
-  if (mins && hours && domField === "*" && monField === "*") {
+  const inRange = (list: number[] | null, max: number) => list?.every((n) => n <= max) ?? false;
+  if (
+    mins &&
+    hours &&
+    inRange(mins, 59) &&
+    inRange(hours, 23) &&
+    domField === "*" &&
+    monField === "*"
+  ) {
     if (dowField === "*") return `Daily${timesAt(hours, mins)}`;
     const days = intList(dowField);
-    if (days) {
+    if (days?.every((day) => day <= 7)) {
       const words = days.flatMap((day) => {
         const word = CRON_WEEKDAYS[day === 7 ? 0 : day];
         return word ? [word] : [];
       });
-      if (words.length) return `Weekly on ${words.join(", ")}${timesAt(hours, mins)}`;
+      if (words.length === days.length)
+        return `Weekly on ${words.join(", ")}${timesAt(hours, mins)}`;
     }
     return null;
   }
-  if (hourField === "*" && mins) return `Every hour at minute ${mins.join(", ")}`;
+  // An hourly reading is only faithful with no day, month, or weekday restriction.
+  if (
+    hourField === "*" &&
+    inRange(mins, 59) &&
+    domField === "*" &&
+    monField === "*" &&
+    dowField === "*"
+  )
+    return `Every hour at minute ${(mins as number[]).join(", ")}`;
   return null;
 }
 
@@ -519,12 +536,21 @@ function rruleSchedule(rrule: string, raw: Raw): string {
     return cronSchedule(rrule) ?? CUSTOM_SCHEDULE;
   }
   const parts = new Map<string, string>();
+  let malformed = false;
   for (const piece of rrule.split(";")) {
     const eq = piece.indexOf("=");
-    if (eq > 0) parts.set(piece.slice(0, eq).trim().toUpperCase(), piece.slice(eq + 1).trim());
+    if (eq > 0) {
+      const key = piece.slice(0, eq).trim().toUpperCase();
+      if (parts.has(key)) malformed = true;
+      parts.set(key, piece.slice(eq + 1).trim());
+    } else if (piece.trim() !== "") {
+      malformed = true;
+    }
   }
+  if (malformed) return CUSTOM_SCHEDULE;
   if (parts.get("COUNT") === "1") {
-    const at = validTime(raw.dtstart) ?? validTime(raw.nextRunAt);
+    // Prefer the known next occurrence over the recurrence start when both are given.
+    const at = validTime(raw.nextRunAt) ?? validTime(raw.dtstart);
     return at === null ? "Runs once" : onceSchedule(at, str(raw.timezone));
   }
   for (const key of parts.keys()) {
@@ -533,8 +559,21 @@ function rruleSchedule(rrule: string, raw: Raw): string {
       return CUSTOM_SCHEDULE;
   }
   const freq = parts.get("FREQ")?.toUpperCase();
-  const interval = intList(parts.get("INTERVAL"))?.[0] ?? 1;
-  const times = timesAt(intList(parts.get("BYHOUR")), intList(parts.get("BYMINUTE")));
+  // A constraint this phrasing cannot express faithfully (a bad interval, clock, or
+  // month-day value, including valid forms like BYMONTHDAY=-1) is a custom schedule,
+  // never a partial plain reading that silently drops it.
+  const intervalList = parts.has("INTERVAL") ? intList(parts.get("INTERVAL")) : [1];
+  if (!intervalList || (intervalList[0] ?? 0) < 1) return CUSTOM_SCHEDULE;
+  const interval = intervalList[0] ?? 1;
+  const hours = parts.has("BYHOUR") ? intList(parts.get("BYHOUR")) : null;
+  const minutes = parts.has("BYMINUTE") ? intList(parts.get("BYMINUTE")) : null;
+  if (parts.has("BYHOUR") && (!hours || hours.some((hour) => hour > 23))) return CUSTOM_SCHEDULE;
+  if (parts.has("BYMINUTE") && (!minutes || minutes.some((minute) => minute > 59)))
+    return CUSTOM_SCHEDULE;
+  const monthDays = parts.has("BYMONTHDAY") ? intList(parts.get("BYMONTHDAY")) : null;
+  if (parts.has("BYMONTHDAY") && (!monthDays || monthDays.some((day) => day < 1 || day > 31)))
+    return CUSTOM_SCHEDULE;
+  const times = timesAt(hours, minutes);
   const dayTokens = (parts.get("BYDAY") ?? "")
     .split(",")
     .map((token) => token.trim().toUpperCase())
@@ -547,8 +586,7 @@ function rruleSchedule(rrule: string, raw: Raw): string {
         : `${every(interval, "Yearly", "years")}${times}`;
     case "MONTHLY": {
       if (parts.has("BYDAY")) return CUSTOM_SCHEDULE;
-      const days = intList(parts.get("BYMONTHDAY"));
-      return `${every(interval, "Monthly", "months")}${days ? ` on day ${days.join(", ")}` : ""}${times}`;
+      return `${every(interval, "Monthly", "months")}${monthDays ? ` on day ${monthDays.join(", ")}` : ""}${times}`;
     }
     case "WEEKLY": {
       if (parts.has("BYMONTHDAY")) return CUSTOM_SCHEDULE;
@@ -699,7 +737,12 @@ function runErrorOf(raw: Raw): string | null {
     (typeof raw.error === "string" && raw.error.trim() !== "") ||
     isObject(raw.error);
   if (!hasError) return null;
-  return (code && RUN_ERROR_SUMMARIES[code]) || GENERIC_RUN_ERROR;
+  // Own-property check only: a plain lookup would resolve inherited names like
+  // "toString" or "constructor" to Object.prototype members instead of falling back.
+  if (code !== null && Object.hasOwn(RUN_ERROR_SUMMARIES, code)) {
+    return RUN_ERROR_SUMMARIES[code] ?? GENERIC_RUN_ERROR;
+  }
+  return GENERIC_RUN_ERROR;
 }
 
 /**

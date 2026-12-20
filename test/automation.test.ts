@@ -194,6 +194,17 @@ describe("parseAutomationShow schedules", () => {
     expect(scheduleOf({ rrule: "0 12,17 * * *" })).toBe("Daily at 12:00, 17:00");
   });
 
+  test("restricted hourly cron is custom, not plain hourly", () => {
+    expect(scheduleOf({ rrule: "30 * * * 1" })).toBe("Custom schedule");
+    expect(scheduleOf({ rrule: "0 9-17 * * *" })).toBe("Custom schedule");
+    expect(scheduleOf({ rrule: "30 9 * * 1-5" })).toBe("Custom schedule");
+  });
+
+  test("a valid RRULE constraint the phrasing cannot express is custom", () => {
+    expect(scheduleOf({ rrule: "FREQ=MONTHLY;BYMONTHDAY=-1;BYHOUR=7" })).toBe("Custom schedule");
+    expect(scheduleOf({ rrule: "FREQ=DAILY;BYHOUR=25" })).toBe("Custom schedule");
+  });
+
   test("phrases webhook triggers when there is no rrule", () => {
     expect(scheduleOf({ rrule: null, on: [{ source: "webhook", event: "call" }] })).toBe(
       "Runs on webhook call",
@@ -226,7 +237,23 @@ describe("parseAutomationShow schedules", () => {
 
   test("a one-time COUNT=1 rule reads with its single date and time", () => {
     expect(
-      scheduleOf({ rrule: "FREQ=DAILY;COUNT=1", dtstart: 1799990000000, timezone: "UTC" }),
+      scheduleOf({
+        rrule: "FREQ=DAILY;COUNT=1",
+        dtstart: 1799990000000,
+        nextRunAt: null,
+        timezone: "UTC",
+      }),
+    ).toBe("Once on Jan 15, 2027 at 5:13");
+  });
+
+  test("a one-time COUNT=1 rule prefers the known next occurrence over a past start", () => {
+    expect(
+      scheduleOf({
+        rrule: "FREQ=DAILY;COUNT=1",
+        dtstart: 1700000000000,
+        nextRunAt: 1799990000000,
+        timezone: "UTC",
+      }),
     ).toBe("Once on Jan 15, 2027 at 5:13");
   });
 
@@ -298,6 +325,19 @@ describe("parseAutomationRuns", () => {
     expect(runs[0]?.error).toBe("The run failed.");
     expect(runs[0]?.error).not.toContain("raw boom");
   });
+
+  test.each(["toString", "constructor", "__proto__"])(
+    "inherited property name %s as a code yields only the generic sentence",
+    (code) => {
+      const runs = parseAutomationRuns(
+        runsStdout([{ status: "failed", startedAt: 1000, error: "raw boom", errorCode: code }]),
+      );
+      expect(runs[0]?.error).toBe("The run failed.");
+      expect(runs[0]?.error).not.toContain("function");
+      expect(runs[0]?.error).not.toContain("Object");
+      expect(runs[0]?.error).not.toContain("raw boom");
+    },
+  );
 
   test("error text with no code surfaces only the generic fallback", () => {
     const runs = parseAutomationRuns(
