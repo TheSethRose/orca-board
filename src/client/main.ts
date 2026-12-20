@@ -64,6 +64,7 @@ import {
 import { createMessagesPanel } from "./messages-panel";
 import { initNewCard } from "./new-card";
 import { initSearch } from "./search";
+import { createEllipsisMeasurer, nameBelowFloor } from "./worker-fit";
 
 const POLL_MS = 12_000;
 const BOTS_KEY = "orca-board:bots";
@@ -686,39 +687,57 @@ function renderColumns() {
   }
 }
 
-/** How many leading name characters fit the box (ellipsis width reserved), by range. */
-function visibleNameLetters(name: HTMLElement): number {
-  const node = name.firstChild;
-  const text = name.textContent ?? "";
-  if (!node || node.nodeType !== 3 || text.length === 0) return text.length;
-  const range = document.createRange();
-  const fits = (count: number): boolean => {
-    range.setStart(node, 0);
-    range.setEnd(node, count);
-    return range.getBoundingClientRect().width <= name.clientWidth - 8;
-  };
-  let lo = 0;
-  let hi = text.length;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (fits(mid)) lo = mid;
-    else hi = mid - 1;
+/**
+ * The ellipsis width measured in the name's rendered font (canvas
+ * measureText on the name element's computed font), cached per font string.
+ * The cache clears when fonts finish loading, since the same computed font
+ * can gain different glyph metrics then; a resize does not change the
+ * computed font, so it never invalidates the measurement.
+ */
+let ellipsisContext: CanvasRenderingContext2D | null | undefined;
+function measureEllipsis(font: string): number {
+  if (ellipsisContext === undefined) {
+    ellipsisContext = document.createElement("canvas").getContext("2d");
   }
-  return lo;
+  if (!ellipsisContext) return 0;
+  ellipsisContext.font = font;
+  return ellipsisContext.measureText("…").width;
+}
+const ellipsisMeasurer = createEllipsisMeasurer(measureEllipsis);
+if (document.fonts?.ready) {
+  void document.fonts.ready.then(() => {
+    ellipsisMeasurer.clear();
+    fitWorkerLines();
+  });
 }
 
 /**
- * Whether the one-line layout truncates the agent name below the readable floor: the
- * same 3.5rem floor the wrapped grid reserves. A name showing fewer than two letters
- * always wraps; a long name (past the 8rem cap) also wraps whenever its rendered width
- * falls below the floor. Short names that fit, even truncated at two letters as before,
- * stay on one line exactly as they did.
+ * Whether the one-line layout truncates the agent name below the readable
+ * floor, measured live: fractional box and text widths from layout ranges,
+ * plus the ellipsis width measured in the rendered font. The decision
+ * itself lives in worker-fit.ts so it can be tested without a browser.
  */
-function nameBelowFloor(name: HTMLElement): boolean {
-  if (name.scrollWidth <= name.clientWidth + 1) return false;
-  if (visibleNameLetters(name) < 2) return true;
+function isNameBelowFloor(name: HTMLElement): boolean {
+  const node = name.firstChild;
+  const text = name.textContent ?? "";
+  if (!node || node.nodeType !== 3 || text.length === 0) return false;
+  const range = document.createRange();
+  const widthOfPrefix = (count: number): number => {
+    range.setStart(node, 0);
+    range.setEnd(node, count);
+    return range.getBoundingClientRect().width;
+  };
+  const style = getComputedStyle(name);
+  const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
   const rootPx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 15;
-  return name.clientWidth < 3.5 * rootPx && name.scrollWidth > 8 * rootPx;
+  return nameBelowFloor({
+    boxWidthPx: name.getBoundingClientRect().width,
+    textWidthPx: widthOfPrefix(text.length),
+    ellipsisWidthPx: ellipsisMeasurer.widthFor(font),
+    rootFontPx: rootPx,
+    widthOfPrefix,
+    totalChars: text.length,
+  });
 }
 
 /**
@@ -732,7 +751,7 @@ function fitWorkerLines(): void {
   for (const line of boardEl.querySelectorAll<HTMLElement>(".card-worker")) {
     line.classList.remove("is-wrapped");
     const name = line.querySelector<HTMLElement>(".worker-name");
-    if (line.scrollWidth > line.clientWidth + 1 || (name && nameBelowFloor(name))) {
+    if (line.scrollWidth > line.clientWidth + 1 || (name && isNameBelowFloor(name))) {
       line.classList.add("is-wrapped");
     }
   }
