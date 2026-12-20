@@ -13,6 +13,7 @@ import {
   type ResolvedDependency,
   splitMessageLines,
   untilLabel,
+  type WorkerSummary,
   waitState,
 } from "../board";
 import type {
@@ -288,6 +289,145 @@ function summary(
 }
 
 const outcomeLabel = (status: string) => status.replaceAll("_", " ");
+
+/** A final report longer than this starts clamped, with its full text behind the toggle. */
+const REPORT_CLAMP_CHARS = 300;
+
+function workerRow(item: ItemDetail, worker: WorkerSummary): HTMLElement {
+  const identity =
+    worker.state === "self"
+      ? `${item.owner} itself`
+      : (worker.title ?? worker.agent ?? worker.dispatchId ?? "Worker");
+  const row = el("li", { className: `worker-row is-${worker.state}` });
+  const head = el("div", { className: "worker-head" }, [
+    el("span", { className: "worker-name" }, [identity]),
+    el("span", { className: "tag worker-state" }, [worker.stateLabel]),
+  ]);
+  if (worker.dispatchId) {
+    head.append(el("span", { className: "worker-dispatch" }, [worker.dispatchId]));
+  }
+  row.append(head);
+  const times: (Node | string)[] = [];
+  if (worker.startedAt !== null) times.push("Started ", time(worker.startedAt));
+  if (worker.settledAt !== null) {
+    if (times.length) times.push(" · ");
+    times.push("Finished ", time(worker.settledAt));
+  }
+  if (times.length) row.append(el("p", { className: "worker-times" }, times));
+  if (worker.state === "self") {
+    row.append(
+      el("p", { className: "worker-self" }, [
+        `No dispatched worker — ${item.owner} is doing this item itself.`,
+      ]),
+    );
+  }
+  if (worker.note) {
+    const noteLine = el("p", { className: "worker-note-line" }, [worker.note]);
+    if (worker.noteAt !== null) noteLine.append(" · ", time(worker.noteAt));
+    row.append(noteLine);
+  }
+  if (worker.state === "failed") {
+    row.append(
+      el("p", { className: "worker-failure" }, [
+        worker.reason ?? "This worker stopped before finishing.",
+      ]),
+    );
+  }
+  if (worker.state === "unknown") {
+    row.append(
+      el("p", { className: "worker-unknown" }, [
+        "State unknown — the board could not tell how this worker ended.",
+      ]),
+    );
+  }
+  if (worker.reportSubject || worker.reportBody) {
+    if (worker.reportSubject) {
+      row.append(el("p", { className: "worker-report-subject" }, [worker.reportSubject]));
+    }
+    if (worker.reportBody) {
+      const body = el("p", { className: "worker-report" }, [worker.reportBody]);
+      row.append(body);
+      if (worker.reportBody.length > REPORT_CLAMP_CHARS) {
+        body.classList.add("is-clamped");
+        const toggle = el("button", { type: "button", className: "worker-report-toggle" }, [
+          "Show more",
+        ]);
+        toggle.setAttribute("aria-expanded", "false");
+        toggle.addEventListener("click", () => {
+          const clamped = body.classList.toggle("is-clamped");
+          toggle.setAttribute("aria-expanded", String(!clamped));
+          toggle.textContent = clamped ? "Show more" : "Show less";
+        });
+        row.append(toggle);
+      }
+    }
+  }
+  return row;
+}
+
+/** The Workers section: each linked worker once, by latest dispatch. Absent when none link. */
+function workersSection(item: ItemDetail): HTMLElement | null {
+  const workers = item.workers ?? [];
+  if (!workers.length) return null;
+  const built = section("Workers", [
+    el(
+      "ul",
+      { className: "workers-list" },
+      workers.map((worker) => workerRow(item, worker)),
+    ),
+  ]);
+  built.classList.add("workers-section");
+  return built;
+}
+
+/** True while a running worker could still gain its note from the background enrichment. */
+function workersPending(item: ItemDetail): boolean {
+  return (item.workers ?? []).some((worker) => worker.state === "running" && worker.note === null);
+}
+
+const WORKER_REFRESH_ATTEMPTS = 6;
+const WORKER_REFRESH_MS = 3_000;
+
+/**
+ * Re-reads the open item until its workers settle, swapping only the Workers section when
+ * the background enrichment lands (the same late-insertion shape as the messages column):
+ * existing nodes stay put, so scroll, answer drafts, and focus survive; focus inside the
+ * old section is put back on the matching control in the new one. Switching cards or
+ * closing the modal makes every later reply stale.
+ */
+async function refreshWorkersWhenLanded(id: string): Promise<void> {
+  for (let attempt = 0; attempt < WORKER_REFRESH_ATTEMPTS; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, WORKER_REFRESH_MS));
+    if (current !== id) return;
+    let item: ItemDetail | null = null;
+    try {
+      const response = await fetch(`/api/items/${encodeURIComponent(id)}`, { cache: "no-store" });
+      const body = (await response.json().catch(() => null)) as ItemDetailResponse | null;
+      if (body?.ok) item = body.item;
+    } catch {
+      item = null;
+    }
+    if (current !== id || item === null) return;
+    const existing = bodyEl.querySelector(".workers-section");
+    const rebuilt = workersSection(item);
+    if (existing && rebuilt) {
+      const active = document.activeElement as HTMLElement | null;
+      const focusInside = active !== null && existing.contains(active);
+      const buttons = existing.querySelectorAll("button");
+      const focusIndex = focusInside ? [...buttons].indexOf(active as HTMLButtonElement) : -1;
+      existing.replaceWith(rebuilt);
+      if (focusIndex >= 0) {
+        const next = rebuilt.querySelectorAll("button")[focusIndex];
+        next?.focus({ preventScroll: true });
+      }
+    } else if (rebuilt && !existing) {
+      bodyEl.append(rebuilt);
+    } else if (!rebuilt) {
+      existing?.remove();
+    }
+    if (!workersPending(item)) return;
+  }
+}
 
 function automationRunRow(run: AutomationDetail["runs"][number]): HTMLElement {
   const row = el("li", {}, [outcomeLabel(run.status)]);
@@ -750,6 +890,8 @@ function renderDetail(
     }
     parts.push(section("Depends on", chain));
   }
+  const workers = workersSection(item);
+  if (workers) parts.push(workers);
   if (item.prs.length) {
     const rows = item.prs.map((pr) => {
       const prIcon = icon(PR_ICON, "pr-icon", "sm");
@@ -1078,6 +1220,9 @@ async function load(
           messagesForCard(all, subject, boardItems?.length ? boardItems : [subject]),
         );
       });
+      // Background worker enrichment lands after this paint; refresh the Workers
+      // section in place when it does, without touching drafts, scroll, or focus.
+      if (workersPending(body.item)) void refreshWorkersWhenLanded(id);
       return;
     }
     message = body?.error ?? `The board server answered ${response.status}.`;

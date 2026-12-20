@@ -34,6 +34,7 @@ const item = (over: Partial<Item>): Item => ({
   closedAt: null,
   pr: null,
   questions: [],
+  workers: null,
   ...over,
   description: over.description ?? null,
   snoozedUntil: over.snoozedUntil ?? null,

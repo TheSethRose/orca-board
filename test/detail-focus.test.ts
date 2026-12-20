@@ -83,6 +83,7 @@ const itemDetail = {
     },
   ],
   wait: null,
+  workers: null,
   version: 1,
   prs: [],
   links: [],
@@ -142,6 +143,7 @@ describe("late messages insertion in the open detail", () => {
         closedAt: null,
         pr: null,
         wait: null,
+        workers: null,
         questions: [
           {
             id: "e1",
