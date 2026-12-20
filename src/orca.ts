@@ -1,11 +1,15 @@
 import {
+  type BotWorkRow,
   countSkipped,
   type Item,
   mergePages,
   type Page,
   parseBotList,
+  parseBotWorkList,
   parsePage,
+  parseWorkerProgress,
   readWarning,
+  type WorkerProgress,
 } from "./board";
 import { type ItemDetail, ItemNotFoundError, isValidUid, parseItemDetail } from "./detail";
 
@@ -234,6 +238,40 @@ export async function fetchAllItems(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Reads one bot's started workers with `orca bot work list --bot <name> --json`, a read-only
+ * command. This is the one work-list read per bot already being loaded for its items.
+ */
+export async function fetchBotWorkList(
+  run: Runner,
+  bot: string,
+  signal?: AbortSignal,
+): Promise<BotWorkRow[]> {
+  if (!bot.trim()) throw new CliError("That bot name is not valid.", "invalid_bot");
+  return call(run, ["bot", "work", "list", "--bot", bot, "--json"], parseBotWorkList, signal);
+}
+
+/**
+ * Reads one dispatch's progress fields with `orca orchestration worker-show --dispatch
+ * <id> --json --full`, a read-only command. The id is checked before anything runs, so it
+ * can never reach the CLI as a flag. Only the summary fields are read back; raw worker
+ * output is never requested.
+ */
+export async function fetchWorkerProgress(
+  run: Runner,
+  dispatchId: string,
+  signal?: AbortSignal,
+): Promise<WorkerProgress> {
+  if (!isValidUid(dispatchId))
+    throw new CliError("That dispatch id is not valid.", "invalid_dispatch");
+  return call(
+    run,
+    ["orchestration", "worker-show", "--dispatch", dispatchId, "--json", "--full"],
+    parseWorkerProgress,
+    signal,
+  );
 }
 
 /** Default budget for one item details read. */
