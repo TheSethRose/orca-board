@@ -680,12 +680,29 @@ async function itemDetail(uid: string, query?: HistoryPageQuery): Promise<Detail
   }
 }
 
-/** A browser save must come from this board's own origin. No Origin header (curl) is fine. */
+/**
+ * The one non-loopback name served: Seth's Tailscale name, reached through `tailscale serve`
+ * on the https port below. The board still listens on loopback only; the serve proxy forwards
+ * the Host and Origin headers of the https URL unchanged.
+ */
+const TAILSCALE_HOST = "seths-m3-pro.tail2921d0.ts.net";
+const TAILSCALE_ORIGIN = `https://${TAILSCALE_HOST}:4317`;
+
+/**
+ * A browser save must come from this board's own origin. No Origin header (curl) is fine. The
+ * Tailscale name is the one exception to the http rule below: its page is https on port 4317
+ * while the board itself is http, so that exact origin counts as its own, only on that Host.
+ */
 function hasForeignOrigin(req: Request): boolean {
   const origin = req.headers.get("origin");
   if (!origin) return false;
   const host = (req.headers.get("host") ?? "").toLowerCase();
-  return origin.toLowerCase() !== `http://${host}`;
+  const value = origin.toLowerCase();
+  if (value === `http://${host}`) return false;
+  return !(
+    value === TAILSCALE_ORIGIN &&
+    (host === TAILSCALE_HOST || host === `${TAILSCALE_HOST}:4317`)
+  );
 }
 
 function isJsonRequest(req: Request): boolean {
@@ -1676,15 +1693,20 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * Blocks DNS rebinding: a page on another site can point its own hostname at 127.0.0.1, but the
- * browser still sends that hostname in the Host header, so only loopback names are served.
+ * browser still sends that hostname in the Host header, so only these exact names are served.
+ * Loopback names carry the listening port, as before. The Tailscale name is exact too, with no
+ * port or with the serve port 4317, and no other port: the public port never follows PORT.
+ * The lookup is a whole-value match on the lowercased header, so lookalike names never match.
  */
-const ALLOWED_HOSTS = new Set(
-  ["127.0.0.1", "localhost", "[::1]"].flatMap((name) =>
+const ALLOWED_HOSTS = new Set([
+  ...["127.0.0.1", "localhost", "[::1]"].flatMap((name) =>
     PORT === 80 ? [name, `${name}:${PORT}`] : [`${name}:${PORT}`],
   ),
-);
+  TAILSCALE_HOST,
+  `${TAILSCALE_HOST}:4317`,
+]);
 
-function isLoopbackHost(req: Request): boolean {
+function isAllowedHost(req: Request): boolean {
   return ALLOWED_HOSTS.has((req.headers.get("host") ?? "").toLowerCase());
 }
 
@@ -1710,13 +1732,13 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
   routes: {
     [PAGE_PATH]: index,
     "/": async (req) => {
-      if (!isLoopbackHost(req)) return forbidden();
+      if (!isAllowedHost(req)) return forbidden();
       const page = await fetch(new URL(PAGE_PATH, server.url));
       return new Response(page.body, page);
     },
     "/api/items": {
       GET: async (req) => {
-        if (!isLoopbackHost(req)) return forbidden();
+        if (!isAllowedHost(req)) return forbidden();
         const body = await items();
         return Response.json(body, {
           status: body.ok ? 200 : 502,
@@ -1724,14 +1746,14 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
         });
       },
       POST: async (req) => {
-        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        if (!isAllowedHost(req) || !isLoopbackRequest(req)) return forbidden();
         return createCard(req);
       },
     },
     "/api/items/:uid": {
       // The computed page route widens every route's params to a string record.
       GET: async (req: BunRequest<string>) => {
-        if (!isLoopbackHost(req)) return forbidden();
+        if (!isAllowedHost(req)) return forbidden();
         const headers = { "cache-control": "no-store" };
         const uid = req.params.uid ?? "";
         if (!isValidUid(uid)) {
@@ -1752,7 +1774,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
     },
     "/api/automations/:id": {
       GET: async (req: BunRequest<string>) => {
-        if (!isLoopbackHost(req)) return forbidden();
+        if (!isAllowedHost(req)) return forbidden();
         const headers = { "cache-control": "no-store" };
         const id = req.params.id ?? "";
         if (!isValidUid(id)) {
@@ -1765,25 +1787,25 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
       // Bun would otherwise dispatch HEAD to the GET handler and run the CLI calls.
       // Headers only here: a HEAD must stay cheap and make no CLI calls.
       HEAD: async (req: BunRequest<string>) => {
-        if (!isLoopbackHost(req)) return forbidden();
+        if (!isAllowedHost(req)) return forbidden();
         return new Response(null, { headers: { "cache-control": "no-store" } });
       },
     },
     "/api/messages": {
       GET: async (req) => {
-        if (!isLoopbackHost(req)) return forbidden();
+        if (!isAllowedHost(req)) return forbidden();
         const { status, body } = await messagesReply();
         return Response.json(body, { status, headers: { "cache-control": "no-store" } });
       },
       // Same HEAD rule as automations: headers only, no CLI calls.
       HEAD: async (req) => {
-        if (!isLoopbackHost(req)) return forbidden();
+        if (!isAllowedHost(req)) return forbidden();
         return new Response(null, { headers: { "cache-control": "no-store" } });
       },
     },
     "/api/items/:uid/answers": {
       POST: async (req: BunRequest<string>) => {
-        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        if (!isAllowedHost(req) || !isLoopbackRequest(req)) return forbidden();
         const uid = req.params.uid ?? "";
         if (!isValidUid(uid)) {
           const body: AnswerResponse = { ok: false, error: "That item id is not valid." };
@@ -1794,7 +1816,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
     },
     "/api/items/:uid/attachments": {
       POST: async (req: BunRequest<string>) => {
-        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        if (!isAllowedHost(req) || !isLoopbackRequest(req)) return forbidden();
         const uid = req.params.uid ?? "";
         if (!isValidUid(uid)) {
           const body: AttachmentResponse = { ok: false, error: "That item id is not valid." };
@@ -1805,7 +1827,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
     },
     "/api/items/:uid/attachments/:attachmentId": {
       GET: async (req: BunRequest<string>) => {
-        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        if (!isAllowedHost(req) || !isLoopbackRequest(req)) return forbidden();
         const uid = req.params.uid ?? "";
         if (!isValidUid(uid)) {
           const body: AttachmentResponse = { ok: false, error: "That item id is not valid." };
@@ -1817,7 +1839,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
     },
     "/api/items/:uid/answers/wake": {
       POST: async (req: BunRequest<string>) => {
-        if (!isLoopbackHost(req) || !isLoopbackRequest(req)) return forbidden();
+        if (!isAllowedHost(req) || !isLoopbackRequest(req)) return forbidden();
         const uid = req.params.uid ?? "";
         if (!isValidUid(uid)) {
           const body: AnswerResponse = { ok: false, error: "That item id is not valid." };
@@ -1827,7 +1849,7 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
       },
     },
   },
-  fetch: (req) => (isLoopbackHost(req) ? new Response("Not found", { status: 404 }) : forbidden()),
+  fetch: (req) => (isAllowedHost(req) ? new Response("Not found", { status: 404 }) : forbidden()),
 });
 
 console.log(`orca-board on ${server.url} (${FIXTURE ? `fixture ${FIXTURE}` : `CLI \`${CLI}\``})`);
