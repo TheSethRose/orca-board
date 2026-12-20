@@ -5,6 +5,8 @@ import {
   excludeHiddenBots,
   type Item,
   initialColumnSettings,
+  insertionSlot,
+  mergeVisibleOrder,
   moveColumnKey,
   orderedColumnKeys,
   parseColumnOrder,
@@ -502,5 +504,113 @@ describe("hidden bots in the shared settings", () => {
     });
     const counts = Object.fromEntries(board.columns.map((c) => [c.key, c.items.length]));
     expect(counts).toEqual({ needs_you: 0, in_progress: 2, waiting: 1, planned: 0, done: 0 });
+  });
+});
+
+describe("mergeVisibleOrder", () => {
+  test("a reorder of the visible columns keeps a hidden middle column in its slot", () => {
+    const full = ["done", "needs_you", "in_progress", "waiting", "planned"];
+    const merged = mergeVisibleOrder(full, ["needs_you", "waiting", "planned", "done"]);
+    expect(merged).toEqual(["needs_you", "waiting", "in_progress", "planned", "done"]);
+    const settings = { order: merged, hidden: ["in_progress"], hiddenBots: [] };
+    expect(visibleColumnKeys(DEFAULT_KEYS, settings)).toEqual([
+      "needs_you",
+      "waiting",
+      "planned",
+      "done",
+    ]);
+    // Re-shown, the column returns to its saved slot among the visible ones.
+    expect(
+      visibleColumnKeys(DEFAULT_KEYS, setColumnHidden(settings, "in_progress", false)),
+    ).toEqual(["needs_you", "waiting", "in_progress", "planned", "done"]);
+  });
+
+  test("a stored id for a currently absent column survives a reorder save", () => {
+    const merged = mergeVisibleOrder(["ghost", "done", "needs_you"], ["needs_you", "done"]);
+    expect(merged).toEqual(["ghost", "needs_you", "done"]);
+    expect(merged).toContain("ghost");
+  });
+
+  test("with no saved order the visible order is the merged order", () => {
+    expect(mergeVisibleOrder([], ["done", "needs_you"])).toEqual(["done", "needs_you"]);
+  });
+
+  test("visible columns missing from a partial saved order append in their new sequence", () => {
+    expect(mergeVisibleOrder(["done"], ["needs_you", "done", "in_progress"])).toEqual([
+      "needs_you",
+      "done",
+      "in_progress",
+    ]);
+  });
+
+  test("an unchanged visible order leaves the full order unchanged", () => {
+    const full = ["done", "needs_you", "waiting"];
+    expect(mergeVisibleOrder(full, ["done", "waiting"])).toEqual(full);
+  });
+});
+
+describe("insertionSlot", () => {
+  const rect = (key: string, left: number, top: number) => ({
+    key,
+    left,
+    top,
+    width: 280,
+    height: 400,
+  });
+  // Two columns per row. The dragged column sits alone on the third row.
+  const wrapped = [
+    rect("needs_you", 0, 0),
+    rect("in_progress", 300, 0),
+    rect("waiting", 0, 420),
+    rect("planned", 300, 420),
+    rect("done", 0, 840),
+  ];
+
+  test("a pointer over the second row marks a slot in that row, not by raw X", () => {
+    expect(insertionSlot(wrapped, "done", 100, 500)).toEqual({
+      index: 2,
+      targetKey: "waiting",
+      before: true,
+    });
+    expect(insertionSlot(wrapped, "done", 500, 500)).toEqual({
+      index: 4,
+      targetKey: "planned",
+      before: false,
+    });
+  });
+
+  test("a pointer over the first row marks a slot in that row", () => {
+    expect(insertionSlot(wrapped, "done", 100, 100)).toEqual({
+      index: 0,
+      targetKey: "needs_you",
+      before: true,
+    });
+    expect(insertionSlot(wrapped, "done", 500, 100)).toEqual({
+      index: 2,
+      targetKey: "in_progress",
+      before: false,
+    });
+  });
+
+  test("a pointer in the gap between rows takes the next row", () => {
+    expect(insertionSlot(wrapped, "done", 100, 410)).toEqual({
+      index: 2,
+      targetKey: "waiting",
+      before: true,
+    });
+  });
+
+  test("one row behaves as a plain left-to-right insertion", () => {
+    const row = [rect("a", 0, 0), rect("b", 300, 0), rect("c", 600, 0)];
+    expect(insertionSlot(row, "b", 50, 10)).toEqual({ index: 0, targetKey: "a", before: true });
+    expect(insertionSlot(row, "b", 800, 10)).toEqual({ index: 2, targetKey: "c", before: false });
+  });
+
+  test("with no other columns there is no marked target", () => {
+    expect(insertionSlot([rect("done", 0, 0)], "done", 10, 10)).toEqual({
+      index: 0,
+      targetKey: null,
+      before: true,
+    });
   });
 });

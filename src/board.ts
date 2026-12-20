@@ -407,6 +407,86 @@ export function excludeHiddenBots<T extends { owner: string }>(
   return items.filter((item) => !hidden.has(item.owner));
 }
 
+/**
+ * Merges a newly arranged visible order into the full saved order: the visible entries
+ * take the slots that visible columns occupied, in the new sequence, while entries for
+ * hidden or currently absent columns keep their slots. Visible entries with no slot in
+ * the full order are appended at the end.
+ */
+export function mergeVisibleOrder(
+  fullOrder: readonly string[],
+  visibleOrder: readonly string[],
+): string[] {
+  const visible = new Set(visibleOrder);
+  const queue = [...visibleOrder];
+  const out: string[] = [];
+  for (const entry of fullOrder) {
+    if (!visible.has(entry)) {
+      out.push(entry);
+      continue;
+    }
+    const next = queue.shift();
+    if (next !== undefined) out.push(next);
+  }
+  out.push(...queue);
+  return out;
+}
+
+/** A column section's layout box, for working out where a drag would land. */
+export interface ColumnRect {
+  key: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** Where a drag would insert its column: a place in the list with the dragged column taken out, and the section the insertion bar marks. */
+export interface InsertionSlot {
+  index: number;
+  targetKey: string | null;
+  before: boolean;
+}
+
+/**
+ * The insertion slot for a pointer over laid-out columns. Columns are grouped into rows
+ * by their tops; the pointer Y picks the row, then X is compared only with that row's
+ * columns, so a wrapped multi-row layout inserts where the pointer actually is.
+ */
+export function insertionSlot(
+  rects: readonly ColumnRect[],
+  dragKey: string,
+  clientX: number,
+  clientY: number,
+): InsertionSlot {
+  const others = rects.filter((rect) => rect.key !== dragKey);
+  const first = others[0];
+  if (!first) return { index: 0, targetKey: null, before: true };
+  const rows: ColumnRect[][] = [];
+  for (const rect of others) {
+    const row = rows[rows.length - 1];
+    const rowTop = row?.[0]?.top;
+    if (row && rowTop !== undefined && Math.abs(rect.top - rowTop) <= 4) row.push(rect);
+    else rows.push([rect]);
+  }
+  let targetRow = rows[rows.length - 1] ?? [first];
+  for (const row of rows) {
+    const bottom = Math.max(...row.map((rect) => rect.top + rect.height));
+    if (clientY <= bottom) {
+      targetRow = row;
+      break;
+    }
+  }
+  for (const rect of targetRow) {
+    if (clientX < rect.left + rect.width / 2) {
+      return { index: others.indexOf(rect), targetKey: rect.key, before: true };
+    }
+  }
+  const last = targetRow[targetRow.length - 1];
+  if (!last) return { index: others.length, targetKey: first.key, before: false };
+  return { index: others.indexOf(last) + 1, targetKey: last.key, before: false };
+}
+
 export const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** How far in the future a Done date may be before it counts as wrong. */
 export const CLOCK_SKEW_MS = 60_000;
