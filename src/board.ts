@@ -1278,15 +1278,41 @@ export function splitMessageLines(body: string): string[] {
   return body === "" ? [] : body.split(/\r?\n/);
 }
 
-/** Whether a message at `at` counts in the 24-hour badge window ending at `now`. */
+/**
+ * Whether a message at `at` counts in the 24-hour badge window ending at `now`. A future
+ * timestamp never counts: the age is capped at now, so a message dated ahead of the clock
+ * waits until the clock reaches it.
+ */
 export function isRecentMessage(at: number | null, now: number): boolean {
   if (at === null) return false;
   const age = now - at;
-  return age <= MESSAGE_WINDOW_MS && age >= -CLOCK_SKEW_MS;
+  return age >= 0 && age <= MESSAGE_WINDOW_MS;
 }
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Message text with Markdown link destinations blanked: the link text stays, the part in
+ * parentheses goes. A number inside a destination like `[text](https://…#54)` is part of
+ * a URL, not a standalone card reference, so it never counts.
+ */
+function stripLinkDestinations(text: string): string {
+  return text.replace(/\]\([^)]*\)/g, "]()");
+}
+
+/** Whether `uid` appears in `text` as a whole token, not as a prefix or slice of a longer id. */
+function textHasUidToken(text: string, uid: string): boolean {
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf(uid, from);
+    if (at < 0) return false;
+    const before = at > 0 ? (text[at - 1] as string) : "";
+    const after = text[at + uid.length] ?? "";
+    if (!/[A-Za-z0-9_-]/.test(before) && !/[A-Za-z0-9_-]/.test(after)) return true;
+    from = at + 1;
+  }
 }
 
 /**
@@ -1303,7 +1329,9 @@ function qualifiedMessageKeys(
   const keys = new Set<string>();
   let rest = text;
   for (const owner of owners) {
-    const source = `${escapeRegExp(owner)}\\s+(?:#\\s*|item\\b\\s*[:#]?\\s*)(\\d+)`;
+    // The boundary before the name keeps a bot name used as the suffix of another word
+    // ("notatlas #54") from counting as that bot.
+    const source = `(?:^|[^A-Za-z0-9_-])${escapeRegExp(owner)}\\s+(?:#\\s*|item\\b\\s*[:#]?\\s*)(\\d+)`;
     for (const match of rest.matchAll(new RegExp(source, "gi"))) {
       const number = Number(match[1]);
       if (Number.isSafeInteger(number) && number > 0) keys.add(`${owner.toLowerCase()}#${number}`);
@@ -1315,11 +1343,12 @@ function qualifiedMessageKeys(
 
 /**
  * The bare numbers in `text`: `#<number>` and `item <number>` / `item:<number>` with no
- * bot attached. PR references ("PR #214", "acme/web#214") are not item references and
+ * bot attached, each as a whole token. Pull request references ("PR #214", "Pull
+ * request #214", "acme/web#214") are prose about a pull request, not this card, and
  * never count here.
  */
 function bareMessageNumbers(text: string): Set<number> {
-  const cleaned = text.replace(/\bPR\s*#\s*\d+/gi, " ");
+  const cleaned = text.replace(/\b(?:PR|pull\s+request)\s*#\s*\d+/gi, " ");
   const numbers = new Set<number>();
   for (const match of cleaned.matchAll(/(?:^|[^A-Za-z0-9/])#(\d+)/g)) {
     const number = Number(match[1]);
@@ -1332,22 +1361,43 @@ function bareMessageNumbers(text: string): Set<number> {
   return numbers;
 }
 
-/** Whether `number` is held by exactly one card in `allItems`, and that card is `card`. */
+/**
+ * Which card holds each item number, built once per matching pass: the holder count and
+ * the (first) holder's id. A bare number counts only when its count is exactly one.
+ */
+interface HolderIndex {
+  count: number;
+  id: string;
+}
+
+function buildHolderIndex(items: readonly MessageCardRef[]): Map<number, HolderIndex> {
+  const holders = new Map<number, HolderIndex>();
+  for (const item of items) {
+    if (item.number === null) continue;
+    const held = holders.get(item.number);
+    if (held) held.count += 1;
+    else holders.set(item.number, { count: 1, id: item.id });
+  }
+  return holders;
+}
+
 function isUniqueHolder(
-  allItems: readonly MessageCardRef[],
+  holders: ReadonlyMap<number, HolderIndex>,
   number: number,
   card: MessageCardRef,
 ): boolean {
-  const holders = allItems.filter((item) => item.number === number);
-  return holders.length === 1 && holders[0]?.id === card.id;
+  const held = holders.get(number);
+  return held !== undefined && held.count === 1 && held.id === card.id;
 }
 
 function structuredRefNamesCard(
   ref: MessageItemRef,
   card: MessageCardRef,
-  allItems: readonly MessageCardRef[],
+  holders: ReadonlyMap<number, HolderIndex>,
 ): boolean {
-  if (ref.uid !== null && card.id !== "" && ref.uid === card.id) return true;
+  // When a uid is present it alone decides: one reference can never name two cards, so
+  // its number (possibly another bot's) is ignored.
+  if (ref.uid !== null) return card.id !== "" && ref.uid === card.id;
   if (
     ref.owner !== null &&
     ref.number !== null &&
@@ -1358,25 +1408,74 @@ function structuredRefNamesCard(
     return true;
   // A structured reference with only a number is bare: it counts only when the number
   // belongs to exactly one loaded card, this one.
-  if (ref.uid === null && ref.owner === null && ref.number !== null && card.number === ref.number)
-    return isUniqueHolder(allItems, ref.number, card);
+  if (ref.owner === null && ref.number !== null && card.number === ref.number)
+    return isUniqueHolder(holders, ref.number, card);
   return false;
+}
+
+/**
+ * One message parsed once for matching: its destination-stripped text, the qualified
+ * bot-and-number keys it carries, and its bare numbers. A batch pass parses each message
+ * a single time instead of once per card.
+ */
+interface AnalyzedMessage {
+  message: BotMessage;
+  text: string;
+  qualifiedKeys: ReadonlySet<string>;
+  bareNumbers: ReadonlySet<number>;
+}
+
+const EMPTY_KEYS: ReadonlySet<string> = new Set();
+const EMPTY_NUMBERS: ReadonlySet<number> = new Set();
+
+function analyzeMessage(message: BotMessage, owners: readonly string[]): AnalyzedMessage {
+  if (message.itemRefs.length) {
+    return { message, text: "", qualifiedKeys: EMPTY_KEYS, bareNumbers: EMPTY_NUMBERS };
+  }
+  const text = stripLinkDestinations(`${message.subject}\n${message.body}`);
+  const { keys, rest } = qualifiedMessageKeys(text, owners);
+  return { message, text, qualifiedKeys: keys, bareNumbers: bareMessageNumbers(rest) };
+}
+
+function analyzedNamesCard(
+  analyzed: AnalyzedMessage,
+  card: MessageCardRef,
+  holders: ReadonlyMap<number, HolderIndex>,
+): boolean {
+  const { message } = analyzed;
+  if (message.itemRefs.length) {
+    return message.itemRefs.some((ref) => structuredRefNamesCard(ref, card, holders));
+  }
+  if (card.id !== "" && textHasUidToken(analyzed.text, card.id)) return true;
+  if (card.number === null) return false;
+  const key = `${card.owner.toLowerCase()}#${card.number}`;
+  if (analyzed.qualifiedKeys.has(key)) return true;
+  return analyzed.bareNumbers.has(card.number) && isUniqueHolder(holders, card.number, card);
+}
+
+function matchingOwners(items: readonly MessageCardRef[], extra?: string): string[] {
+  return [...new Set([...items.map((item) => item.owner), ...(extra ? [extra] : [])])];
 }
 
 /**
  * Whether a message names a card. The rule, in order:
  *
  * 1. Structured references first. When the message carries payload item references
- *    (`itemRefs`), they alone decide: a reference names the card by uid, or by owning bot
- *    plus number. A message whose references point elsewhere never names this card, even
- *    when its text mentions this card's bot and number.
- * 2. Otherwise the subject and body text. The card's uid anywhere in the text names it.
+ *    (`itemRefs`), they alone decide. A reference with a uid names only the card with
+ *    that uid, its number ignored; without a uid it names by owning bot plus number. A
+ *    message whose references point elsewhere never names this card, even when its text
+ *    mentions this card's bot and number.
+ * 2. Otherwise the subject and body text, with Markdown link destinations blanked. The
+ *    card's full uid as a whole token names it; a uid prefix inside a longer id does not.
  *    A qualified bot-and-number reference ("Eng-Lead #37", "Eng-Lead item:37") names only
  *    that bot's card, so a reference to another bot's card with the same number never
- *    counts here. A bare "#37" or "item:37" with no bot attached counts only when exactly
- *    one loaded card holds that number and it is this card; numbers repeat across bots,
- *    so an ambiguous bare number names no card. The sender and recipient handles never
- *    count as bot context: in the real inbox data they are session handles, not bot names.
+ *    counts here, and a bot name that is only the suffix of another word does not count
+ *    either. A bare "#37" or "item:37" whole token with no bot attached counts only when
+ *    exactly one loaded card holds that number and it is this card; numbers repeat
+ *    across bots, so an ambiguous bare number names no card. Pull request references in
+ *    prose ("PR #37", "Pull request #37") name no card. The sender and recipient handles
+ *    never count as bot context: in the real inbox data they are session handles, not
+ *    bot names.
  *
  * `allItems` is the full loaded card list, for the bot names and the uniqueness check.
  */
@@ -1385,20 +1484,8 @@ export function messageNamesCard(
   card: MessageCardRef,
   allItems: readonly MessageCardRef[],
 ): boolean {
-  if (message.itemRefs.length) {
-    return message.itemRefs.some((ref) => structuredRefNamesCard(ref, card, allItems));
-  }
-  const text = `${message.subject}\n${message.body}`;
-  if (card.id !== "" && text.includes(card.id)) return true;
-  const owners = [...new Set([...allItems.map((item) => item.owner), card.owner])];
-  if (card.number !== null) {
-    const key = `${card.owner.toLowerCase()}#${card.number}`;
-    const { keys, rest } = qualifiedMessageKeys(text, owners);
-    if (keys.has(key)) return true;
-    if (bareMessageNumbers(rest).has(card.number))
-      return isUniqueHolder(allItems, card.number, card);
-  }
-  return false;
+  const owners = matchingOwners(allItems, card.owner);
+  return analyzedNamesCard(analyzeMessage(message, owners), card, buildHolderIndex(allItems));
 }
 
 /** The messages that name a card, newest first. No time window applies here. */
@@ -1407,7 +1494,11 @@ export function messagesForCard(
   card: MessageCardRef,
   allItems: readonly MessageCardRef[],
 ): BotMessage[] {
-  return sortBotMessages(messages.filter((message) => messageNamesCard(message, card, allItems)));
+  const owners = matchingOwners(allItems, card.owner);
+  const holders = buildHolderIndex(allItems);
+  return sortBotMessages(
+    messages.filter((message) => analyzedNamesCard(analyzeMessage(message, owners), card, holders)),
+  );
 }
 
 /** How many messages name a card inside the 24-hour window ending at `now`. */
@@ -1417,21 +1508,51 @@ export function recentMessageCount(
   allItems: readonly MessageCardRef[],
   now: number,
 ): number {
+  const owners = matchingOwners(allItems, card.owner);
+  const holders = buildHolderIndex(allItems);
   return messages.filter(
-    (message) => isRecentMessage(message.at, now) && messageNamesCard(message, card, allItems),
+    (message) =>
+      isRecentMessage(message.at, now) &&
+      analyzedNamesCard(analyzeMessage(message, owners), card, holders),
   ).length;
 }
 
-/** Recent naming-message counts for every card in `items`, keyed by item id. Cards with none are absent. */
+/**
+ * Recent naming-message counts for every card in `items`, keyed by item id. Cards with
+ * none are absent. Each in-window message is parsed once and the number holders are
+ * indexed once, whatever the card count.
+ */
 export function recentMessageCounts(
   messages: readonly BotMessage[],
   items: readonly MessageCardRef[],
   now: number,
 ): Map<string, number> {
+  const owners = matchingOwners(items);
+  const holders = buildHolderIndex(items);
+  const analyzed = messages
+    .filter((message) => isRecentMessage(message.at, now))
+    .map((message) => analyzeMessage(message, owners));
   const counts = new Map<string, number>();
   for (const item of items) {
-    const count = recentMessageCount(messages, item, items, now);
+    let count = 0;
+    for (const entry of analyzed) {
+      if (analyzedNamesCard(entry, item, holders)) count += 1;
+    }
     if (count > 0) counts.set(item.id, count);
   }
   return counts;
+}
+
+/** Where the messages panel was opened from: the header button, or a card badge. */
+export type MessagePanelOpenSource = "header" | "badge";
+
+/**
+ * The card filter a panel opening starts with. Opening from the header always starts
+ * unfiltered; opening from a card badge filters to that card.
+ */
+export function panelFilterForOpen(
+  source: MessagePanelOpenSource,
+  card: MessageCardRef | null,
+): MessageCardRef | null {
+  return source === "badge" ? card : null;
 }

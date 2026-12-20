@@ -2118,6 +2118,12 @@ button {
   width: min(1100px, calc(100vw - 2 * var(--space-4)));
 }
 
+/* The two-column switch keys off the space inside the modal itself, not the viewport:
+   a fitted 1100px modal shows two columns even dropping under a 1281px viewport. */
+.detail-body {
+  container-type: inline-size;
+}
+
 .detail-layout {
   display: flex;
   flex-direction: column;
@@ -2125,7 +2131,7 @@ button {
   min-width: 0;
 }
 
-@media (min-width: 1281px) {
+@container (min-width: 1000px) {
   .detail-layout {
     display: grid;
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);

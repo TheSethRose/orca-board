@@ -562,6 +562,30 @@ function waitSection(item: ItemDetail): HTMLElement | null {
   return section("Wait", children);
 }
 
+/** The right column holding this card's bot messages. */
+function messagesAside(cardMessages: readonly BotMessage[]): HTMLElement {
+  return el("aside", { className: "detail-messages" }, [
+    section("Messages", [
+      el("ul", { className: "detail-message-list" }, cardMessages.map(detailMessageRow)),
+    ]),
+  ]);
+}
+
+/**
+ * Moves the painted details into the left column and adds the messages column beside
+ * them once the messages read lands. The existing nodes move as they are, so an answer
+ * draft, attach controls, and comment clamp state in the open details survive the
+ * widening. A failed or empty read leaves the single column exactly as painted.
+ */
+function insertMessagesColumn(matched: readonly BotMessage[]) {
+  if (!matched.length || bodyEl.querySelector(".detail-messages")) return;
+  const main = el("div", { className: "detail-main" });
+  main.append(...bodyEl.childNodes);
+  bodyEl.replaceChildren(el("div", { className: "detail-layout" }, [main, messagesAside(matched)]));
+  setDetailWide(true);
+  measureComments();
+}
+
 function renderDetail(
   item: ItemDetail,
   onAnswered?: () => void,
@@ -686,12 +710,7 @@ function renderDetail(
     // Details and history stay left; this card's bot messages take the right column.
     // On narrow screens the two stack, messages below the history.
     const main = el("div", { className: "detail-main" }, parts);
-    const side = el("aside", { className: "detail-messages" }, [
-      section("Messages", [
-        el("ul", { className: "detail-message-list" }, cardMessages.map(detailMessageRow)),
-      ]),
-    ]);
-    return [el("div", { className: "detail-layout" }, [main, side])];
+    return [el("div", { className: "detail-layout" }, [main, messagesAside(cardMessages)])];
   }
   return parts;
 }
@@ -746,8 +765,9 @@ async function load(
   onOpenItem?: (prerequisite: ResolvedDependency) => void,
   boardItems?: readonly Item[],
 ) {
-  // This card's bot messages load beside the details, read-only, so the two-column layout
-  // is right on the first paint. A failed read simply leaves the single column.
+  // This card's bot messages load beside the details, read-only, but never block the
+  // paint: the details render first in the single column, and the messages column is
+  // inserted around them when the read lands. A failed read leaves the single column.
   const messagesPromise = (async (): Promise<BotMessage[]> => {
     try {
       const response = await fetch("/api/messages", { cache: "no-store" });
@@ -768,20 +788,17 @@ async function load(
         owner: body.item.owner,
         number: body.item.number,
       };
-      const matched = messagesForCard(
-        await messagesPromise,
-        subject,
-        boardItems?.length ? boardItems : [subject],
-      );
-      if (current !== id) return;
-      setDetailWide(matched.length > 0);
-      bodyEl.replaceChildren(
-        ...renderDetail(body.item, onAnswered, onUncertain, onOpenItem, matched),
-      );
+      bodyEl.replaceChildren(...renderDetail(body.item, onAnswered, onUncertain, onOpenItem));
       measureComments();
       wireCommentResize();
       titleEl.textContent = body.item.title;
       bodyEl.removeAttribute("aria-busy");
+      void messagesPromise.then((all) => {
+        if (current !== id) return;
+        insertMessagesColumn(
+          messagesForCard(all, subject, boardItems?.length ? boardItems : [subject]),
+        );
+      });
       return;
     }
     message = body?.error ?? `The board server answered ${response.status}.`;

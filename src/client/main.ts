@@ -27,6 +27,7 @@ import {
   NO_ACTIVE_WAIT_LABEL,
   NO_DEADLINE_LABEL,
   nextWakeAt,
+  panelFilterForOpen,
   parseColumnOrder,
   parseDoneClear,
   partitionPlanned,
@@ -516,6 +517,8 @@ function renderColumns() {
   const board = buildBoard(items, { now: Date.now(), bots, doneClear, columnSettings });
   knownBots = board.bots;
   renderChips(board.bots, board.selected);
+  // Badge counts are worked out once per render, not once per column.
+  const messageCounts = recentMessageCounts(boardMessages, items, Date.now());
   const sections: HTMLElement[] = [];
   for (const column of board.columns) {
     let section = boardEl.querySelector<HTMLElement>(`section[data-key="${column.key}"]`);
@@ -534,7 +537,6 @@ function renderColumns() {
     for (const card of section.querySelectorAll<HTMLElement>(".cards > .card")) {
       existing.set(card.dataset.id ?? "", card);
     }
-    const messageCounts = recentMessageCounts(boardMessages, items, Date.now());
     const fillList = (list: HTMLElement, listItems: Item[]): number => {
       const next = listItems.map((item) => {
         const dependencies = board.dependencies.get(item.id);
@@ -716,15 +718,16 @@ async function refresh() {
     failedAt = null;
     showError(null);
     showWarning(body.warning);
-    // Messages ride the board's own cycle: no second poll loop, and badges render counted.
-    await loadMessages();
+    // The board paints first. Messages ride the same cycle but arrive separately, so a
+    // slow inbox read never delays the board; loadMessages updates badges when they land.
     renderColumns();
+    void loadMessages();
   } catch (error) {
     failedAt = Date.now();
     const message =
       error instanceof TypeError ? "The board server is not reachable." : (error as Error).message;
     showError(message);
-    await loadMessages();
+    void loadMessages();
   } finally {
     refreshing = false;
     setRefreshBusy(false);
@@ -747,10 +750,13 @@ refreshButtonEl.addEventListener("click", () => {
 
 /**
  * Reads recent bot messages on the board's own refresh cycle, keeping the last good list on
- * failure. While the panel is open it re-renders from the fresh list; while it is closed
- * only later card renders see the new badge counts.
+ * failure. This never blocks the board: it runs after the board paints, then refreshes the
+ * panel (while open) and the card badges into place when the list changes. A retained
+ * board whose items refresh failed likewise gets fresh badge counts, expiry included, on
+ * the next successful items refresh, which re-renders the counts against the new now.
  */
 async function loadMessages() {
+  const before = JSON.stringify(boardMessages);
   try {
     const response = await fetch("/api/messages", { cache: "no-store" });
     const body = (await response.json().catch(() => null)) as MessagesResponse | null;
@@ -764,6 +770,7 @@ async function loadMessages() {
     messagesFailed = true;
   }
   if (!messagesPanelEl.hidden) renderMessagesPanel();
+  if (loadedAt !== null && JSON.stringify(boardMessages) !== before) renderColumns();
 }
 
 function messageRouteLabel(message: BotMessage): string {
@@ -852,7 +859,11 @@ function openMessagesPanel() {
 
 /** Opens the panel filtered to one card, from its message badge. */
 function openMessagesPanelForCard(item: Item) {
-  messagesFilter = { id: item.id, owner: item.owner, number: item.number };
+  messagesFilter = panelFilterForOpen("badge", {
+    id: item.id,
+    owner: item.owner,
+    number: item.number,
+  });
   openMessagesPanel();
 }
 
@@ -864,8 +875,11 @@ function closeMessagesPanel() {
 }
 
 messagesButtonEl.addEventListener("click", () => {
-  if (messagesPanelEl.hidden) openMessagesPanel();
-  else closeMessagesPanel();
+  if (messagesPanelEl.hidden) {
+    // Opening from the header always starts unfiltered, even after a badge-filtered visit.
+    messagesFilter = panelFilterForOpen("header", null);
+    openMessagesPanel();
+  } else closeMessagesPanel();
 });
 messagesCloseEl.addEventListener("click", closeMessagesPanel);
 messagesBackdropEl.addEventListener("click", closeMessagesPanel);

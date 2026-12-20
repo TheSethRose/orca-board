@@ -9,6 +9,7 @@ import {
   type MessageCardRef,
   messageNamesCard,
   messagesForCard,
+  panelFilterForOpen,
   recentMessageCount,
   recentMessageCounts,
   splitMessageLines,
@@ -158,6 +159,14 @@ describe("the naming rule", () => {
     expect(messageNamesCard(got, nova54, allCards)).toBe(false);
   });
 
+  test("one mixed structured ref matches only its uid card, never the number's bot", () => {
+    const got = message({
+      itemRefs: [{ uid: "itm_atlas_54", owner: "nova", number: 54 }],
+    });
+    expect(messageNamesCard(got, atlas54, allCards)).toBe(true);
+    expect(messageNamesCard(got, nova54, allCards)).toBe(false);
+  });
+
   test("a structured bot and number match without a uid", () => {
     const got = message({ itemRefs: [{ uid: null, owner: "Eng-Lead", number: 37 }] });
     expect(messageNamesCard(got, eng37, allCards)).toBe(true);
@@ -232,6 +241,61 @@ describe("the naming rule", () => {
     expect(messageNamesCard(got, atlas54, allCards)).toBe(false);
   });
 
+  test("a number inside a Markdown link destination is not a card reference", () => {
+    expect(
+      messageNamesCard(
+        message({ body: "[the guide](https://example.com/docs #101)" }),
+        atlas101,
+        allCards,
+      ),
+    ).toBe(false);
+    expect(
+      messageNamesCard(
+        message({ body: "[notes](https://example.com/repo#101)" }),
+        atlas101,
+        allCards,
+      ),
+    ).toBe(false);
+  });
+
+  test("a bot name that is only the suffix of another word does not count", () => {
+    expect(messageNamesCard(message({ body: "notatlas #54 shipped" }), atlas54, allCards)).toBe(
+      false,
+    );
+    expect(messageNamesCard(message({ body: "see xatlas #54" }), atlas54, allCards)).toBe(false);
+  });
+
+  test("a uid prefix inside a longer id does not count, a whole uid token does", () => {
+    expect(messageNamesCard(message({ body: "see itm_1010 in the log" }), atlas101, allCards)).toBe(
+      false,
+    );
+    expect(messageNamesCard(message({ body: "see xitm_101 in the log" }), atlas101, allCards)).toBe(
+      false,
+    );
+    expect(messageNamesCard(message({ body: "see itm_101." }), atlas101, allCards)).toBe(true);
+  });
+
+  test("pull request prose does not badge the card", () => {
+    expect(messageNamesCard(message({ body: "Pull request #37 merged" }), eng37, allCards)).toBe(
+      false,
+    );
+    expect(messageNamesCard(message({ subject: "pull request #101" }), atlas101, allCards)).toBe(
+      false,
+    );
+  });
+
+  test("genuine standalone references still match", () => {
+    expect(messageNamesCard(message({ body: "fixed in #101 today" }), atlas101, allCards)).toBe(
+      true,
+    );
+    expect(
+      messageNamesCard(message({ body: "tracker item:101 updated" }), atlas101, allCards),
+    ).toBe(true);
+    expect(messageNamesCard(message({ body: "atlas #101 is done" }), atlas101, allCards)).toBe(
+      true,
+    );
+  });
+
   test("plain text with no reference names nothing", () => {
     const got = message({ subject: "Lunch?", body: "No card mentioned here." });
     for (const card of allCards) expect(messageNamesCard(got, card, allCards)).toBe(false);
@@ -239,12 +303,17 @@ describe("the naming rule", () => {
 });
 
 describe("the 24-hour window", () => {
-  test("exactly 24 hours counts, older and far-future do not, within-skew future does", () => {
+  test("exactly 24 hours counts, older does not, and future timestamps never count", () => {
     expect(isRecentMessage(NOW - DAY, NOW)).toBe(true);
     expect(isRecentMessage(NOW - DAY - 1, NOW)).toBe(false);
-    expect(isRecentMessage(NOW + 30_000, NOW)).toBe(true);
+    expect(isRecentMessage(NOW + 30_000, NOW)).toBe(false);
     expect(isRecentMessage(NOW + 120_000, NOW)).toBe(false);
     expect(isRecentMessage(null, NOW)).toBe(false);
+  });
+
+  test("a future-dated naming message does not count toward the badge", () => {
+    const got = [message({ body: "Eng-Lead #37", at: NOW + 30_000 })];
+    expect(recentMessageCount(got, eng37, allCards, NOW)).toBe(0);
   });
 
   test("recentMessageCount uses the naming rule and the window together", () => {
@@ -286,6 +355,18 @@ describe("messagesForCard and preview lines", () => {
     expect(splitMessageLines("a\nb\nc\nd")).toEqual(["a", "b", "c", "d"]);
     expect(splitMessageLines("a\r\nb")).toEqual(["a", "b"]);
     expect(splitMessageLines("")).toEqual([]);
+  });
+});
+
+describe("panelFilterForOpen", () => {
+  test("opening from the header always starts unfiltered", () => {
+    expect(panelFilterForOpen("header", eng37)).toBeNull();
+    expect(panelFilterForOpen("header", null)).toBeNull();
+  });
+
+  test("opening from a card badge filters to that card", () => {
+    expect(panelFilterForOpen("badge", eng37)).toBe(eng37);
+    expect(panelFilterForOpen("badge", null)).toBeNull();
   });
 });
 
