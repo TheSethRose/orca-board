@@ -83,6 +83,8 @@ body {
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
+  /* The root keeps the 15px anchor the rem scale is built on; body text takes the token. */
+  font-size: var(--text-body);
 }
 
 .sr-only {
@@ -175,7 +177,7 @@ button {
   padding: 0 var(--space-3);
   gap: var(--space-2);
   border-radius: 999px;
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   font-weight: 550;
 }
 
@@ -197,7 +199,7 @@ button {
   border-radius: var(--radius-control);
   border: 1px solid var(--line-strong);
   font: inherit;
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   font-weight: 550;
   cursor: pointer;
 }
@@ -242,18 +244,19 @@ button {
 .columns-panel {
   position: fixed;
   z-index: 40;
-  top: 80px;
+  /* Roughly the header height; positionPicker() sets the exact spot when opened. */
+  top: calc(var(--space-6) + var(--space-5) * 2);
   right: var(--space-5);
   display: flex;
   flex-direction: column;
   min-width: 12rem;
-  max-width: calc(100vw - 16px);
-  max-height: calc(100dvh - 16px);
+  max-width: calc(100vw - var(--space-4));
+  max-height: calc(100dvh - var(--space-4));
   padding: var(--space-3) var(--space-4) var(--space-4);
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
-  box-shadow: 0 8px 24px var(--shadow);
+  box-shadow: 0 var(--space-2) var(--space-5) var(--shadow);
 }
 
 .columns-panel[hidden] {
@@ -262,7 +265,7 @@ button {
 
 .columns-panel-title {
   margin: 0 0 var(--space-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   font-weight: 650;
 }
 
@@ -280,8 +283,8 @@ button {
   gap: var(--space-2);
   min-height: var(--control-height);
   padding: 0 var(--space-1);
-  border-radius: 6px;
-  font-size: var(--text-sm);
+  border-radius: var(--radius-control);
+  font-size: var(--text-meta);
   font-weight: 550;
   cursor: pointer;
 }
@@ -291,8 +294,8 @@ button {
 }
 
 .column-choice input {
-  width: 16px;
-  height: 16px;
+  width: var(--space-4);
+  height: var(--space-4);
   margin: 0;
   accent-color: var(--primary);
   cursor: pointer;
@@ -301,7 +304,7 @@ button {
 .updated {
   margin: 0;
   color: var(--ink-soft);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   font-variant-numeric: tabular-nums;
   min-width: 8.5rem;
   text-align: right;
@@ -333,7 +336,7 @@ button {
   border-radius: var(--radius);
   background: var(--column);
   color: var(--ink-soft);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   overflow-wrap: anywhere;
 }
 
@@ -356,7 +359,7 @@ button {
 
 .column {
   background: var(--column);
-  border-radius: calc(var(--radius) + 4px);
+  border-radius: var(--radius);
   padding: var(--space-3);
   min-width: 0;
   scroll-snap-align: start;
@@ -368,7 +371,7 @@ button {
   gap: var(--space-2);
   margin: 0 0 var(--space-3);
   padding: var(--space-1) var(--space-1) 0;
-  font-size: var(--text-sm);
+  font-size: var(--text-column-title);
   font-weight: 650;
   color: var(--ink);
 }
@@ -385,21 +388,16 @@ button {
   align-items: center;
   gap: var(--space-2);
   width: 100%;
-  min-height: 24px;
-  border-radius: 6px;
+  min-height: var(--control-height);
+  border-radius: var(--radius-control);
 }
 
-.column-toggle::after {
-  content: "";
-  flex: none;
-  width: 1em;
-  height: 1em;
-  background: var(--ink-soft);
-  mask: var(--ui-icon-chevron) center / contain no-repeat;
+.column-chevron {
+  color: var(--ink-soft);
   transition: rotate 180ms var(--ease-out);
 }
 
-.column-toggle[aria-expanded="true"]::after {
+.column-toggle[aria-expanded="true"] .column-chevron {
   rotate: 180deg;
 }
 
@@ -415,13 +413,14 @@ button {
 
 .column-clear {
   flex: none;
-  padding: 2px var(--space-2);
+  min-height: var(--control-height);
+  padding: 0 var(--space-2);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--ink-soft);
   font: inherit;
-  font-size: var(--text-xs);
+  font-size: var(--text-caption);
   font-weight: 600;
   cursor: pointer;
 }
@@ -434,6 +433,31 @@ button {
 .column-clear:focus-visible {
   outline: var(--focus-ring);
   outline-offset: var(--focus-offset);
+}
+
+/* Done carries the collapse toggle and Clear on top of grip, hide and count, so its
+   head wraps instead of squeezing: at narrow columns Clear drops to a second row
+   rather than being clipped by the board's sideways scroll. */
+.column[data-key="done"] .column-head {
+  flex-wrap: wrap;
+  /* Tighter column gaps than other heads: five controls on one row at wide widths. */
+  column-gap: var(--space-1);
+}
+
+/* The SDK renders the toggle wrapper as display:contents, so the button itself is
+   the flex item in the head. Sized to its content, it takes one line with the grip
+   and hide button at any width, and only Clear wraps below it when the column is
+   at its narrowest. */
+.column[data-key="done"] .column-toggle {
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  /* Tighter gaps inside the toggle so all five controls fit one row at wide widths. */
+  gap: var(--space-1);
+}
+
+.column[data-key="done"] .column-clear {
+  margin-left: auto;
 }
 
 .column-collapse:not([data-open]) .column-head {
@@ -449,7 +473,7 @@ button {
   justify-content: center;
   width: var(--control-height);
   height: var(--control-height);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   color: var(--ink-soft);
   cursor: grab;
   touch-action: none;
@@ -485,7 +509,7 @@ button {
   justify-content: center;
   width: var(--control-height);
   height: var(--control-height);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   color: var(--ink-soft);
   cursor: pointer;
 }
@@ -560,12 +584,12 @@ button {
 .count {
   margin-left: auto;
   min-width: 1.6rem;
-  padding: 1px var(--space-2);
+  padding: 0 var(--space-2);
   border-radius: 999px;
   background: var(--surface);
   border: 1px solid var(--line);
   color: var(--ink-soft);
-  font-size: var(--text-xs);
+  font-size: var(--text-caption);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   text-align: center;
@@ -596,7 +620,7 @@ button {
   border: 1px dashed var(--line-strong);
   border-radius: var(--radius);
   color: var(--ink-soft);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
 }
 
 .empty[hidden] {
@@ -635,7 +659,7 @@ button {
 
 .card-title {
   margin: 0;
-  font-size: var(--text-md);
+  font-size: var(--text-card-title);
   font-weight: 600;
   line-height: 1.35;
   overflow-wrap: anywhere;
@@ -648,7 +672,7 @@ button {
 .card-open {
   all: unset;
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: var(--radius-control);
 }
 
 .card-open:focus-visible {
@@ -665,14 +689,14 @@ button {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
   color: var(--ink-soft);
 }
 
 .avatar {
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: var(--space-5);
+  height: var(--space-5);
   border-radius: 50%;
   display: inline-grid;
   place-items: center;
@@ -697,7 +721,7 @@ button {
 
 .item-id {
   color: var(--ink-soft);
-  font-size: var(--text-xs);
+  font-size: var(--text-caption);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: text;
@@ -718,7 +742,7 @@ button {
   justify-content: center;
   width: var(--control-height);
   height: var(--control-height);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   color: var(--ink-soft);
 }
 
@@ -755,7 +779,7 @@ button {
 .card-blocked {
   margin: 0;
   color: var(--ink-soft);
-  font-size: var(--text-sm);
+  font-size: var(--text-meta);
 }
 
 .card-foot {
@@ -769,13 +793,13 @@ button {
 .pr {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  font-size: var(--text-sm);
+  gap: var(--space-2);
+  min-height: var(--control-height);
+  font-size: var(--text-meta);
   font-weight: 550;
   color: var(--primary);
   text-decoration: none;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
 }
 
 .pr:hover {
@@ -1286,7 +1310,7 @@ button {
 @keyframes card-in {
   from {
     opacity: 0;
-    translate: 0 4px;
+    translate: 0 var(--space-1);
   }
 }
 
@@ -1383,7 +1407,7 @@ button {
     animation: none;
   }
 
-  .column-toggle::after {
+  .column-chevron {
     transition: none;
   }
 }

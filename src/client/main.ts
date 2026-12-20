@@ -32,7 +32,14 @@ import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { answerFeedback, renderAnswerControls } from "./answer";
 import { openDetail } from "./detail";
 import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
-import { ARROW_ICON, EYE_OFF_ICON, GRIP_ICON, PR_ICON, STATUS_ICONS } from "./icons";
+import {
+  ARROW_ICON,
+  CHEVRON_DOWN_ICON,
+  EYE_OFF_ICON,
+  GRIP_ICON,
+  PR_ICON,
+  STATUS_ICONS,
+} from "./icons";
 import { initNewCard } from "./new-card";
 
 const POLL_MS = 12_000;
@@ -329,7 +336,10 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
     el("h2", { className: "column-head", tabIndex: -1 }, [
       renderDragHandle(key, title),
       el("ui-collapsible-trigger" as "div", { className: "column-toggle-wrap" }, [
-        el("button", { type: "button", className: "column-toggle" }, headParts),
+        el("button", { type: "button", className: "column-toggle" }, [
+          ...headParts,
+          icon(CHEVRON_DOWN_ICON, "column-chevron", "md"),
+        ]),
       ]),
       renderHideButton(key, title),
       clear,
