@@ -6,10 +6,13 @@ import {
   buildBoard,
   COLUMNS,
   type ColumnKey,
+  captureDoneClear,
   cardNumberLabel,
+  type DoneClearState,
   type Item,
   type ItemsResponse,
   itemLabel,
+  parseDoneClear,
 } from "../board";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
@@ -22,6 +25,7 @@ import { initNewCard } from "./new-card";
 const POLL_MS = 12_000;
 const BOTS_KEY = "orca-board:bots";
 const DONE_COLLAPSED_KEY = "orca-board:done-collapsed";
+const DONE_CLEARED_KEY = "orca-board:done-cleared";
 
 const boardEl = document.getElementById("board") as HTMLElement;
 const alertEl = document.getElementById("alert") as HTMLElement;
@@ -36,6 +40,9 @@ let failedAt: number | null = null;
 let bots = initialBots(location.search, readLocal(BOTS_KEY));
 /** The bots the chips show as chosen: `bots` minus names no item has. Empty means All. */
 let shownBots = bots;
+
+/** The stored Clear state, or null when Done was never cleared (or storage is invalid). */
+let doneClear: DoneClearState | null = parseDoneClear(readLocal(DONE_CLEARED_KEY), Date.now());
 
 function readLocal(key: string): string | null {
   try {
@@ -148,7 +155,7 @@ function restoreFocus(spot: FocusSpot | null, before: Element | null) {
   }
 }
 
-/** Builds a column. Done gets a heading button that collapses its cards. */
+/** Builds a column. Done gets a heading button that collapses its cards, and a Clear button. */
 function renderSection(key: ColumnKey, title: string): HTMLElement {
   const empty = el("div", { className: "empty" }, [
     icon(STATUS_ICONS[key], "empty-icon"),
@@ -176,11 +183,31 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
   const panel = el("ui-collapsible-panel" as "div", { className: "column-body" }, [cards, empty]);
   panel.setAttribute("keep-mounted", "");
   if (!open) panel.hidden = true;
+  const clear = el(
+    "button",
+    { type: "button", className: "column-clear", ariaLabel: "Clear done cards" },
+    ["Clear"],
+  );
+  clear.addEventListener("click", () => {
+    // Capture the ids actually rendered, not a recomputation at click time: a rendered
+    // card may have just crossed the 24-hour boundary since the last render.
+    const rendered = [...boardEl.querySelectorAll<HTMLElement>('section[data-key="done"] .card')]
+      .map((card) => card.dataset.id ?? "")
+      .filter((id) => id !== "");
+    doneClear = captureDoneClear({
+      at: Date.now(),
+      renderedIds: rendered,
+      previous: doneClear,
+      store: (state) => writeLocal(DONE_CLEARED_KEY, JSON.stringify(state)),
+    });
+    if (loadedAt !== null) renderColumns();
+  });
   collapsible.append(
     el("h2", { className: "column-head", tabIndex: -1 }, [
-      el("ui-collapsible-trigger" as "div", {}, [
+      el("ui-collapsible-trigger" as "div", { className: "column-toggle-wrap" }, [
         el("button", { type: "button", className: "column-toggle" }, headParts),
       ]),
+      clear,
     ]),
     panel,
   );
@@ -195,7 +222,7 @@ function renderSection(key: ColumnKey, title: string): HTMLElement {
 function renderColumns() {
   const spot = focusSpot();
   const before = document.activeElement;
-  const board = buildBoard(items, { now: Date.now(), bots });
+  const board = buildBoard(items, { now: Date.now(), bots, doneClear });
   renderChips(board.bots, board.selected);
   for (const column of board.columns) {
     let section = boardEl.querySelector<HTMLElement>(`section[data-key="${column.key}"]`);

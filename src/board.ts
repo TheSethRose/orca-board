@@ -192,6 +192,76 @@ export const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** How far in the future a Done date may be before it counts as wrong. */
 export const CLOCK_SKEW_MS = 60_000;
 
+/**
+ * What clicking Clear in the Done header stores: the click time, plus the ids of the Done
+ * cards shown at that moment. A stored id stays hidden whatever its times say, so a card
+ * already on screen does not come back through clock skew or later activity.
+ */
+export interface DoneClearState {
+  at: number;
+  ids: string[];
+}
+
+function checkedDoneClear(at: unknown, ids: unknown, now: number): DoneClearState | null {
+  const time = validTime(at);
+  if (time === null || time > now + CLOCK_SKEW_MS) return null;
+  if (!Array.isArray(ids)) return null;
+  const checked: string[] = [];
+  for (const id of ids) {
+    if (typeof id !== "string" || id === "") return null;
+    checked.push(id);
+  }
+  return { at: time, ids: checked };
+}
+
+/**
+ * Reads a stored Clear state. Malformed JSON, a bad or far-future time, or bad ids mean
+ * no clear state at all, so the usual Done list shows.
+ */
+export function parseDoneClear(value: string | null, now: number): DoneClearState | null {
+  if (!value) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (!isObject(data)) return null;
+  return checkedDoneClear(data.at, data.ids, now);
+}
+
+/**
+ * Builds the clear state for a Clear click from the Done card ids rendered at that
+ * moment, keeping any ids from an earlier clear. Rendered ids are the ones on screen,
+ * even when a card has just crossed the 24-hour boundary since the last render.
+ */
+export function doneClearAt(
+  at: number,
+  renderedIds: readonly string[],
+  previous?: DoneClearState | null,
+): DoneClearState {
+  return {
+    at,
+    ids: [...new Set([...(previous?.ids ?? []), ...renderedIds.filter((id) => id !== "")])],
+  };
+}
+
+/**
+ * The Clear click capture as the handler in the client runs it: build the new state
+ * from the rendered Done ids (with any earlier clear kept) and store it, returning
+ * the stored state. The browser supplies the rendered ids and the storage write.
+ */
+export function captureDoneClear(options: {
+  at: number;
+  renderedIds: readonly string[];
+  previous?: DoneClearState | null;
+  store: (state: DoneClearState) => void;
+}): DoneClearState {
+  const state = doneClearAt(options.at, options.renderedIds, options.previous);
+  options.store(state);
+  return state;
+}
+
 export function columnFor(status: Status): ColumnKey | null {
   return status === "canceled" ? null : status;
 }
@@ -212,14 +282,21 @@ export interface Board {
 
 export function buildBoard(
   items: Item[],
-  options: { now: number; bots?: readonly string[] },
+  options: { now: number; bots?: readonly string[]; doneClear?: DoneClearState | null },
 ): Board {
+  const clear = options.doneClear
+    ? checkedDoneClear(options.doneClear.at, options.doneClear.ids, options.now)
+    : null;
+  const clearIds = new Set(clear?.ids ?? []);
   const visible = items.filter((item) => {
     const key = columnFor(item.status);
     if (!key) return false;
     if (key !== "done") return true;
     // A comment after an item is done changes its activity time, so the cutoff uses closedAt.
-    const age = options.now - (item.closedAt ?? item.changedAt);
+    const closedAt = item.closedAt ?? item.changedAt;
+    // Stored ids and the clear time both hide cards; the 24-hour rule applies on top.
+    if (clear && (clearIds.has(item.id) || closedAt <= clear.at)) return false;
+    const age = options.now - closedAt;
     return age <= DONE_WINDOW_MS && age >= -CLOCK_SKEW_MS;
   });
   const bots = [...new Set(visible.map((item) => item.owner))].sort((a, b) => a.localeCompare(b));

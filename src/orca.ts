@@ -16,32 +16,63 @@ export interface RunResult {
 }
 
 /** Runs the Orca CLI with an argument list. Swapped for a fake in tests. */
-export type Runner = (args: string[], signal?: AbortSignal) => Promise<RunResult>;
+export type Runner = (
+  args: string[],
+  signal?: AbortSignal,
+  env?: Record<string, string>,
+) => Promise<RunResult>;
 
-export class CliError extends Error {}
+/**
+ * A CLI call failure. `code` is a short safe name for the kind of failure (a spawn
+ * errno, "timeout", or "canceled") that can go in a log without paths or arguments.
+ */
+export class CliError extends Error {
+  readonly code?: string;
+
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** The spawn errno when it is a short plain token, else a fixed name. */
+function spawnCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && /^[A-Za-z0-9_]+$/.test(code) && code.length <= 20
+    ? code
+    : "spawn_failed";
+}
 
 const MAX_PAGES = 50;
 
 /** Spawns the CLI directly (no shell) and kills it after `timeoutMs` or when `signal` aborts. */
 export function spawnRunner(cli: string, timeoutMs: number): Runner {
-  return async (args, signal) => {
-    if (signal?.aborted) throw new CliError("The Orca CLI read was canceled.");
+  return async (args, signal, env) => {
+    if (signal?.aborted) throw new CliError("The Orca CLI read was canceled.", "canceled");
     let proc: ReturnType<typeof Bun.spawn>;
     try {
-      proc = Bun.spawn([cli, ...args], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
-    } catch {
-      throw new CliError(`Could not start the Orca CLI (\`${cli}\`). Set ORCA_CLI to its path.`);
+      proc = Bun.spawn([cli, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+        stdin: "ignore",
+        ...(env ? { env: { ...process.env, ...env } } : {}),
+      });
+    } catch (error) {
+      throw new CliError(
+        `Could not start the Orca CLI (\`${cli}\`). Set ORCA_CLI to its path.`,
+        spawnCode(error),
+      );
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort: (() => void) | undefined;
     const stop = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         proc.kill("SIGKILL");
-        reject(new CliError(`The Orca CLI did not answer within ${timeoutMs / 1000}s.`));
+        reject(new CliError(`The Orca CLI did not answer within ${timeoutMs / 1000}s.`, "timeout"));
       }, timeoutMs);
       onAbort = () => {
         proc.kill("SIGKILL");
-        reject(new CliError("The Orca CLI read was canceled."));
+        reject(new CliError("The Orca CLI read was canceled.", "canceled"));
       };
       signal?.addEventListener("abort", onAbort, { once: true });
     });
