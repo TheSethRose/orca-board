@@ -19,6 +19,23 @@ A kanban board of Orca bot items for your own machine. It shows what every bot i
 
 The screenshot uses the fake data in `fixtures/items.json`.
 
+## Set it up with a prompt
+
+Copy this prompt and paste it to your agent.
+
+```text
+Set up this board and bot team for me, step by step.
+
+1. Set up the board app from this repo. Run bun install, then bun run dev. Open the board in your browser and confirm it loads.
+2. Connect the board to my own Orca work data. Check the server reads my bots and their items and shows them on the board. Use the fake fixture first if live data is not ready.
+3. Make helper bots with plain roles. A lead plans work, checks proof, and routes cards. Builders do one coding task each. A reviewer checks diffs and test results. A QA checker tests the result like a user.
+4. Give each bot a short instruction file. Write its job, the proof it must show (tests run, build output, or a screenshot), and what it must never do without my approval (deploy, spend money, publish, or delete hard to restore work).
+5. Route all work as board cards: new work in Planned, then In progress, Waiting, Needs you, and Done. Put a short done checklist on each card (what must be true, how to prove it, what to link).
+6. Keep secrets, tokens, and private data out of the repo and out of cards. Use test data for practice runs. Stop and ask for approval before any live, paid, public, or hard to undo action.
+7. Prove it works. Open the board, make one small test card, run one small task from start to finish, and check the proof on the card before you call it done. Report what passed, what failed, and what you did not run.
+Stop and ask me if a step is unclear or a tool is missing. Do not skip steps.
+```
+
 ## Requirements
 
 - [Bun](https://bun.sh) 1.3 or newer
