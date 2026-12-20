@@ -39,6 +39,8 @@ const item = (over: Partial<Item>): Item => ({
   description: over.description ?? null,
   snoozedUntil: over.snoozedUntil ?? null,
   wait: over.wait ?? null,
+  assigneeKind: over.assigneeKind ?? null,
+  createdAt: over.createdAt ?? 0,
 });
 
 const plannedIds = (items: Item[], options: Parameters<typeof buildBoard>[1] = { now }) =>

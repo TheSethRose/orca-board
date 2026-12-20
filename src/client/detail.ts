@@ -752,12 +752,16 @@ function renderDetail(
   onAnswered?: () => void,
   onUncertain?: () => void,
   onOpenItem?: (prerequisite: ResolvedDependency) => void,
+  readOnly = false,
   cardMessages: readonly BotMessage[] = [],
 ): Node[] {
   const parts: Node[] = [
     summary(item.statusLabel, item.status, item.owner, item.number, item.assignee, item.changedAt),
   ];
-  if (answerFeedback(item.id) || (item.status === "needs_you" && item.questions.length > 0)) {
+  if (
+    !readOnly &&
+    (answerFeedback(item.id) || (item.status === "needs_you" && item.questions.length > 0))
+  ) {
     parts.push(
       renderAnswerControls({
         itemId: item.id,
@@ -768,16 +772,18 @@ function renderDetail(
       }),
     );
   }
-  const controls = renderAttachControls({
-    itemId: item.id,
-    onAttached: () => refreshHistory(item.id, onAnswered),
-    // A batch started for this item reports only while this item is still the open one
-    // and these are still its live controls; a switch makes its completion stale.
-    isCurrent: () => current === item.id && attachControls?.itemId === item.id,
-  });
-  clearAttachControls();
-  attachControls = controls;
-  parts.push(controls.root);
+  if (!readOnly) {
+    const controls = renderAttachControls({
+      itemId: item.id,
+      onAttached: () => refreshHistory(item.id, onAnswered),
+      // A batch started for this item reports only while this item is still the open one
+      // and these are still its live controls; a switch makes its completion stale.
+      isCurrent: () => current === item.id && attachControls?.itemId === item.id,
+    });
+    clearAttachControls();
+    attachControls = controls;
+    parts.push(controls.root);
+  }
   if (item.doneMeans) {
     parts.push(section("Done means", [markdown("detail-text", item.doneMeans)]));
   }
@@ -1011,6 +1017,24 @@ export function openDetail(
   if (!dialogEl.open) dialogEl.api.open();
   // An uncertain outcome refreshes the board behind the modal, like a confirmed one.
   load(item.id, onAnswered, onAnswered, onOpenItem, boardItems);
+}
+
+/**
+ * Opens the same details modal read-only, from a payload the caller already
+ * loaded: no fetch, no answer controls, and no attach controls. Closing it
+ * returns focus the same way as any other detail open, so a caller behind
+ * the modal (the decisions list) can take focus back to its row.
+ */
+export function openDetailReadOnly(detail: ItemDetail) {
+  setDetailLocked(false);
+  current = detail.id;
+  clearAttachControls();
+  titleEl.textContent = detail.title;
+  bodyEl.replaceChildren(...renderDetail(detail, undefined, undefined, undefined, true));
+  measureComments();
+  wireCommentResize();
+  bodyEl.removeAttribute("aria-busy");
+  if (!dialogEl.open) dialogEl.api.open();
 }
 
 // If the card was redrawn while the modal was open, the dialog can't return focus to the old
