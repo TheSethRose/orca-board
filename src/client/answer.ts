@@ -7,12 +7,16 @@ export type SendAnswerResult =
   AnswerResponse | { ok: false; error: string; code: "busy" | "unreachable" };
 
 /**
- * The submission in flight per item, keyed by uid with its join key recorded:
- * question id plus trimmed answer text. A matching submit joins the same POST; a
- * submit for a different question or with different text gets a busy outcome
- * instead of the in-flight request's result, so its draft stays put for a retry.
+ * The submission in flight per item, keyed by uid with its join fields recorded
+ * separately (question ID, then trimmed answer text — never a concatenated
+ * string, so crafted values cannot collide across the boundary). A submit joins
+ * only when both fields match; otherwise it gets a busy outcome instead of the
+ * in-flight request's result, so its draft stays put for a retry.
  */
-const inFlight = new Map<string, { key: string; promise: Promise<SendAnswerResult> }>();
+const inFlight = new Map<
+  string,
+  { questionId: string | null; answer: string; promise: Promise<SendAnswerResult> }
+>();
 
 async function postJson(
   fetchFn: typeof fetch,
@@ -51,10 +55,9 @@ export function sendAnswer(
   questionId: string | null = null,
 ): Promise<SendAnswerResult> {
   const trimmed = answer.trim();
-  const key = `${questionId ?? ""}|${trimmed}`;
   const pending = inFlight.get(uid);
   if (pending) {
-    return pending.key === key
+    return pending.questionId === questionId && pending.answer === trimmed
       ? pending.promise
       : Promise.resolve({
           ok: false,
@@ -70,7 +73,7 @@ export function sendAnswer(
   ).finally(() => {
     if (inFlight.get(uid)?.promise === promise) inFlight.delete(uid);
   });
-  inFlight.set(uid, { key, promise });
+  inFlight.set(uid, { questionId, answer: trimmed, promise });
   return promise;
 }
 
@@ -118,6 +121,11 @@ export function answerFeedback(uid: string): AnswerFeedback | null {
 export function setAnswerFeedback(uid: string, feedback: AnswerFeedback | null) {
   if (feedback === null) feedbackByUid.delete(uid);
   else feedbackByUid.set(uid, feedback);
+}
+
+/** Sent feedback bound to the question that produced it. */
+export function sentFeedbackFor(questionId: string | null): AnswerFeedback {
+  return { kind: "sent", questionId };
 }
 
 type NotWokenFeedback = Extract<AnswerFeedback, { kind: "recorded_not_woken" }>;
@@ -208,8 +216,8 @@ export function renderAnswerControls(options: {
     );
   }
 
-  function showSent() {
-    setAnswerFeedback(itemId, { kind: "sent", questionId: question?.id ?? null });
+  function showSent(questionId: string | null) {
+    setAnswerFeedback(itemId, sentFeedbackFor(questionId));
     renderSent();
     onSent();
   }
@@ -240,7 +248,9 @@ export function renderAnswerControls(options: {
       const result = await wakeAnswer(fetch, itemId, current.receipt);
       onSendingChange?.(false);
       if (result.ok && result.state === "answered") {
-        showSent();
+        // Key the sent note to the question the recorded answer belongs to, from
+        // the stored feedback — the current render usually has no question left.
+        showSent(current.questionId);
         return;
       }
       if (result.ok) {
@@ -348,7 +358,7 @@ export function renderAnswerControls(options: {
       sending = false;
       onSendingChange?.(false);
       if (result.ok && result.state === "answered") {
-        showSent();
+        showSent(question?.id ?? null);
         return;
       }
       if (result.ok) {

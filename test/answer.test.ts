@@ -12,7 +12,12 @@ import {
   recordAnswer,
 } from "../src/answer";
 import { MAX_ANSWER_LENGTH, normalizeItem, parsePendingQuestion } from "../src/board";
-import { answerViewFor, sendAnswer, setAnswerFeedback } from "../src/client/answer";
+import {
+  answerViewFor,
+  sendAnswer,
+  sentFeedbackFor,
+  setAnswerFeedback,
+} from "../src/client/answer";
 import { parseItemDetail } from "../src/detail";
 import { CliError, type Runner } from "../src/orca";
 
@@ -502,6 +507,34 @@ describe("sendAnswer", () => {
     await expect(first).resolves.toEqual({ ok: true, state: "answered" });
   });
 
+  test("a crafted split at the old separator boundary does not join", async () => {
+    seq++;
+    const uid = `itm_lock_${seq}`;
+    let release: ((v: Response) => void) | undefined;
+    let calls = 0;
+    const fetchFn = (async () => {
+      calls++;
+      return new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+    }) as unknown as typeof fetch;
+    // Old concatenated key would be "e1|a|b" for both of these.
+    const first = sendAnswer(fetchFn, uid, "a|b", "e1");
+    const busy = await sendAnswer(fetchFn, uid, "b", "e1|a");
+    expect(busy).toEqual({
+      ok: false,
+      error: "Wait for the answer to finish sending.",
+      code: "busy",
+    });
+    expect(calls).toBe(1);
+    release?.({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, state: "answered" }),
+    } as Response);
+    await expect(first).resolves.toEqual({ ok: true, state: "answered" });
+  });
+
   test("different items do not block each other", async () => {
     seq++;
     const { fetchFn, seen } = stubFetch({
@@ -605,6 +638,18 @@ describe("answerViewFor feedback decisions", () => {
       error: null,
     });
     expect(answerViewFor("itm_view_d", null).kind).toBe("uncertain");
+  });
+
+  test("wake-retry success stores sent under the original question, not a later one", () => {
+    // The wake-retry success path stores sentFeedbackFor(feedback.questionId).
+    setAnswerFeedback("itm_view_e", sentFeedbackFor("e1"));
+    expect(answerViewFor("itm_view_e", null).kind).toBe("sent");
+    expect(answerViewFor("itm_view_e", question("e1")).kind).toBe("sent");
+    expect(answerViewFor("itm_view_e", question("e2"))).toEqual({
+      kind: "controls",
+      draft: null,
+      error: null,
+    });
   });
 
   test("no feedback with no question renders nothing; with a question, controls", () => {
@@ -856,8 +901,10 @@ async function writeStatefulOrca(
   opts: {
     setSleepSec?: number;
     wakeFailures?: number;
+    wakeSleepSec?: number;
     slowFirstShowSec?: number;
     staleVersionReject?: boolean;
+    commitVersion?: number;
     historyMode?: "lookalike-before" | "lookalike-other" | "specific" | "older-borrow";
   } = {},
 ): Promise<{ cli: string; argsFile: string; startedFile: string }> {
@@ -874,7 +921,9 @@ async function writeStatefulOrca(
   const item = (status: string, question: unknown, version: number) =>
     fakeItem({ status, question, version });
   const pendingItem = JSON.stringify(item("needs_you", colourQuestion, 3));
-  const doneItem = JSON.stringify(item("in_progress", null, 4));
+  // A committed record write lands at version 3 + 2 = 5 (comment event, then the
+  // move out of Needs you), unless commitVersion overrides the done version.
+  const doneItem = JSON.stringify(item("in_progress", null, opts.commitVersion ?? 5));
   const racedQuestion = { ...colourQuestion, eventId: "e2" };
   const racedItem = JSON.stringify(item("needs_you", racedQuestion, 4));
   const askEvent = {
@@ -985,6 +1034,7 @@ async function writeStatefulOrca(
       "    n=$((n + 1))",
       `    printf '%s' "$n" > '${wakeCount}'`,
       `    if [ "$n" -le ${opts.wakeFailures ?? 0} ]; then printf '%s\\n' 'wake boom' >&2; exit 1; fi`,
+      ...(opts.wakeSleepSec ? [`    sleep ${opts.wakeSleepSec}`] : []),
       `    printf '%s\\n' '{"ok":true,"result":{"messageId":"msg_1"}}'`,
       "    ;;",
       '  *" item set "*)',
@@ -1464,6 +1514,90 @@ describe("POST answers retries with a stateful stubbed orca", () => {
       text = await readFile(argsFile, "utf8");
       expect(setBlocks(text)).toHaveLength(1);
       expect(wakeBlocks(text)).toHaveLength(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a timed-out attempt at the wrong resulting version stays uncertain, no wake", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      // The write commits but the item lands at version 8, not the 3 + 2 = 5 the
+      // version-checked write would produce: the retry must not correlate.
+      const { cli, argsFile } = await writeStatefulOrca(dir, {
+        setSleepSec: 2,
+        commitVersion: 8,
+      });
+      const board = await startBoard({ ORCA_CLI: cli, ORCA_CLI_TIMEOUT_MS: "400" });
+      const first = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(JSON.parse(first.body).code).toBe("uncertain");
+      const retry = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(retry.status).toBe(502);
+      expect(JSON.parse(retry.body).code).toBe("uncertain");
+      const text = await readFile(argsFile, "utf8");
+      expect(setBlocks(text)).toHaveLength(1);
+      expect(wakeBlocks(text)).toHaveLength(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("overlapping identical POSTs produce one write and one wake", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeStatefulOrca(dir, { setSleepSec: 1 });
+      const board = await startBoard({ ORCA_CLI: cli });
+      const [a, b] = await Promise.all([
+        postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" }),
+        postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" }),
+      ]);
+      expect(a.status).toBe(200);
+      expect(b.status).toBe(200);
+      expect(JSON.parse(a.body)).toEqual({ ok: true, state: "answered" });
+      expect(JSON.parse(b.body)).toEqual({ ok: true, state: "answered" });
+      const text = await readFile(argsFile, "utf8");
+      expect(setBlocks(text)).toHaveLength(1);
+      expect(wakeBlocks(text)).toHaveLength(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a POST and a double wake-only call during a slowed wake send nothing twice", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-board-answer-"));
+    try {
+      const { cli, argsFile } = await writeStatefulOrca(dir, {
+        wakeFailures: 1,
+        wakeSleepSec: 2,
+      });
+      const board = await startBoard({ ORCA_CLI: cli });
+      const first = JSON.parse(
+        (await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" })).body,
+      ) as { state: string; receipt: string };
+      expect(first.state).toBe("recorded_not_woken");
+      const waking = postWake(board, "itm_ans", first.receipt);
+      // Wait until the wake mail is actually being sent (second orchestration call).
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const text = await readFile(argsFile, "utf8");
+        if (wakeBlocks(text).length >= 2) break;
+        await Bun.sleep(25);
+      }
+      // An answer POST during the wake gets the plain already-sending state: no
+      // new receipt, no second write, no second mail.
+      const during = await postAnswer(board, "itm_ans", { answer: "Red", questionId: "e1" });
+      expect(during.status).toBe(409);
+      expect(JSON.parse(during.body).ok).toBe(false);
+      // A second wake-only call with the same (now consumed) receipt is rejected.
+      const secondWake = await postWake(board, "itm_ans", first.receipt);
+      expect(secondWake.status).toBe(404);
+      const woke = await waking;
+      expect(woke.status).toBe(200);
+      expect(JSON.parse(woke.body)).toEqual({ ok: true, state: "answered" });
+      const text = await readFile(argsFile, "utf8");
+      expect(setBlocks(text)).toHaveLength(1);
+      // One failed wake (the original POST) and one successful wake, never more.
+      expect(wakeBlocks(text)).toHaveLength(2);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
