@@ -269,6 +269,7 @@ const rawItem = (overrides: Partial<Item>): Item => ({
   pr: null,
   questions: [],
   wait: null,
+  workers: null,
   ...overrides,
 });
 
