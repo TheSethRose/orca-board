@@ -17,6 +17,7 @@ import { nextPollDelay, timeLabel, validTime } from "../timing";
 import { openDetail } from "./detail";
 import { el, icon, renderAvatar, renderCopyButton, setTime } from "./dom";
 import { ARROW_ICON, PR_ICON, STATUS_ICONS } from "./icons";
+import { initNewCard } from "./new-card";
 
 const POLL_MS = 12_000;
 const BOTS_KEY = "orca-board:bots";
@@ -25,6 +26,7 @@ const DONE_COLLAPSED_KEY = "orca-board:done-collapsed";
 const boardEl = document.getElementById("board") as HTMLElement;
 const alertEl = document.getElementById("alert") as HTMLElement;
 const noticeEl = document.getElementById("notice") as HTMLElement;
+const savedNoticeEl = document.getElementById("saved-notice") as HTMLElement;
 const updatedEl = document.getElementById("updated") as HTMLElement;
 const filterEl = document.getElementById("bot-filter") as HTMLElement & { value: string[] };
 
@@ -293,6 +295,18 @@ function showError(message: string | null) {
   );
 }
 
+let savedNoticeTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Shows the saved notice on its own line, so a board refresh (warning) never clears it. */
+function showSavedNotice(message: string) {
+  savedNoticeEl.hidden = false;
+  savedNoticeEl.textContent = message;
+  clearTimeout(savedNoticeTimer);
+  savedNoticeTimer = setTimeout(() => {
+    savedNoticeEl.hidden = true;
+  }, 10_000);
+}
+
 function showWarning(message: unknown) {
   const text = typeof message === "string" ? message.trim() : "";
   noticeEl.hidden = text === "";
@@ -368,6 +382,11 @@ filterEl.addEventListener("valuechange", (event) => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") refresh();
+});
+
+initNewCard((message) => {
+  showSavedNotice(message);
+  refresh();
 });
 
 await customElements.whenDefined("ui-toggle-group");

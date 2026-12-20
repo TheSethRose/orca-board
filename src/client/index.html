@@ -14,10 +14,12 @@
       <ui-toggle-group id="bot-filter" class="filter" multiple aria-label="Bots">
         <ui-toggle value="*"><button type="button" class="chip">All</button></ui-toggle>
       </ui-toggle-group>
+      <button type="button" class="new-card-button" id="new-card-open">New card</button>
       <p class="updated" id="updated" aria-live="off"></p>
     </header>
     <div class="alert" id="alert" role="alert" hidden></div>
     <p class="notice" id="notice" role="status" hidden></p>
+    <p class="notice saved-notice" id="saved-notice" role="status" hidden></p>
     <main class="board" id="board" aria-busy="true"></main>
     <ui-dialog id="detail">
       <ui-dialog-backdrop class="detail-backdrop" hidden></ui-dialog-backdrop>
@@ -29,6 +31,37 @@
           </ui-dialog-close>
         </div>
         <div class="detail-body" id="detail-body" data-slot="scroll"></div>
+      </ui-dialog-content>
+    </ui-dialog>
+    <ui-dialog id="new-card">
+      <ui-dialog-backdrop class="detail-backdrop" hidden></ui-dialog-backdrop>
+      <ui-dialog-content class="detail new-card-dialog" initial-focus="#new-card-title" hidden>
+        <form id="new-card-form" class="new-card-form" novalidate>
+          <div class="detail-head">
+            <ui-dialog-title id="new-card-heading" class="detail-title">New card</ui-dialog-title>
+            <ui-dialog-close>
+              <button
+                type="button"
+                class="detail-close"
+                aria-label="Close"
+                id="new-card-close"
+              ></button>
+            </ui-dialog-close>
+          </div>
+          <div class="field">
+            <label for="new-card-title">Title</label>
+            <input id="new-card-title" name="title" type="text" autocomplete="off" required />
+          </div>
+          <div class="field">
+            <label for="new-card-details">Details (optional)</label>
+            <textarea id="new-card-details" name="details" rows="6"></textarea>
+          </div>
+          <p class="form-error" id="new-card-error" role="alert" hidden></p>
+          <div class="form-actions">
+            <button type="button" class="button-secondary" id="new-card-cancel">Cancel</button>
+            <button type="submit" class="button-primary" id="new-card-submit">Save card</button>
+          </div>
+        </form>
       </ui-dialog-content>
     </ui-dialog>
   </body>
