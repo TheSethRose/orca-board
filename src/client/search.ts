@@ -18,9 +18,9 @@ export interface SearchConfig {
   /**
    * Runs when the panel opens from closed, before it is shown, so the caller can
    * close any other overlay view first through its own restore path. The overlay
-   * views (Stale, Decisions, Search, Snoozed) are mutually exclusive: exactly one
-   * is open at a time. Typing more while the panel is already open does not run
-   * it again.
+   * views (Stale, Decisions, Search, Snoozed, workers without a card) are mutually
+   * exclusive: exactly one is open at a time. Typing more while the panel is
+   * already open does not run it again.
    */
   onOpen?: () => void;
 }
@@ -36,7 +36,7 @@ export interface SearchConfig {
  */
 export function initSearch(config: SearchConfig): {
   update: () => void;
-  close: (returnFocus: boolean) => void;
+  close: (returnFocus?: boolean) => void;
 } {
   const input = document.getElementById("board-search") as HTMLInputElement | null;
   const panel = document.getElementById("search-panel") as HTMLElement | null;
@@ -236,8 +236,12 @@ export function initSearch(config: SearchConfig): {
   });
 
   return {
-    /** Closes the panel, with or without returning focus to the search box. No-op when it is not open. */
-    close: closePanel,
+    /**
+     * Closes the panel for mutual exclusion with peer overlay views. With no
+     * argument (the peer close) focus is not moved; true returns focus to
+     * the search box. No-op when the panel is not open.
+     */
+    close: (returnFocus?: boolean) => closePanel(returnFocus ?? false),
     /** Re-renders the results from the loaded items while the panel is showing. */
     update: () => {
       if (isOpen()) render();

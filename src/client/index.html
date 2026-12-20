@@ -44,6 +44,14 @@
       >
         <span>Stale</span><span class="stale-count" id="stale-count">0</span>
       </button>
+      <button
+        type="button"
+        class="button-secondary orphans-open"
+        id="orphans-open"
+        aria-label="Workers without a card, checking; not yet known"
+      >
+        <span>Workers without a card</span><span class="orphans-count" id="orphans-count">…</span>
+      </button>
       <button type="button" class="button-secondary messages-button" id="messages-open">
         Messages
       </button>
@@ -133,6 +141,21 @@
         <span class="stale-days-hint">0 turns the stale view off</span>
       </div>
       <div class="stale-list" id="stale-list"></div>
+    </section>
+    <section class="orphans-view" id="orphans-view" hidden aria-label="Workers without a card">
+      <div class="orphans-head">
+        <div>
+          <h2 class="orphans-title">Workers without a card</h2>
+          <p class="orphans-sub">Running workers that no card links to, newest first.</p>
+        </div>
+        <button
+          type="button"
+          class="button-secondary orphans-close"
+          id="orphans-close"
+          aria-label="Close workers without a card, back to board"
+        ></button>
+      </div>
+      <div class="orphans-list" id="orphans-list"></div>
     </section>
     <ui-dialog id="detail">
       <ui-dialog-backdrop class="detail-backdrop" hidden></ui-dialog-backdrop>

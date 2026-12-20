@@ -1,15 +1,15 @@
 import {
-  type BotWorkRow,
   countSkipped,
   type Item,
   mergePages,
   type Page,
   parseBotList,
-  parseBotWorkList,
+  parseBotWorkListPage,
   parsePage,
   parseWorkerProgress,
   readWarning,
   type WorkerProgress,
+  type WorkListRead,
 } from "./board";
 import { type ItemDetail, ItemNotFoundError, isValidUid, parseItemDetail } from "./detail";
 
@@ -150,6 +150,7 @@ async function call<T>(
 }
 
 interface BotRead {
+  bot: string;
   pages: Page[];
   /** Why the read stopped early, or null when every page was read. */
   stopped: string | null;
@@ -178,10 +179,10 @@ async function fetchBotItems(run: Runner, bot: string, signal: AbortSignal): Pro
     pages.push(page);
     seen.add(cursor ?? "");
     cursor = page.nextCursor;
-    if (!cursor) return { pages, stopped: null };
-    if (seen.has(cursor)) return { pages, stopped: `${bot}: the CLI repeated a page cursor` };
+    if (!cursor) return { bot, pages, stopped: null };
+    if (seen.has(cursor)) return { bot, pages, stopped: `${bot}: the CLI repeated a page cursor` };
     if (pages.length >= MAX_PAGES)
-      return { pages, stopped: `${bot}: stopped after ${MAX_PAGES} pages` };
+      return { bot, pages, stopped: `${bot}: stopped after ${MAX_PAGES} pages` };
   }
 }
 
@@ -189,6 +190,15 @@ export interface ReadResult {
   items: Item[];
   /** Set when rows could not be read or some bot was not read to the end, so `items` is partial. */
   warning: string | null;
+  /** Every bot the read listed, including bots with no items. Absent in fixture mode. */
+  bots?: string[];
+  /**
+   * Bots whose card read stopped early or skipped unreadable rows, so a card
+   * linking a worker may be missing for them. Empty when every bot was read to
+   * the end. Absent in fixture mode. The board load path poisons orphan
+   * coverage for these bots exactly like a failed work-list page.
+   */
+  partialBots?: string[];
 }
 
 /** Default budget for one whole read: the bot list plus every page of every bot. */
@@ -234,7 +244,15 @@ export async function fetchAllItems(
     const perBot = settled.flatMap((s) => (s.status === "fulfilled" ? [s.value] : []));
     const stopped = perBot.flatMap((read) => (read.stopped ? [read.stopped] : []));
     const pages = perBot.flatMap((read) => read.pages);
-    return { items: mergePages(pages), warning: readWarning(countSkipped(pages), stopped) };
+    const partialBots = perBot
+      .filter((read) => read.stopped !== null || countSkipped(read.pages) > 0)
+      .map((read) => read.bot);
+    return {
+      items: mergePages(pages),
+      warning: readWarning(countSkipped(pages), stopped),
+      bots,
+      partialBots,
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -243,14 +261,16 @@ export async function fetchAllItems(
 /**
  * Reads one bot's started workers with `orca bot work list --bot <name> --json`, a read-only
  * command. This is the one work-list read per bot already being loaded for its items.
+ * The reply's partial signal rides along (`WorkListRead.partial`) so a reply that
+ * says more rows were not read can poison coverage like a failed page.
  */
 export async function fetchBotWorkList(
   run: Runner,
   bot: string,
   signal?: AbortSignal,
-): Promise<BotWorkRow[]> {
+): Promise<WorkListRead> {
   if (!bot.trim()) throw new CliError("That bot name is not valid.", "invalid_bot");
-  return call(run, ["bot", "work", "list", "--bot", bot, "--json"], parseBotWorkList, signal);
+  return call(run, ["bot", "work", "list", "--bot", bot, "--json"], parseBotWorkListPage, signal);
 }
 
 /**

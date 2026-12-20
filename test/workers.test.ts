@@ -4,6 +4,7 @@ import {
   normalizeItem,
   ParseError,
   parseBotWorkList,
+  parseBotWorkListPage,
   parseWorkerProgress,
   primaryWorker,
   summarizeWorkers,
@@ -333,8 +334,35 @@ describe("bot work list and worker progress replies", () => {
         startedAt: 1_000,
         pr: { number: 3, url: "https://example.test/pr/3" },
         workspace: "ws-a",
+        source: null,
+        server: null,
+        retryOf: null,
+        followUpOf: null,
       },
     ]);
+  });
+
+  test("parseBotWorkListPage flags a partial signal in the reply and keeps its rows", () => {
+    const page = (extra: Record<string, unknown>) =>
+      JSON.stringify({
+        ok: true,
+        result: {
+          botName: "atlas",
+          items: [{ dispatchId: "ctx_one", state: "working" }],
+          workspaces: [],
+          ...extra,
+        },
+      });
+    expect(parseBotWorkListPage(page({})).partial).toBe(false);
+    expect(
+      parseBotWorkListPage(page({ warning: "showing the first 10 workers only" })).partial,
+    ).toBe(true);
+    expect(parseBotWorkListPage(page({ truncated: true })).partial).toBe(true);
+    expect(parseBotWorkListPage(page({ nextCursor: "more" })).partial).toBe(true);
+    expect(
+      parseBotWorkListPage(page({ warning: "showing the first 10 workers only" })).rows,
+    ).toEqual([expect.objectContaining({ dispatchId: "ctx_one" })]);
+    expect(parseBotWorkListPage(page({ warning: "" })).partial).toBe(false);
   });
 
   test("parseWorkerProgress reads the note, its time, and failure fields", () => {

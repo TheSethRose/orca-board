@@ -34,7 +34,7 @@ export interface DecisionsConfig {
    * Runs when this view is about to open, before the board state is captured, so the
    * caller can close any other overlay view first. Closing the other view restores
    * the board through the same path, and this view then captures that restored
-   * state, so the two views can never be open together or orphaned underneath.
+   * state, so the views can never be open together or orphaned underneath.
    */
   onOpen?: () => void;
 }
@@ -240,8 +240,6 @@ export function initDecisions(config: DecisionsConfig): { update: () => void; cl
   });
 
   return {
-    /** Closes the view through the same restore path as its close button. No-op when it is not open. */
-    close: closeView,
     /** Refreshes the header count, and the open list when the view is showing. Any failure stays inside this view. */
     update: () => {
       try {
@@ -253,5 +251,7 @@ export function initDecisions(config: DecisionsConfig): { update: () => void; cl
         );
       }
     },
+    /** Closes the view and restores the board, for mutual exclusion with peer overlay views. */
+    close: closeView,
   };
 }

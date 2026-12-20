@@ -61,11 +61,24 @@ describe("fetchAllItems", () => {
       [`${list} atlas`]: page("atlas", ["a1"], "same"),
       [`${list} atlas --cursor same`]: page("atlas", ["a2"], "same"),
     });
-    const { items, warning } = await fetchAllItems(run);
+    const { items, warning, partialBots } = await fetchAllItems(run);
     expect(items.map((i) => i.id)).toEqual(["a1", "a2"]);
     expect(calls).toHaveLength(3);
     expect(warning).toMatch(/atlas/);
     expect(warning).toMatch(/repeated a page cursor/);
+    // The partial bot is carried for coverage poisoning, named exactly.
+    expect(partialBots).toEqual(["atlas"]);
+  });
+
+  test("clean paging reports no partial bots", async () => {
+    const { run } = fakeRunner({
+      "bot list --json": botList,
+      [`${list} atlas`]: page("atlas", ["a1"], "c2"),
+      [`${list} atlas --cursor c2`]: page("atlas", ["a2"]),
+      [`${list} nova`]: page("nova", ["n1"]),
+    });
+    const { partialBots } = await fetchAllItems(run);
+    expect(partialBots).toEqual([]);
   });
 
   test("reports unreadable rows together with an early stop", async () => {
@@ -83,11 +96,14 @@ describe("fetchAllItems", () => {
       [`${list} atlas --cursor same`]: page("atlas", ["a2"], "same"),
       [`${list} nova`]: bad("nova"),
     });
-    const { items, warning } = await fetchAllItems(run);
+    const { items, warning, partialBots } = await fetchAllItems(run);
     expect(items.map((i) => i.id).sort()).toEqual(["a2", "atlas1", "nova1"]);
     expect(warning).toBe(
       "4 items could not be read. Some items may be missing (atlas: the CLI repeated a page cursor).",
     );
+    // Skipped rows poison their bot too: atlas skipped rows and stopped early,
+    // nova skipped an unreadable row, so both names are carried.
+    expect(partialBots).toEqual(["atlas", "nova"]);
   });
 
   test("reports a single unreadable row in the singular", async () => {
