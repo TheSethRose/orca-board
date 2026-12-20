@@ -1,4 +1,5 @@
 import {
+  automationWakeAt,
   type BotMessage,
   type Item,
   itemLabel,
@@ -6,8 +7,13 @@ import {
   type MessageCardRef,
   type MessagesResponse,
   messagesForCard,
+  NO_ACTIVE_WAIT_LABEL,
+  NO_DEADLINE_LABEL,
+  nextWakeAt,
   type ResolvedDependency,
   splitMessageLines,
+  untilLabel,
+  waitState,
 } from "../board";
 import type {
   AutomationDetail,
@@ -504,6 +510,58 @@ function wireCommentResize() {
   window.addEventListener("resize", scheduleMeasure);
 }
 
+/** A next-wake time that the board ticker keeps reading as "in ...", with its absolute time on hover. */
+function wakeTime(at: number): HTMLElement {
+  const node = time(at);
+  node.classList.add("wait-wake");
+  node.textContent = untilLabel(at, Date.now());
+  return node;
+}
+
+/**
+ * What will end the item's wait: the note, when it started, each linked automation's
+ * state and next wake when known, and the same three-state wording as the card.
+ * Automation runs stay on demand through the Automations section below.
+ */
+function waitSection(item: ItemDetail): HTMLElement | null {
+  const wait = item.wait;
+  const previouslyWaited = item.history.some((entry) => entry.kind === "wait_ended");
+  if (!wait && item.status !== "waiting" && !previouslyWaited) return null;
+  const children: Node[] = [];
+  if (wait?.text) {
+    children.push(el("p", { className: "detail-text wait-note" }, [wait.text]));
+  }
+  const stateParts: (Node | string)[] = [];
+  if (wait?.startedAt) stateParts.push("Started ", time(wait.startedAt));
+  const state = waitState(wait);
+  if (stateParts.length) stateParts.push(" · ");
+  if (state === "known_wake") {
+    stateParts.push("Next wake ", wakeTime(nextWakeAt(wait) as number));
+  } else if (state === "no_deadline") {
+    stateParts.push(NO_DEADLINE_LABEL);
+  } else {
+    stateParts.push(NO_ACTIVE_WAIT_LABEL);
+  }
+  children.push(el("p", { className: "wait-line" }, stateParts));
+  if (wait?.automations.length) {
+    const rows = wait.automations.map((automation) => {
+      const row = el("li", { className: "detail-row wait-automation" }, [
+        el("span", { className: "automation-name" }, [automation.name ?? "Automation"]),
+      ]);
+      if (automation.active !== null) {
+        row.append(el("span", { className: "tag" }, [automation.active ? "Active" : "Paused"]));
+      }
+      const wakeAt = automationWakeAt(automation);
+      if (wakeAt !== null) {
+        row.append(el("span", { className: "wait-line" }, ["Next wake ", wakeTime(wakeAt)]));
+      }
+      return row;
+    });
+    children.push(el("ul", { className: "detail-list wait-list" }, rows));
+  }
+  return section("Wait", children);
+}
+
 function renderDetail(
   item: ItemDetail,
   onAnswered?: () => void,
@@ -541,6 +599,8 @@ function renderDetail(
   if (item.description) {
     parts.push(section("Description", [markdown("detail-text", item.description)]));
   }
+  const wait = waitSection(item);
+  if (wait) parts.push(wait);
   const dependencies = item.dependencies;
   if (
     dependencies &&

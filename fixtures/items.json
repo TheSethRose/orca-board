@@ -268,6 +268,10 @@
           "description": null,
           "doneMeans": "Changelog is merged and linked from the release.",
           "status": "waiting",
+          "wait": {
+            "text": "Waiting for the v2 draft review to come back.",
+            "at": 1799989200000
+          },
           "links": [
             {
               "kind": "pr",
@@ -333,6 +337,103 @@
           "lastActivityAt": 1799568000000,
           "createdAt": 1799481600000,
           "closedAt": null
+        },
+        {
+          "uid": "itm_205",
+          "number": 205,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "title": "Publish the spring changelog",
+          "description": null,
+          "doneMeans": "Changelog is live on the site.",
+          "status": "waiting",
+          "wait": {
+            "text": "Waiting for the release notes review to come back.",
+            "at": 1799992000000
+          },
+          "links": [
+            {
+              "kind": "automation",
+              "ref": "fake-wait-check",
+              "name": "Changelog check-back",
+              "active": true,
+              "wakesAt": 1800080000000
+            },
+            {
+              "kind": "automation",
+              "ref": "fake-paused-check",
+              "name": "Paused changelog ping",
+              "active": false,
+              "wakesAt": 1800090000000
+            }
+          ],
+          "updatedAt": 1799992000000,
+          "lastActivityAt": 1799992000000,
+          "createdAt": 1799902000000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_206",
+          "number": 206,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "title": "Watch for the billing webhook",
+          "description": null,
+          "doneMeans": "The billing webhook has fired and the receipts are reconciled.",
+          "status": "waiting",
+          "wait": {
+            "text": "Waiting for the billing webhook to fire.",
+            "at": 1799991000000
+          },
+          "links": [
+            {
+              "kind": "automation",
+              "ref": "fake-event-watch",
+              "name": "Billing webhook watch",
+              "active": true
+            }
+          ],
+          "updatedAt": 1799991000000,
+          "lastActivityAt": 1799991000000,
+          "createdAt": 1799911000000,
+          "closedAt": null
+        },
+        {
+          "uid": "itm_207",
+          "number": 207,
+          "owner": {
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "assignee": {
+            "kind": "bot",
+            "botId": "bot_nova",
+            "name": "nova"
+          },
+          "title": "Parked until the legal check finishes",
+          "description": null,
+          "doneMeans": null,
+          "status": "waiting",
+          "wait": null,
+          "links": [],
+          "updatedAt": 1799990000000,
+          "lastActivityAt": 1799990000000,
+          "createdAt": 1799920000000,
+          "closedAt": null
         }
       ]
     }
@@ -397,6 +498,10 @@
           "description": null,
           "doneMeans": "CI is green on the cache fix.",
           "status": "waiting",
+          "wait": {
+            "text": "Waiting for CI on the cache fix to finish.",
+            "at": 1799996700000
+          },
           "links": [
             {
               "kind": "pr",

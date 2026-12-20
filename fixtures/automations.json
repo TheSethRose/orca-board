@@ -49,6 +49,63 @@
       }
     }
   },
+  "fake-wait-check": {
+    "show": {
+      "ok": true,
+      "result": {
+        "automation": {
+          "id": "fake-wait-check",
+          "name": "Changelog check-back",
+          "enabled": true,
+          "once": { "by": 1800080000000 },
+          "nextRunAt": 1800080000000,
+          "lastRunAt": 1799950000000,
+          "timezone": "America/Chicago"
+        },
+        "owner": {}
+      }
+    },
+    "runs": {
+      "ok": true,
+      "result": {
+        "runs": [
+          {
+            "id": "run-fake-wait-1",
+            "status": "completed",
+            "startedAt": 1799950000000,
+            "createdAt": 1799949999000,
+            "scheduledFor": 1799950000000,
+            "error": null
+          }
+        ],
+        "nextCursor": null
+      }
+    }
+  },
+  "fake-event-watch": {
+    "show": {
+      "ok": true,
+      "result": {
+        "automation": {
+          "id": "fake-event-watch",
+          "name": "Billing webhook watch",
+          "enabled": true,
+          "on": [{ "source": "webhook", "event": "billing.received" }],
+          "nextRunAt": null,
+          "lastRunAt": null,
+          "timezone": "America/Chicago"
+        },
+        "owner": {}
+      }
+    },
+    "runs": {
+      "ok": true,
+      "result": {
+        "runs": [],
+        "nextCursor": null
+      }
+    }
+  },
   "fake-quiet": {
     "show": {
       "ok": true,

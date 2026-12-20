@@ -24,6 +24,9 @@ import {
   mergeVisibleOrder,
   messagesForCard,
   moveColumnKey,
+  NO_ACTIVE_WAIT_LABEL,
+  NO_DEADLINE_LABEL,
+  nextWakeAt,
   parseColumnOrder,
   parseDoneClear,
   partitionPlanned,
@@ -36,7 +39,9 @@ import {
   sortBotMessages,
   splitMessageLines,
   statusDisplayLabel,
+  untilLabel,
   waitingOnLabels,
+  waitState,
 } from "../board";
 import { ALL_BOTS, chipsToBots, initialBots, withBotParam } from "../filter";
 import { type Control, type FocusSpot, focusTarget } from "../focus";
@@ -174,6 +179,7 @@ const signature = (item: Item, dependencies?: DependencyState, messageCount = 0)
     item.question,
     // The message badge count is part of what the card shows, like the answer feedback.
     messageCount,
+    item.wait,
     // Dependency state decides the group, the blocked appearance and the waiting-on
     // line, so any change to it must count as a card change and force a re-render:
     // a promotion or demotion moves the card between groups with a fresh look.
@@ -190,6 +196,40 @@ const signature = (item: Item, dependencies?: DependencyState, messageCount = 0)
     // Answer feedback survives redraws, so it is part of what the card shows.
     answerFeedback(item.id),
   ]);
+
+/** A wait time that the board ticker keeps current: started times read back, wakes read as "in ...". */
+function waitTime(at: number, className: string, wake: boolean): HTMLElement {
+  const node = document.createElement("time");
+  node.className = className;
+  setTime(node, at);
+  if (wake) node.textContent = untilLabel(at, Date.now());
+  return node;
+}
+
+/**
+ * What will end a Waiting card's wait, in small muted lines under the card text: the
+ * wait note when there is one, how long the wait has run, and the three states apart —
+ * a known next wake, no deadline known, or no active wait linked at all.
+ */
+function renderWaitLines(item: Item): HTMLElement[] {
+  const wait = item.wait;
+  const lines: HTMLElement[] = [];
+  if (wait?.text) lines.push(el("p", { className: "card-wait-note" }, [wait.text]));
+  const parts: (Node | string)[] = [];
+  if (wait?.startedAt)
+    parts.push("Waiting since ", waitTime(wait.startedAt, "wait-started", false));
+  const state = waitState(wait);
+  if (parts.length) parts.push(" · ");
+  if (state === "known_wake") {
+    parts.push("Next wake ", waitTime(nextWakeAt(wait) as number, "wait-wake", true));
+  } else if (state === "no_deadline") {
+    parts.push(NO_DEADLINE_LABEL);
+  } else {
+    parts.push(NO_ACTIVE_WAIT_LABEL);
+  }
+  lines.push(el("p", { className: "card-wait" }, parts));
+  return lines;
+}
 
 function renderCard(item: Item, dependencies?: DependencyState, messageCount = 0): HTMLElement {
   const meta = el("div", { className: "card-meta" }, [
@@ -218,7 +258,7 @@ function renderCard(item: Item, dependencies?: DependencyState, messageCount = 0
     "article",
     {
       className: blocked ? "card is-blocked" : "card",
-      dataset: { id: item.id, sig: signature(item, dependencies) },
+      dataset: { id: item.id, sig: signature(item, dependencies, messageCount) },
     },
     [
       el("h3", { className: "card-title" }, [
@@ -236,6 +276,9 @@ function renderCard(item: Item, dependencies?: DependencyState, messageCount = 0
         el("span", {}, [`Waiting on: ${waitingOnLabels(dependencies).join(", ")}`]),
       ]),
     );
+  }
+  if (item.status === "waiting") {
+    card.append(...renderWaitLines(item));
   }
   if (answerFeedback(item.id) || (item.status === "needs_you" && item.question)) {
     card.append(
@@ -597,7 +640,9 @@ function pressChips(selected: string[]) {
 function tick() {
   const now = Date.now();
   for (const time of document.querySelectorAll<HTMLElement>("time[data-ts]")) {
-    time.textContent = timeLabel(Number(time.dataset.ts), now);
+    time.textContent = time.classList.contains("wait-wake")
+      ? untilLabel(Number(time.dataset.ts), now)
+      : timeLabel(Number(time.dataset.ts), now);
   }
   if (loadedAt === null) {
     updatedEl.textContent = failedAt ? "Not loaded" : "Loading";
