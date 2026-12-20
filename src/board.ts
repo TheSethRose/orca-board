@@ -1379,39 +1379,60 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const URL_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+
+/** Whether a bare URL token starts at `i`: a scheme at a token boundary. */
+function isBareUrlStart(text: string, i: number): boolean {
+  const before = i > 0 ? (text[i - 1] as string) : "";
+  if (/[A-Za-z0-9+.-]/.test(before)) return false;
+  return URL_SCHEME.test(text.slice(i));
+}
+
+/** Whether `ch` ends a bare URL token: whitespace or a prose delimiter a URL cannot carry. */
+function isUrlStop(ch: string): boolean {
+  return /\s/.test(ch) || ch === "<" || ch === ">" || ch === '"' || ch === "'" || ch === "`";
+}
+
 /**
- * Message text with Markdown link destinations blanked: the link text stays and the
- * whole parenthesized destination goes, balanced parentheses included, so a uid or
- * number anywhere inside a URL never counts as a standalone card reference.
+ * Stage 1 of matching: the message masked once, in a single pass over the original text.
+ * Markdown link destinations are blanked whole (the link text stays): the walk counts
+ * balanced parentheses and consumes backslash pairs, so `\(` and `\)` are escaped
+ * literals that neither open nor close depth, and a doubled backslash is one escaped
+ * backslash after which a parenthesis is real again. Bare URL tokens (scheme://... up
+ * to whitespace or a prose delimiter) are blanked too. Nothing inside any URL can
+ * count as a card reference in any later stage.
  */
-function stripLinkDestinations(text: string): string {
+function maskMessageText(text: string): string {
   let out = "";
   let i = 0;
   while (i < text.length) {
-    const start = text.indexOf("](", i);
-    if (start < 0) {
-      out += text.slice(i);
-      break;
-    }
-    out += `${text.slice(i, start + 1)}(`;
-    let depth = 1;
-    let j = start + 2;
-    while (j < text.length && depth > 0) {
-      const ch = text[j] as string;
-      const next = text[j + 1] ?? "";
-      // An escaped parenthesis neither opens nor closes depth: `\(` and `\)` inside a
-      // destination are literal characters, so the destination ends only at the real
-      // closing paren that balances the opening one.
-      if (ch === "\\" && (next === "(" || next === ")")) {
-        j += 2;
-        continue;
+    if (text.startsWith("](", i)) {
+      out += "](";
+      let depth = 1;
+      let j = i + 2;
+      while (j < text.length && depth > 0) {
+        const ch = text[j] as string;
+        if (ch === "\\") {
+          j += 2;
+          continue;
+        }
+        if (ch === "(") depth += 1;
+        else if (ch === ")") depth -= 1;
+        j += 1;
       }
-      if (ch === "(") depth += 1;
-      else if (ch === ")") depth -= 1;
-      j += 1;
+      out += ")";
+      i = j;
+      continue;
     }
-    out += ")";
-    i = j;
+    if (isBareUrlStart(text, i)) {
+      let j = i;
+      while (j < text.length && !isUrlStop(text[j] as string)) j += 1;
+      out += " ";
+      i = j;
+      continue;
+    }
+    out += text[i];
+    i += 1;
   }
   return out;
 }
@@ -1440,42 +1461,51 @@ function textHasUidToken(text: string, uid: string): boolean {
 }
 
 /**
- * The `owner#number` keys qualified bot-and-number references in `text` name, among the
- * bot names in `owners`: forms like "Eng-Lead #37", "[Eng-Lead #37](item:37)",
- * "Eng-Lead item:37", and "Eng-Lead item 37". Bot names match without regard to case. The
- * matched spans also come back blanked in `rest`, so the number inside "nova #102" is
- * never re-read as a bare "#102" afterwards.
+ * The `owner#number` keys qualified bot-and-number references in the masked text name,
+ * among the bot names in `owners`: forms like "Eng-Lead #37", "[Eng-Lead #37](item:37)",
+ * "Eng-Lead item:37", and "Eng-Lead item 37". Bot names match without regard to case. All
+ * matched spans come back blanked in `rest` by one merged sweep, so the number inside
+ * "nova #102" is never re-read as a bare "#102" afterwards.
  */
 function qualifiedMessageKeys(
-  text: string,
+  masked: string,
   owners: readonly string[],
 ): { keys: Set<string>; rest: string } {
   const keys = new Set<string>();
-  const sources = owners.map(
-    (owner) => `${escapeRegExp(owner)}\\s+(?:#\\s*|item\\b\\s*[:#]?\\s*)(\\d+)`,
-  );
-  // Decide qualified matches against the original text first, for every bot, before
-  // any span is blanked. A bot name glued to a preceding word character is the suffix
-  // of another word ("xatlas #101" for atlas), not that bot: it earns no key. Deciding
-  // on the unblanked text keeps the result independent of processing order: with both
-  // atlas and xatlas present, "xatlas #101" is xatlas's mention however the bots are
-  // ordered, and atlas's rejected suffix span cannot blank it away first.
-  owners.forEach((owner, index) => {
-    const source = sources[index] as string;
-    for (const match of text.matchAll(new RegExp(source, "gi"))) {
-      const before = match.index > 0 ? (text[match.index - 1] as string) : "";
+  const spans: [number, number][] = [];
+  // Stage 2: decide every bot's qualified matches against the single masked text,
+  // collecting all spans without mutating anything between bots. A bot name glued to a
+  // preceding word character is the suffix of another word ("xatlas #101" for atlas),
+  // not that bot: it earns no key. Because no span is blanked while deciding, the
+  // result cannot depend on the order bots are processed in: overlapping mentions
+  // ("atlas #101-bot #202") read the same whichever bot is looked at first.
+  for (const owner of owners) {
+    const source = `${escapeRegExp(owner)}\\s+(?:#\\s*|item\\b\\s*[:#]?\\s*)(\\d+)`;
+    for (const match of masked.matchAll(new RegExp(source, "gi"))) {
+      spans.push([match.index, match.index + match[0].length]);
+      const before = match.index > 0 ? (masked[match.index - 1] as string) : "";
       if (/[A-Za-z0-9_-]/.test(before)) continue;
       const number = Number(match[1]);
       if (Number.isSafeInteger(number) && number > 0) keys.add(`${owner.toLowerCase()}#${number}`);
     }
-  });
-  // Every qualified-shaped span, accepted or rejected, then comes out of the text the
-  // bare-matching pass sees, so its number is never re-read as a standalone token.
-  let rest = text;
-  for (const source of sources) {
-    rest = rest.replace(new RegExp(source, "gi"), " ");
   }
-  return { keys, rest };
+  // Stage 3: blank every collected span, accepted or rejected, in one merged pass, so
+  // no qualified-shaped number is ever re-read as a standalone bare token afterwards.
+  return { keys, rest: blankSpans(masked, spans) };
+}
+
+/** The text with every span blanked out in one merged sweep; overlaps merge away. */
+function blankSpans(text: string, spans: readonly (readonly [number, number])[]): string {
+  if (!spans.length) return text;
+  const sorted = [...spans].sort((a, b) => a[0] - b[0]);
+  let out = "";
+  let pos = 0;
+  for (const [start, end] of sorted) {
+    if (end <= pos) continue;
+    out += text.slice(pos, Math.max(start, pos)) + " ";
+    pos = Math.max(pos, end);
+  }
+  return out + text.slice(pos);
 }
 
 /**
@@ -1569,9 +1599,13 @@ function analyzeMessage(message: BotMessage, owners: readonly string[]): Analyze
   if (message.itemRefs.length) {
     return { message, text: "", qualifiedKeys: EMPTY_KEYS, bareNumbers: EMPTY_NUMBERS };
   }
-  const text = stripPullRequestProse(stripLinkDestinations(`${message.subject}\n${message.body}`));
-  const { keys, rest } = qualifiedMessageKeys(text, owners);
-  return { message, text, qualifiedKeys: keys, bareNumbers: bareMessageNumbers(rest) };
+  // Stage 1 masks once (link destinations and bare URLs), pull request prose comes out
+  // with it, stage 2 decides qualified matches on that masked text, and stage 3 blanks
+  // the collected spans once. UID and bare matching then run on the blanked result, so
+  // the protections hold through the mask rather than through later passes.
+  const masked = stripPullRequestProse(maskMessageText(`${message.subject}\n${message.body}`));
+  const { keys, rest } = qualifiedMessageKeys(masked, owners);
+  return { message, text: rest, qualifiedKeys: keys, bareNumbers: bareMessageNumbers(rest) };
 }
 
 function analyzedNamesCard(

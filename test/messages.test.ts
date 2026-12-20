@@ -33,6 +33,8 @@ const eng37: MessageCardRef = { id: "itm_eng_37", owner: "Eng-Lead", number: 37 
 const atlas101: MessageCardRef = { id: "itm_101", owner: "atlas", number: 101 };
 const pr54: MessageCardRef = { id: "itm_pr_54", owner: "PR", number: 54 };
 const xatlas101: MessageCardRef = { id: "itm_xatlas_101", owner: "xatlas", number: 101 };
+const bot202: MessageCardRef = { id: "itm_101bot_202", owner: "101-bot", number: 202 };
+const nova202: MessageCardRef = { id: "itm_nova_202", owner: "nova", number: 202 };
 const allCards = [atlas54, nova54, eng37, atlas101];
 
 const message = (overrides: Partial<BotMessage>): BotMessage => ({
@@ -317,6 +319,54 @@ describe("the naming rule", () => {
     expect(
       messageNamesCard(message({ body: "see itm_101 in the report" }), atlas101, allCards),
     ).toBe(true);
+  });
+
+  test("an escaped backslash pair leaves the following paren real in a destination", () => {
+    expect(
+      messageNamesCard(
+        message({ body: "[notes](https://example.com/a\\\\(b)/itm_101)" }),
+        atlas101,
+        allCards,
+      ),
+    ).toBe(false);
+    expect(
+      messageNamesCard(message({ body: "see itm_101 in the report" }), atlas101, allCards),
+    ).toBe(true);
+  });
+
+  test("a uid inside a bare URL token does not count, standalone prose uid does", () => {
+    expect(
+      messageNamesCard(
+        message({ body: "see https://example.com/gallery/itm_101 for the shot" }),
+        atlas101,
+        allCards,
+      ),
+    ).toBe(false);
+    expect(
+      messageNamesCard(
+        message({ body: "see https://example.com/a\\)b/itm_101 now" }),
+        atlas101,
+        allCards,
+      ),
+    ).toBe(false);
+    expect(
+      messageNamesCard(message({ body: "the shot is itm_101 in prose" }), atlas101, allCards),
+    ).toBe(true);
+  });
+
+  test("atlas #101-bot #202 reads the same in both bot orders", () => {
+    const got = message({ body: "atlas #101-bot #202" });
+    for (const cards of [
+      [atlas101, bot202, nova202],
+      [nova202, bot202, atlas101],
+      [bot202, nova202, atlas101],
+    ]) {
+      // Original-text reading: atlas #101 is accepted at the start, 101-bot #202 is
+      // accepted after its # boundary, and the blanked spans leave no bare #202.
+      expect(messageNamesCard(got, atlas101, cards)).toBe(true);
+      expect(messageNamesCard(got, bot202, cards)).toBe(true);
+      expect(messageNamesCard(got, nova202, cards)).toBe(false);
+    }
   });
 
   test("xatlas #101 badges only xatlas's card in both processing orders", () => {
