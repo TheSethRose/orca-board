@@ -1458,6 +1458,7 @@ initNewCard(
     refresh();
   },
   () => refresh(),
+  () => knownBots,
 );
 
 // Decisions is an optional add-on view: a failure to start it leaves the board working without it.

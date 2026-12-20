@@ -1,8 +1,15 @@
 import { readFile } from "node:fs/promises";
+import { parseBotList } from "./board";
 import { CliError, type Runner, type RunResult } from "./orca";
+
+/** The bot a new card goes to when the save names no bot: Chief, as before. */
+export const DEFAULT_BOT = "Chief";
 
 /** What done means for a card Seth adds by hand: Chief picks it up and links the real work. */
 export const CHIEF_DONE_MEANS = "Chief routes it and links the work";
+
+/** Longest client idempotency key the save endpoint accepts. */
+export const MAX_IDEMPOTENCY_KEY_LENGTH = 128;
 
 /** How long the wake request may take before the card counts as saved but not woken. */
 export const WAKE_TIMEOUT_MS = 3_000;
@@ -10,11 +17,23 @@ export const WAKE_TIMEOUT_MS = 3_000;
 export interface NewCardInput {
   title: string;
   details: string;
+  /** The bot the card is for, as stored after any check: Chief when the save named none. */
+  bot: string;
+  /** True when the save named a bot, so the name is checked against the known bots first. */
+  botExplicit: boolean;
+  /** Done-means as entered, trimmed at both ends; the default text when the save gave none. */
+  doneMeans: string;
+  /** The client's key for this one save attempt, or null for a save with no retry key. */
+  idempotencyKey: string | null;
 }
 
-/** Body of POST /api/items. `code:"uncertain"` marks a save that may already have happened. */
+/**
+ * Body of POST /api/items. `bot` is the actual recipient bot name as stored, so the client
+ * can show who got the card without guessing. `code:"uncertain"` marks a save that may
+ * already have happened.
+ */
 export type NewCardResponse =
-  | { ok: true; number: number; title: string; woken: boolean }
+  | { ok: true; number: number; title: string; woken: boolean; bot: string }
   | { ok: false; error: string; code?: "uncertain" };
 
 export class NewCardValidationError extends Error {}
@@ -24,7 +43,17 @@ type Raw = Record<string, unknown>;
 const isObject = (value: unknown): value is Raw =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Reads the request body. The title is required once trimmed; details are optional markdown. */
+/**
+ * Reads the request body. Trimming rule, for every text field that is trimmed: the ends are
+ * trimmed and the inside is kept as typed, the same rule the title has always had. The title
+ * is required once trimmed; details are optional markdown and stay as typed, untrimmed.
+ * `bot` is optional: absent, null, or empty after trimming means Chief, and the name is not
+ * flagged as chosen, so a default save runs exactly as it did before. A named bot is flagged
+ * chosen and checked against the known bots before anything is created. `doneMeans` is
+ * optional too: trimmed at both ends, and absent, null, or empty after trimming means the
+ * default text, `CHIEF_DONE_MEANS`, whichever bot the card is for. `idempotencyKey` is the
+ * client's key for one save attempt: absent, null, or empty after trimming means no key.
+ */
 export function parseNewCardInput(value: unknown): NewCardInput {
   if (!isObject(value)) throw new NewCardValidationError("Send the title and details as JSON.");
   const title = typeof value.title === "string" ? value.title.trim() : "";
@@ -33,11 +62,42 @@ export function parseNewCardInput(value: unknown): NewCardInput {
   if (typeof details !== "string") {
     throw new NewCardValidationError("Details must be text.");
   }
-  return { title, details };
+  let bot = DEFAULT_BOT;
+  let botExplicit = false;
+  if (value.bot !== undefined && value.bot !== null) {
+    if (typeof value.bot !== "string") {
+      throw new NewCardValidationError("The bot must be text.");
+    }
+    const named = value.bot.trim();
+    if (named) {
+      bot = named;
+      botExplicit = true;
+    }
+  }
+  let doneMeans = CHIEF_DONE_MEANS;
+  if (value.doneMeans !== undefined && value.doneMeans !== null) {
+    if (typeof value.doneMeans !== "string") {
+      throw new NewCardValidationError("Done means must be text.");
+    }
+    const entered = value.doneMeans.trim();
+    if (entered) doneMeans = entered;
+  }
+  let idempotencyKey: string | null = null;
+  if (value.idempotencyKey !== undefined && value.idempotencyKey !== null) {
+    if (typeof value.idempotencyKey !== "string") {
+      throw new NewCardValidationError("The save key must be text.");
+    }
+    const key = value.idempotencyKey.trim();
+    if (key.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
+      throw new NewCardValidationError("That save key is too long.");
+    }
+    idempotencyKey = key === "" ? null : key;
+  }
+  return { title, details, bot, botExplicit, doneMeans, idempotencyKey };
 }
 
 /** Which step of a save failed, for the server log line. */
-export type CreateStage = "chat lookup" | "item add" | "spawn";
+export type CreateStage = "bot list" | "chat lookup" | "item add" | "spawn";
 
 /**
  * The CLI definitely did not create the item (non-zero exit, or an `ok:false` reply).
@@ -138,6 +198,9 @@ function logSecrets(input: NewCardInput, sessionId?: string): string[] {
     secrets.push(input.details);
     if (input.details.trim() !== input.details) secrets.push(input.details.trim());
   }
+  if (input.doneMeans.trim() && input.doneMeans !== CHIEF_DONE_MEANS) {
+    secrets.push(input.doneMeans);
+  }
   return secrets;
 }
 
@@ -149,7 +212,7 @@ function logSecrets(input: NewCardInput, sessionId?: string): string[] {
 async function runCreateCall(
   run: Runner,
   args: string[],
-  stage: "chat lookup" | "item add",
+  stage: CreateStage,
   message: string,
   env?: Record<string, string>,
 ): Promise<RunResult> {
@@ -157,6 +220,14 @@ async function runCreateCall(
     return await run(args, undefined, env);
   } catch (error) {
     if (error instanceof CliError) {
+      // A write that times out after printing a success reply is uncertain, not
+      // a definite failure: the item may already exist, so a retry under the
+      // same save key must repeat this outcome instead of writing again. A
+      // timeout with no success output (or a refusal reply) made nothing we
+      // know of and stays a definite, retryable failure.
+      if (error.code === "timeout" && stage === "item add" && indicatesSuccess(error.stdout)) {
+        throw new CreateUncertainError(UNCERTAIN_MESSAGE);
+      }
       const spawn =
         error.code !== undefined && error.code !== "timeout" && error.code !== "canceled";
       throw new CreateFailedError(message, {
@@ -175,6 +246,21 @@ async function runCreateCall(
 export class CreateUncertainError extends Error {}
 
 const UNCERTAIN_MESSAGE = "The Orca CLI reply could not be read after the item was created.";
+
+/**
+ * Whether output collected before a CLI timeout shows a success reply: a JSON
+ * envelope with `ok: true`. An `ok: false` refusal, partial text, or no output
+ * at all is not success evidence.
+ */
+function indicatesSuccess(stdout: string | undefined): boolean {
+  if (!stdout) return false;
+  try {
+    const data: unknown = JSON.parse(stdout);
+    return isObject(data) && data.ok === true;
+  } catch {
+    return false;
+  }
+}
 
 /** A usable item number: an explicit positive safe integer, nothing else. */
 function itemNumber(value: unknown): number | null {
@@ -259,34 +345,76 @@ export function parseChiefHomeChatId(stdout: string, secrets: readonly string[] 
 }
 
 /**
- * Creates an item owned by Chief with `orca bot item add --for bot:Chief --json`. The title is
- * the item title, the details (when present) are the description, and done-means is fixed.
- * Errors stay plain to the browser: they never echo the title or details back.
+ * The stored bot name for a requested name, or null when no known bot has that name. An exact
+ * match wins; otherwise the first case-insensitive match is the stored name, so a save that
+ * names `ATLAS` lands on the bot stored as `Atlas`.
+ */
+export function resolveBotName(knownBots: readonly string[], requested: string): string | null {
+  if (knownBots.includes(requested)) return requested;
+  const wanted = requested.toLowerCase();
+  return knownBots.find((name) => name.toLowerCase() === wanted) ?? null;
+}
+
+/**
+ * The known bot names from `orca bot list --json`, for checking a named bot before creating
+ * anything. A failure here is a definite failure: no item follows a failed bot list.
+ */
+export async function listKnownBots(run: Runner, input: NewCardInput): Promise<string[]> {
+  const secrets = logSecrets(input);
+  const message = "The Orca CLI could not list the bots.";
+  const listed = await runCreateCall(run, ["bot", "list", "--json"], "bot list", message);
+  if (listed.code !== 0) {
+    throw new CreateFailedError(message, {
+      detail: failureDetail(listed.stderr, listed.stdout, secrets),
+      stage: "bot list",
+      exitCode: listed.code,
+    });
+  }
+  try {
+    return parseBotList(listed.stdout);
+  } catch (error) {
+    throw new CreateFailedError(message, {
+      detail: sanitizeDetail(error instanceof Error ? error.message : "", secrets),
+      stage: "bot list",
+      exitCode: 0,
+    });
+  }
+}
+
+/**
+ * Creates an item for the input's bot with `orca bot item add --for bot:<bot> --json`. The
+ * title is the item title, the details (when present) are the description, and done-means is
+ * the input's done-means text. Errors stay plain to the browser: they never echo the title,
+ * details, or done-means back.
  *
  * The CLI only accepts item writes from a bot's own chat, named by ORCA_AGENT_SESSION_ID in
  * the call's environment. The board has no bot session (under launchd it has none at all),
- * so the call names Chief's home chat, whose id is its session id.
+ * so the call names the recipient bot's home chat, whose id is its session id. Running as
+ * the recipient bot, with `--for` naming that same bot, is the shape Chief saves have always
+ * used. It needs no call as Chief, so a card for another bot never involves Chief at all.
  */
-export async function createChiefItem(run: Runner, input: NewCardInput): Promise<number> {
+export async function createItemForBot(run: Runner, input: NewCardInput): Promise<number> {
+  const bot = input.bot;
   const lookupSecrets = logSecrets(input);
+  const chatsMessage = `The Orca CLI could not find ${bot}'s home chat.`;
   const chats = await runCreateCall(
     run,
-    ["bot", "chats", "--bot", "Chief", "--json"],
+    ["bot", "chats", "--bot", bot, "--json"],
     "chat lookup",
-    "The Orca CLI could not find Chief's home chat.",
+    chatsMessage,
   );
   if (chats.code !== 0) {
-    throw new CreateFailedError("The Orca CLI could not find Chief's home chat.", {
+    throw new CreateFailedError(chatsMessage, {
       detail: failureDetail(chats.stderr, chats.stdout, lookupSecrets),
       stage: "chat lookup",
       exitCode: chats.code,
     });
   }
-  const sessionId = parseChiefHomeChatId(chats.stdout, lookupSecrets);
+  const sessionId = parseBotHomeChatId(chats.stdout, bot, lookupSecrets);
   const secrets = logSecrets(input, sessionId);
   const args = ["bot", "item", "add", "--title", input.title];
   if (input.details.trim()) args.push("--description", input.details);
-  args.push("--done-means", CHIEF_DONE_MEANS, "--for", "bot:Chief", "--json");
+  args.push("--done-means", input.doneMeans, "--for", `bot:${bot}`, "--json");
   const { stdout, stderr, code } = await runCreateCall(
     run,
     args,
@@ -305,6 +433,21 @@ export async function createChiefItem(run: Runner, input: NewCardInput): Promise
   return parseCreatedNumber(stdout, secrets);
 }
 
+/** Creates Chief's item with the default done-means, as saves did before a bot could be chosen. */
+export async function createChiefItem(
+  run: Runner,
+  input: Pick<NewCardInput, "title" | "details">,
+): Promise<number> {
+  return createItemForBot(run, {
+    title: input.title,
+    details: input.details,
+    bot: DEFAULT_BOT,
+    botExplicit: false,
+    doneMeans: CHIEF_DONE_MEANS,
+    idempotencyKey: null,
+  });
+}
+
 /**
  * Reads the wake URL from its file at call time. A missing file or a blank file means no wake
  * URL (null). The URL itself is never logged or returned to the browser.
@@ -321,25 +464,28 @@ export async function readWakeUrl(path: string): Promise<string | null> {
 }
 
 /**
- * POSTs the wake JSON to the wake URL. Returns true only on a 2xx reply within the timeout.
- * Every failure is a quiet false: the item was still saved, and no error text (which could
- * carry the URL) leaves this function.
+ * POSTs the wake JSON for one bot to the wake URL. Returns true only on a 2xx reply within
+ * the timeout. Every failure is a quiet false: the item was still saved, and no error text
+ * (which could carry the URL) leaves this function. The one wake file holds the one wake
+ * address; the bot in the JSON says whose card it is, so a card for another bot sends its
+ * one wake with that bot's name and no wake goes to Chief.
  */
-export async function wakeChief(options: {
+export async function wakeBot(options: {
   url: string;
+  bot: string;
   number: number;
   title: string;
   timeoutMs?: number;
   fetchFn?: typeof fetch;
 }): Promise<boolean> {
-  const { url, number, title, timeoutMs = WAKE_TIMEOUT_MS, fetchFn = fetch } = options;
+  const { url, bot, number, title, timeoutMs = WAKE_TIMEOUT_MS, fetchFn = fetch } = options;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchFn(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ bot: "Chief", number, title }),
+      body: JSON.stringify({ bot, number, title }),
       signal: controller.signal,
     });
     return response.ok;
@@ -348,6 +494,17 @@ export async function wakeChief(options: {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** POSTs the wake JSON for Chief to the wake URL; see wakeBot. */
+export async function wakeChief(options: {
+  url: string;
+  number: number;
+  title: string;
+  timeoutMs?: number;
+  fetchFn?: typeof fetch;
+}): Promise<boolean> {
+  return wakeBot({ ...options, bot: DEFAULT_BOT });
 }
 
 /** True for loopback addresses: 127.x.x.x, ::1, and the IPv4-mapped form of those. */
