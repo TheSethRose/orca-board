@@ -290,10 +290,12 @@ export async function recordAnswer(
 }
 
 /**
- * Mails the owning bot a handoff about its item, landing in the chat that owns the
- * item, so the bot wakes on the recorded answer. Exported so a retry after a failed
- * wake can re-deliver only the wake, with no second answer write. Any failure
- * becomes an AnswerWakeError carrying only a stage, a fixed code, and an exit code.
+ * Mails the owning bot a handoff about its item in a new chat on that bot, so the
+ * bot wakes on the recorded answer even when its prior chat has finished: a send
+ * aimed at the item's chat (`--item`) is refused then, with nothing sent.
+ * Exported so a retry after a failed wake can re-deliver only the wake, with no
+ * second answer write. Any failure becomes an AnswerWakeError carrying only a
+ * stage, a fixed code, and an exit code.
  */
 export async function wakeItemOwner(
   run: Runner,
@@ -305,7 +307,8 @@ export async function wakeItemOwner(
     "send",
     "--to",
     `bot:${input.owner}`,
-    ...(input.number === null ? [] : ["--item", String(input.number)]),
+    "--chat",
+    "new",
     "--type",
     "handoff",
     "--subject",

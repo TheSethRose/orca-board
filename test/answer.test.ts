@@ -10,6 +10,7 @@ import {
   answerItem,
   parseAnswerInput,
   recordAnswer,
+  wakeItemOwner,
 } from "../src/answer";
 import { MAX_ANSWER_LENGTH, normalizeItem, parsePendingQuestions } from "../src/board";
 import {
@@ -305,8 +306,8 @@ describe("answerItem", () => {
         "send",
         "--to",
         "bot:atlas",
-        "--item",
-        "12",
+        "--chat",
+        "new",
         "--type",
         "handoff",
         "--subject",
@@ -497,6 +498,68 @@ describe("answerItem", () => {
     const { run, calls } = fakeRunner({ stdout: JSON.stringify({ ok: true, result: {} }) });
     await answerItem(run, { ...target, answer: "My own words here" });
     expect(calls[1]).toContain("--comment=My own words here");
+  });
+});
+
+describe("wakeItemOwner with a finished prior chat", () => {
+  // Mirrors Orca 1.4.320: a send aimed at the item's finished chat (`--item`) is
+  // refused with nothing sent, while `--chat new` starts a new chat on the bot
+  // and delivers. The stub records only delivered wakes.
+  function finishedChatRunner(delivered: string[][], opts: { failAll?: boolean } = {}) {
+    const sends: string[][] = [];
+    const run: Runner = async (args) => {
+      if (args[0] !== "orchestration") {
+        return { stdout: JSON.stringify({ ok: true, result: {} }), stderr: "", code: 0 };
+      }
+      sends.push(args);
+      const startsNewChat = args.includes("--chat") && args[args.indexOf("--chat") + 1] === "new";
+      if (opts.failAll || !startsNewChat) {
+        return {
+          stdout: JSON.stringify({
+            ok: false,
+            error: { code: "runtime_error", message: "Nothing was sent." },
+          }),
+          stderr: "error: runtime_error: Nothing was sent.",
+          code: 1,
+        };
+      }
+      delivered.push(args);
+      return {
+        stdout: JSON.stringify({ ok: true, result: { messageId: "msg_1" } }),
+        stderr: "",
+        code: 0,
+      };
+    };
+    return { run, sends };
+  }
+
+  test("wakes a bot named with a space whose prior chat finished, in exactly one send", async () => {
+    const delivered: string[][] = [];
+    const { run, sends } = finishedChatRunner(delivered);
+    await expect(
+      wakeItemOwner(run, { owner: "Social Media", number: 153, answer: "Skip for now" }),
+    ).resolves.toBeUndefined();
+    expect(sends).toHaveLength(1);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toContain("bot:Social Media");
+    expect(delivered[0]).toContain("--chat");
+    expect(delivered[0]).toContain("new");
+    expect(delivered[0]).not.toContain("--item");
+    expect(delivered[0]).toContain("handoff");
+  });
+
+  test("a failed wake still throws AnswerWakeError instead of reporting success", async () => {
+    const delivered: string[][] = [];
+    const { run, sends } = finishedChatRunner(delivered, { failAll: true });
+    const error = await wakeItemOwner(run, {
+      owner: "Social Media",
+      number: 153,
+      answer: "Skip for now",
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AnswerWakeError);
+    expect((error as AnswerWakeError).stage).toBe("wake");
+    expect(sends).toHaveLength(1);
+    expect(delivered).toHaveLength(0);
   });
 });
 
@@ -1437,8 +1500,8 @@ describe("POST /api/items/:uid/answers with a stubbed orca executable", () => {
         "send",
         "--to",
         "bot:atlas",
-        "--item",
-        "12",
+        "--chat",
+        "new",
         "--type",
         "handoff",
         "--subject",
