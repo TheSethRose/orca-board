@@ -334,14 +334,15 @@ export function validTime(value: unknown): number | null {
   return ms === null || ms <= 0 || ms > MAX_DATE_MS ? null : ms;
 }
 
-/** How a linked worker reads: active, the owning bot itself, a failed finish, an undetermined state, or a good finish. */
-export type WorkerState = "running" | "self" | "failed" | "unknown" | "finished";
+/** How a linked worker reads: active, the owning bot itself, a failed finish, a stopped finish, an undetermined state, or a good finish. */
+export type WorkerState = "running" | "self" | "failed" | "stopped" | "unknown" | "finished";
 
 /** The plain word for each worker state. Unknown is its own word, never a failure word. */
 export const WORKER_STATE_LABELS: Record<WorkerState, string> = {
   running: "Running",
   self: "Self work",
   failed: "Failed",
+  stopped: "Stopped",
   unknown: "State unknown",
   finished: "Finished",
 };
@@ -396,21 +397,16 @@ export function workerTime(value: unknown): number | null {
 }
 
 const WORKER_RUNNING = new Set(["working", "running", "active", "in_progress", "dispatched"]);
-const WORKER_FAILED = new Set([
-  "failed",
-  "failure",
-  "error",
-  "stopped",
-  "canceled",
-  "cancelled",
-  "aborted",
-]);
+const WORKER_FAILED = new Set(["failed", "failure", "error", "canceled", "cancelled", "aborted"]);
 const WORKER_FINISHED = new Set(["completed", "succeeded", "success", "done", "finished"]);
 
 /** Classifies one raw worker state word. A word the board does not know is unknown, never failed. */
 export function classifyWorkerState(rawState: string | null): WorkerState {
   const state = rawState?.trim().toLowerCase().replaceAll("-", "_") ?? "";
   if (WORKER_RUNNING.has(state)) return "running";
+  // A stopped worker is its own outcome, never a failure word: the card's
+  // Done state decides whether its stop reads as neutral or as a warning.
+  if (state === "stopped") return "stopped";
   if (WORKER_FAILED.has(state)) return "failed";
   if (WORKER_FINISHED.has(state)) return "finished";
   return "unknown";
@@ -606,13 +602,14 @@ export function summarizeWorkers(
   return summaries.sort(compareWorkers);
 }
 
-/** Card pick order: running first, then failed, then the latest finish, then the rest. */
+/** Card pick order: running first, then failed, then stopped, then the latest finish, then the rest. */
 const WORKER_RANK: Record<WorkerState, number> = {
   running: 0,
   failed: 1,
-  finished: 2,
-  unknown: 3,
-  self: 4,
+  stopped: 2,
+  finished: 3,
+  unknown: 4,
+  self: 5,
 };
 
 const workerRecency = (worker: WorkerSummary) =>
@@ -1062,6 +1059,8 @@ export interface DependencyState {
   loop: boolean;
   /** A Depends on line is present but does not match the one valid grammar in full. */
   invalid: boolean;
+  /** The plain-words text after "Depends on:" when no card link was named; absent or null otherwise. */
+  plainText?: string | null;
   snoozed: boolean;
   /** No unsatisfied prerequisite, no loop, no malformed line, and not snoozed. */
   readyNext: boolean;
@@ -1073,6 +1072,8 @@ export interface ParsedDependsOn {
   present: boolean;
   invalid: boolean;
   refs: DependencyRef[];
+  /** The plain-words text after "Depends on:" when the line names no card link, else null. */
+  plainText: string | null;
 }
 
 const DEPENDS_ENTRY = /^\[([A-Za-z0-9][A-Za-z0-9_.-]*) #(\d+)\]\(item:(\d+)\)$/;
@@ -1084,20 +1085,31 @@ const DEPENDS_ENTRY = /^\[([A-Za-z0-9][A-Za-z0-9_.-]*) #(\d+)\]\(item:(\d+)\)$/;
  * equals the target number, the scheme is exactly `item:`, and nothing trails, not even
  * whitespace. More than one Depends on line is invalid as a whole, even when every line
  * is well formed. Any deviation makes the declaration invalid and yields no references
- * at all, so a partly good declaration never partly satisfies.
+ * at all, so a partly good declaration never partly satisfies. The one exception: a
+ * line with words but no card-link syntax (no "[") is plain text, present and not
+ * invalid, with its text kept for display and no references.
  */
 export function parseDependsOnLine(description: string | null | undefined): ParsedDependsOn {
-  if (!description) return { present: false, invalid: false, refs: [] };
+  if (!description) return { present: false, invalid: false, refs: [], plainText: null };
   const declared = description
     .split(/\r?\n/)
     .filter((line) => line.trimStart().startsWith("Depends on:"));
-  if (!declared.length) return { present: false, invalid: false, refs: [] };
-  const invalid: ParsedDependsOn = { present: true, invalid: true, refs: [] };
+  if (!declared.length) return { present: false, invalid: false, refs: [], plainText: null };
+  const invalid: ParsedDependsOn = { present: true, invalid: true, refs: [], plainText: null };
   if (declared.length > 1) return invalid;
   // Leading indent is tolerated, but the rest of the line is validated exactly as written:
   // the end is never trimmed, so trailing spaces or tabs fail the entry match below.
   const line = (declared[0] as string).trimStart();
   const rest = line.slice("Depends on:".length);
+  // Plain words with no card-link syntax are a wait note, not a broken link:
+  // keep the text as written and never mark the line malformed. Any link
+  // syntax (a "[" opening a card entry) keeps the strict grammar below, so a
+  // broken link still fails. An empty rest falls through and stays malformed:
+  // there is no text to show.
+  const plain = rest.trim();
+  if (plain && !rest.includes("[")) {
+    return { present: true, invalid: false, refs: [], plainText: plain };
+  }
   if (!rest.startsWith(" ") || rest.startsWith("  ")) return invalid;
   const entries = rest.slice(1).split(", ");
   const refs: DependencyRef[] = [];
@@ -1115,7 +1127,7 @@ export function parseDependsOnLine(description: string | null | undefined): Pars
     refs.push({ owner, number, label: `${owner} #${number}` });
   }
   if (!refs.length) return invalid;
-  return { present: true, invalid: false, refs };
+  return { present: true, invalid: false, refs, plainText: null };
 }
 
 /** The valid references on a Depends on line, or none when the line is absent or malformed. */
@@ -1253,6 +1265,7 @@ function stateForNode(
     blockedLabel: loop ? "Dependency loop" : blockedBy ? `Blocked by ${blockedBy.label}` : null,
     loop,
     invalid: false,
+    plainText: parsed.plainText,
     snoozed,
     readyNext: !snoozed && !loop && unsatisfied.length === 0,
   };

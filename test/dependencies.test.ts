@@ -298,7 +298,6 @@ describe("malformed Depends on lines", () => {
     ["malformed second link", "Depends on: [Eng-Lead #37](item:37), [Eng-Lead #38](item:38"],
     ["trailing junk", "Depends on: [Eng-Lead #37](item:37) soon"],
     ["empty list", "Depends on:"],
-    ["plain text entries", "Depends on: Eng-Lead #37"],
     ["trailing space", "Depends on: [Eng-Lead #37](item:37) "],
     ["trailing tab", "Depends on: [Eng-Lead #37](item:37)\t"],
     [
@@ -315,7 +314,12 @@ describe("malformed Depends on lines", () => {
     test(`a ${name} is invalid, not ready, and satisfies nothing`, () => {
       const card = item({ id: "card", number: 40, description: line });
       const state = resolveDependencies([done37(), card], now).get("card");
-      expect(parseDependsOnLine(line)).toEqual({ present: true, invalid: true, refs: [] });
+      expect(parseDependsOnLine(line)).toEqual({
+        present: true,
+        invalid: true,
+        refs: [],
+        plainText: null,
+      });
       expect(state?.invalid).toBe(true);
       expect(state?.readyNext).toBe(false);
       expect(state?.prerequisites).toEqual([]);
@@ -331,7 +335,24 @@ describe("malformed Depends on lines", () => {
         { owner: "Eng-Lead", number: 37, label: "Eng-Lead #37" },
         { owner: "atlas", number: 9, label: "atlas #9" },
       ],
+      plainText: null,
     });
+  });
+
+  test("plain words with no card link are text, not malformed", () => {
+    const line = "Depends on: Seth confirming each level.";
+    expect(parseDependsOnLine(line)).toEqual({
+      present: true,
+      invalid: false,
+      refs: [],
+      plainText: "Seth confirming each level.",
+    });
+    const card = item({ id: "card", number: 40, description: line });
+    const state = resolveDependencies([done37(), card], now).get("card");
+    expect(state?.invalid).toBe(false);
+    expect(state?.blockedLabel).toBeNull();
+    expect(state?.plainText).toBe("Seth confirming each level.");
+    expect(state?.prerequisites).toEqual([]);
   });
 });
 

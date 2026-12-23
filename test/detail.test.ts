@@ -166,6 +166,7 @@ describe("parseItemDetail with partial data", () => {
         blockedLabel: null,
         loop: false,
         invalid: false,
+        plainText: null,
         snoozed: false,
         readyNext: true,
       },
