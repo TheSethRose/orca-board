@@ -343,7 +343,7 @@ async function enrichWorkerSummaries(
         // A dispatch that settled since the list read shows its settled outcome, not
         // the stale running state the links carried.
         const settled = classifyWorkerState(shown.status);
-        if (settled === "failed" || settled === "finished") {
+        if (settled === "failed" || settled === "stopped" || settled === "finished") {
           summary.state = settled;
           summary.stateLabel = WORKER_STATE_LABELS[settled];
           const reason = shown.lastFailure ?? shown.terminationReason;

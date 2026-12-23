@@ -146,7 +146,7 @@ describe("Planned Ready/Blocked partition", () => {
       id: "card",
       number: 38,
       title: "2. Publish",
-      description: "Depends on: Eng-Lead #37 soon",
+      description: "Depends on: [Eng-Lead #37](item:37) soon",
     });
     const state = resolveDependencies([card], now).get("card");
     expect(state?.invalid).toBe(true);
@@ -196,7 +196,7 @@ describe("Planned Ready/Blocked partition", () => {
         id: "invalid",
         number: 44,
         title: "7. Invalid card",
-        description: "Depends on: not a link",
+        description: "Depends on: [Eng-Lead #42](item:42",
       }),
     ];
     const planned = items.filter((entry) => entry.status === "planned");

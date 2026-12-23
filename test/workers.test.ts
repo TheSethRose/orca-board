@@ -110,7 +110,7 @@ describe("classification", () => {
     ["completed", "finished"],
     ["succeeded", "finished"],
     ["failed", "failed"],
-    ["stopped", "failed"],
+    ["stopped", "stopped"],
     ["mystery", "unknown"],
     [null, "unknown"],
   ])("state %j reads as %s", (raw, expected) => {

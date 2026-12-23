@@ -317,6 +317,9 @@ function renderWorkerLine(item: Item): HTMLElement | null {
   const others = workers.length - 1;
   if (others > 0) parts.push(sep(), el("span", { className: "worker-more" }, [`+${others} more`]));
   const line = el("p", { className: `card-worker is-${worker.state}` }, parts);
+  // A stopped worker reads red only while its card is still open; on a Done
+  // card it keeps the neutral Stopped label with no warning color.
+  if (worker.state === "stopped" && item.status !== "done") line.classList.add("is-failed");
   line.title = [workerIdentity(worker, item.owner), worker.stateLabel, worker.note ?? ""]
     .filter(Boolean)
     .join(" · ");

@@ -297,17 +297,17 @@ const REPORT_CLAMP_CHARS = 300;
 
 function workerRow(item: ItemDetail, worker: WorkerSummary): HTMLElement {
   const identity =
-    worker.state === "self"
-      ? `${item.owner} itself`
-      : (worker.title ?? worker.agent ?? worker.dispatchId ?? "Worker");
+    worker.state === "self" ? `${item.owner} itself` : (worker.title ?? worker.agent ?? "Worker");
+  // A stopped worker warns only while its card is still open: on a Done card
+  // its stop is the expected end of the work and reads neutral. A real
+  // failure warns anywhere. The raw dispatch id never shows on the board.
+  const warns = worker.state === "failed" || (worker.state === "stopped" && item.status !== "done");
   const row = el("li", { className: `worker-row is-${worker.state}` });
+  if (warns && worker.state === "stopped") row.classList.add("is-failed");
   const head = el("div", { className: "worker-head" }, [
     el("span", { className: "worker-name" }, [identity]),
     el("span", { className: "tag worker-state" }, [worker.stateLabel]),
   ]);
-  if (worker.dispatchId) {
-    head.append(el("span", { className: "worker-dispatch" }, [worker.dispatchId]));
-  }
   row.append(head);
   const times: (Node | string)[] = [];
   if (worker.startedAt !== null) times.push("Started ", time(worker.startedAt));
@@ -328,7 +328,7 @@ function workerRow(item: ItemDetail, worker: WorkerSummary): HTMLElement {
     if (worker.noteAt !== null) noteLine.append(" · ", time(worker.noteAt));
     row.append(noteLine);
   }
-  if (worker.state === "failed") {
+  if (warns) {
     row.append(
       el("p", { className: "worker-failure" }, [
         worker.reason ?? "This worker stopped before finishing.",
@@ -858,7 +858,10 @@ function renderDetail(
   const dependencies = item.dependencies;
   if (
     dependencies &&
-    (dependencies.prerequisites.length || dependencies.loop || dependencies.invalid)
+    (dependencies.prerequisites.length ||
+      dependencies.loop ||
+      dependencies.invalid ||
+      dependencies.plainText)
   ) {
     const chain: Node[] = [];
     if (dependencies.loop) {
@@ -866,6 +869,9 @@ function renderDetail(
     }
     if (dependencies.invalid) {
       chain.push(el("p", { className: "dependency-invalid" }, ["Malformed Depends on line."]));
+    }
+    if (dependencies.plainText) {
+      chain.push(el("p", { className: "dependency-plain" }, [dependencies.plainText]));
     }
     if (dependencies.prerequisites.length) {
       const rows = dependencies.prerequisites.map((prerequisite) => {
