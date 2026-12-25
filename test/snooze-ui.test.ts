@@ -405,7 +405,22 @@ globals.HTMLSelectElement = class HTMLSelectElement {};
 globals.HTMLTextAreaElement = class HTMLTextAreaElement {};
 globals.HTMLFormElement = class HTMLFormElement {};
 globals.CSS = { escape: (value: string) => value };
-globals.fetch = async () => {
+globals.fetch = async (url: string) => {
+  // The shared layout read rides each refresh but is not part of the queued payloads.
+  if (String(url) === "/api/layout") {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        layout: {
+          order: ["needs_you", "in_progress", "waiting", "planned", "done"],
+          hidden: [],
+          hiddenBots: [],
+        },
+      }),
+    };
+  }
   const body = fetchQueue.shift();
   if (body === undefined) throw new Error("no stubbed payload left");
   return { ok: true, status: 200, json: async () => body };

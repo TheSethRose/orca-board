@@ -15,7 +15,6 @@ import {
   type DoneClearState,
   type Item,
   type ItemsResponse,
-  initialColumnSettings,
   insertionSlot,
   isRecentMessage,
   itemLabel,
@@ -26,7 +25,7 @@ import {
   NO_DEADLINE_LABEL,
   nextWakeAt,
   type OrphanReport,
-  parseColumnOrder,
+  parseColumnSettings,
   parseDoneClear,
   partitionPlanned,
   plannedBlocked,
@@ -84,9 +83,6 @@ const POLL_MS = 12_000;
 const BOTS_KEY = "orca-board:bots";
 const DONE_COLLAPSED_KEY = "orca-board:done-collapsed";
 const DONE_CLEARED_KEY = "orca-board:done-cleared";
-const COLUMN_SETTINGS_KEY = "orca-board:column-settings";
-/** The older order-only key, read once to migrate into the shared settings when the shared key is absent. */
-const COLUMN_ORDER_KEY = "orca-board:column-order";
 
 const boardEl = document.getElementById("board") as HTMLElement;
 const alertEl = document.getElementById("alert") as HTMLElement;
@@ -150,18 +146,13 @@ let doneClear: DoneClearState | null = parseDoneClear(readLocal(DONE_CLEARED_KEY
 let staleDays: number = parseStaleDays(readLocal(STALE_DAYS_KEY));
 
 /**
- * The user's column settings: order plus hidden columns, in one stored value. An older
- * order-only value is folded in and saved in the shared shape when this is first read and
- * the shared key is absent. A load never rewrites settings for any other reason.
+ * The shared column settings: order, hidden columns, hidden bots, and the Blocked group.
+ * The server holds the one copy, so every address and browser sees the same layout.
+ * This starts empty (which renders in default order) until the first refresh loads the
+ * server layout. Values an older build left in this browser are never read, so they
+ * cannot overwrite the shared layout.
  */
-const storedColumnSettings = readLocal(COLUMN_SETTINGS_KEY);
-let columnSettings: ColumnSettings = initialColumnSettings(
-  storedColumnSettings,
-  readLocal(COLUMN_ORDER_KEY),
-);
-if (storedColumnSettings === null && parseColumnOrder(readLocal(COLUMN_ORDER_KEY)) !== null) {
-  writeLocal(COLUMN_SETTINGS_KEY, JSON.stringify(columnSettings));
-}
+let columnSettings: ColumnSettings = { order: [], hidden: [], hiddenBots: [] };
 
 /** A column drag in progress, from grip pointerdown until drop or cancel. */
 interface ColumnDrag {
@@ -949,6 +940,10 @@ async function refresh() {
     failedAt = null;
     showError(null);
     showWarning(body.warning);
+    // The shared layout rides the same cycle: loadLayout reads the server copy before
+    // painting, so a change made in another window shows here on this refresh. A failed
+    // layout read keeps the last layout and never fails the board read.
+    await loadLayout();
     // The board paints first. Messages ride the same cycle but arrive separately, so a
     // slow inbox read never delays the board; loadMessages updates badges when they land.
     renderColumns();
@@ -1096,11 +1091,67 @@ function columnSections(): HTMLElement[] {
   return [...boardEl.querySelectorAll<HTMLElement>("section.column")];
 }
 
-/** Saves the shared column settings and shows them at once. This is the only place the stored settings are written, apart from the one-time migration on load. */
+/** Bumped on every layout save, so a slower earlier reply or read cannot overwrite a newer choice. */
+let layoutSaveSeq = 0;
+/** Layout saves waiting or running, counted so a layout read never overwrites a choice being written. */
+let layoutSavesPending = 0;
+/** Layout writes run one at a time in save order, so an earlier choice can never land after a later one. */
+let layoutWriteChain: Promise<void> = Promise.resolve();
+
+/** The layout in a server reply, cleaned the same way as a saved value, or null when unusable. */
+function layoutFromReply(body: unknown): ColumnSettings | null {
+  if (typeof body !== "object" || body === null) return null;
+  const layout = (body as { layout?: unknown }).layout;
+  return parseColumnSettings(JSON.stringify(layout ?? null));
+}
+
+/**
+ * Reads the one shared layout from the server. Returns false and keeps the current
+ * settings when the read fails or a save landed while it ran, so a failed read never
+ * breaks or rewinds the board.
+ */
+async function loadLayout(): Promise<boolean> {
+  const seqAtStart = layoutSaveSeq;
+  try {
+    const response = await fetch("/api/layout", { cache: "no-store" });
+    const parsed = layoutFromReply(await response.json().catch(() => null));
+    if (!parsed || seqAtStart !== layoutSaveSeq || layoutSavesPending > 0) return false;
+    columnSettings = parsed;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Writes the shared layout to the server and shows the choice at once. The reply carries
+ * the cleaned layout every window reads, so it replaces the local copy when it lands; a
+ * failed write keeps the local choice until the next refresh reads the server copy again.
+ */
 function saveColumnSettings(next: ColumnSettings) {
   columnSettings = next;
-  writeLocal(COLUMN_SETTINGS_KEY, JSON.stringify(next));
   if (loadedAt !== null) renderColumns();
+  const seq = ++layoutSaveSeq;
+  layoutSavesPending++;
+  layoutWriteChain = layoutWriteChain.then(async () => {
+    try {
+      const response = await fetch("/api/layout", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(next),
+        cache: "no-store",
+      });
+      const parsed = layoutFromReply(await response.json().catch(() => null));
+      if (!parsed || seq !== layoutSaveSeq) return;
+      if (JSON.stringify(parsed) === JSON.stringify(columnSettings)) return;
+      columnSettings = parsed;
+      if (loadedAt !== null) renderColumns();
+    } catch {
+      // The next refresh reads the server copy and puts the board back in step.
+    } finally {
+      layoutSavesPending--;
+    }
+  });
 }
 
 /**

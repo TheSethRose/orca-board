@@ -369,8 +369,10 @@ class FakeDocument {
 const globals = globalThis as unknown as Record<string, unknown>;
 const T0 = 1800000000000;
 const DAY = 86400000;
+// An old browser layout hiding Done: the client must ignore it and use the server
+// layout from /api/layout instead, which hides Waiting.
 const storage = new Map<string, string>([
-  ["orca-board:column-settings", JSON.stringify({ order: [], hidden: ["waiting"], hiddenBots: [] })],
+  ["orca-board:column-settings", JSON.stringify({ order: [], hidden: ["done"], hiddenBots: [] })],
 ]);
 const fetchLog: string[] = [];
 const historyUrls: string[] = [];
@@ -554,6 +556,8 @@ function bodyFor(url: string) {
   if (path === "/api/items")
     return orphansPayload === undefined ? itemsPayload : { ...itemsPayload, orphans: orphansPayload };
   if (path === "/api/items/itm_106") return detailPayload;
+  if (path === "/api/layout")
+    return { ok: true, layout: { order: [], hidden: ["waiting"], hiddenBots: [] } };
   if (url === "/api/messages") return { ok: true, messages: [], fetchedAt: T0 };
   throw new Error("unexpected read " + url);
 }

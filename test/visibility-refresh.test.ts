@@ -420,6 +420,20 @@ globals.fetch = async (url: unknown) => {
     messagesFetches++;
     return { ok: true, status: 200, json: async () => ({ ok: true, messages: [] }) };
   }
+  if (path === "/api/layout") {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        layout: {
+          order: ["needs_you", "in_progress", "waiting", "planned", "done"],
+          hidden: [],
+          hiddenBots: [],
+        },
+      }),
+    };
+  }
   otherFetches++;
   throw new Error("unexpected fetch: " + path);
 };

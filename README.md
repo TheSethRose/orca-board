@@ -4,7 +4,7 @@
 
 A kanban board of Orca bot items for your own machine. It shows what every bot is working on, in five columns: Needs you, In progress, Waiting, Planned and Done. It refreshes every 12 seconds, and you can add a card for Chief from the board itself.
 
-- Drag a column by its grip to reorder it, hide columns from their headers, and bring them back from the Columns button; the order is remembered in the browser.
+- Drag a column by its grip to reorder it, hide columns from their headers, and bring them back from the Columns button; the order, the hidden columns and bots, and the Planned Blocked open state are kept on the server, so every browser and address shows the same layout.
 - Use Hide bots in the header to hide a bot's cards; hidden bots stay hidden even when the filter selects them.
 - Done shows items finished in the last 24 hours, by their close time, so a later comment does not bring an old item back. Canceled items are hidden. The button in the Done header collapses the column to its title and count, and the board remembers that choice in localStorage. Clear in the Done header hides the Done cards showing at that moment; cards finished after that still show, and the board remembers that moment in localStorage.
 - Each card shows the title, the owning bot's initials avatar and name, the item's ID next to the bot's name (the bot's name plus its item number, for example `Eng-Lead #16`), the assignee when it differs from the owner, the last change time, and the linked PR when there is one.
@@ -79,6 +79,7 @@ Do not start the board with `nohup` or `bun run start` while the service is load
 | `ORCA_READ_TIMEOUT_MS`      | `25000`                                         | How long a full read (bot list and every page) may take before it is stopped.        |
 | `ORCA_BOARD_FIXTURE`        | unset                                           | Path to a JSON array of `orca bot item list --json` pages. Skips the CLI.            |
 | `ORCA_BOARD_WAKE_URL_FILE`  | `~/.config/orca-board/wake-url`                 | File read on each new card to get Chief's wake URL. Tests point this at a temp file. |
+| `ORCA_BOARD_LAYOUT_FILE`    | `~/.config/orca-board/layout.json`              | The one shared board layout file. Tests point this at a temp file.                   |
 | `ORCA_BOARD_DETAIL_FIXTURE` | `item-detail.json` next to `ORCA_BOARD_FIXTURE` | Path to fake item details, keyed by item id. Used only with `ORCA_BOARD_FIXTURE`.    |
 | `PORT`                      | `4317`                                          | Port to listen on.                                                                   |
 

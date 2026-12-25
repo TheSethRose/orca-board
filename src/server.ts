@@ -64,6 +64,7 @@ import {
   withDependencyChain,
 } from "./detail";
 import { readFixture } from "./fixture";
+import { createLayoutStore, defaultLayout, type LayoutResponse, type LayoutStore } from "./layout";
 import { fetchRecentMessages, MessagesFetchError, readMessagesFixture } from "./messages";
 import {
   CreateFailedError,
@@ -112,6 +113,17 @@ const MESSAGES_FIXTURE =
 const WAKE_URL_FILE = process.env.ORCA_BOARD_WAKE_URL_FILE
   ? resolve(process.env.ORCA_BOARD_WAKE_URL_FILE)
   : join(homedir(), ".config", "orca-board", "wake-url");
+/**
+ * Where the one shared board layout lives, next to the wake URL. A named temp path is how
+ * tests point it away from the live file; fixture mode without a name keeps the layout in
+ * memory only, like fixture cards, so tests never read or write the live file.
+ */
+const LAYOUT_FILE = process.env.ORCA_BOARD_LAYOUT_FILE
+  ? resolve(process.env.ORCA_BOARD_LAYOUT_FILE)
+  : join(homedir(), ".config", "orca-board", "layout.json");
+const layoutStore: LayoutStore = createLayoutStore(
+  FIXTURE && !process.env.ORCA_BOARD_LAYOUT_FILE ? null : LAYOUT_FILE,
+);
 const TIMEOUT_MS = Number(process.env.ORCA_CLI_TIMEOUT_MS ?? 20_000);
 const READ_TIMEOUT_MS = Number(process.env.ORCA_READ_TIMEOUT_MS ?? READ_DEADLINE_MS);
 /** Several open tabs share one CLI read inside this window. */
@@ -787,6 +799,51 @@ function hasForeignOrigin(req: Request): boolean {
 function isJsonRequest(req: Request): boolean {
   const type = (req.headers.get("content-type") ?? "").toLowerCase();
   return type.split(";")[0]?.trim() === "application/json";
+}
+
+interface LayoutOutcome {
+  status: number;
+  body: LayoutResponse;
+}
+
+/**
+ * GET /api/layout: the one shared layout every address and browser reads. A missing or
+ * damaged layout file reads as the default layout, so this never fails on file trouble.
+ */
+async function layoutReply(): Promise<LayoutOutcome> {
+  try {
+    return { status: 200, body: { ok: true, layout: await layoutStore.read() } };
+  } catch {
+    return { status: 200, body: { ok: true, layout: defaultLayout() } };
+  }
+}
+
+/**
+ * PUT /api/layout: saves the shared layout behind the same foreign-origin and JSON guards
+ * as the other board writes (the Host and loopback checks happen in the route). The saved
+ * value is cleaned on the way in and the cleaned value is the reply, so the writer renders
+ * exactly what every other window will read next.
+ */
+async function saveLayout(req: Request): Promise<Response> {
+  const headers = { "cache-control": "no-store" };
+  const json = (status: number, body: LayoutResponse) => Response.json(body, { status, headers });
+  if (hasForeignOrigin(req)) {
+    return json(403, { ok: false, error: "This save did not come from the board page." });
+  }
+  if (!isJsonRequest(req)) {
+    return json(415, { ok: false, error: "Send the layout as JSON." });
+  }
+  const body: unknown = await req.json().catch(() => null);
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return json(400, { ok: false, error: "Send the layout as JSON." });
+  }
+  try {
+    const layout = await layoutStore.write(body);
+    return json(200, { ok: true, layout });
+  } catch {
+    console.error("[orca-board] layout_failed stage=write code=unavailable");
+    return json(502, { ok: false, error: "Could not save the layout. Try again." });
+  }
 }
 
 interface NewCardOutcome {
@@ -2196,6 +2253,17 @@ const server: ReturnType<typeof Bun.serve> = Bun.serve({
       HEAD: async (req) => {
         if (!isAllowedHost(req)) return forbidden();
         return new Response(null, { headers: { "cache-control": "no-store" } });
+      },
+    },
+    "/api/layout": {
+      GET: async (req) => {
+        if (!isAllowedHost(req)) return forbidden();
+        const { status, body } = await layoutReply();
+        return Response.json(body, { status, headers: { "cache-control": "no-store" } });
+      },
+      PUT: async (req) => {
+        if (!isAllowedHost(req) || !isLoopbackRequest(req)) return forbidden();
+        return saveLayout(req);
       },
     },
     "/api/items/:uid/answers": {
