@@ -4,12 +4,10 @@ import {
   COLUMNS,
   excludeHiddenBots,
   type Item,
-  initialColumnSettings,
   insertionSlot,
   mergeVisibleOrder,
   moveColumnKey,
   orderedColumnKeys,
-  parseColumnOrder,
   parseColumnSettings,
   setBotHidden,
   setColumnHidden,
@@ -18,44 +16,11 @@ import {
 
 const DEFAULT_KEYS = COLUMNS.map((column) => column.key);
 
-describe("parseColumnOrder", () => {
-  test("reads a saved order", () => {
-    expect(parseColumnOrder('["done","needs_you"]')).toEqual(["done", "needs_you"]);
-  });
-
-  test("reads a saved empty list as an empty order", () => {
-    expect(parseColumnOrder("[]")).toEqual([]);
-  });
-
-  test("keeps the first place of a repeated id", () => {
-    expect(parseColumnOrder('["done","needs_you","done"]')).toEqual(["done", "needs_you"]);
-  });
-
-  test("keeps an id with no matching column in the list", () => {
-    expect(parseColumnOrder('["ghost","done"]')).toEqual(["ghost", "done"]);
-  });
-
-  test.each([
-    ["nothing stored", null],
-    ["empty", ""],
-    ["not JSON", "not json"],
-    ["a JSON object", "{}"],
-    ["a JSON string", '"done"'],
-    ["a number entry", '["done",7]'],
-    ["a null entry", '["done",null]'],
-    ["an object entry", '["done",{}]'],
-    ["a blank entry", '["done",""]'],
-    ["a spaces entry", '["done","  "]'],
-  ])("reads %s as no saved order", (_label, stored) => {
-    expect(parseColumnOrder(stored)).toBeNull();
-  });
-});
-
 describe("orderedColumnKeys", () => {
   test("with no saved order gives the default order", () => {
     expect(orderedColumnKeys(DEFAULT_KEYS, null)).toEqual(DEFAULT_KEYS);
     expect(orderedColumnKeys(DEFAULT_KEYS, [])).toEqual(DEFAULT_KEYS);
-    expect(orderedColumnKeys(DEFAULT_KEYS, parseColumnOrder(null))).toEqual(DEFAULT_KEYS);
+    expect(orderedColumnKeys(DEFAULT_KEYS, null)).toEqual(DEFAULT_KEYS);
   });
 
   test("a full saved order applies as saved", () => {
@@ -107,7 +72,9 @@ describe("orderedColumnKeys", () => {
 
   test("malformed stored values fall back to the default order", () => {
     for (const stored of ["not json", "{}", '"done"', '["done",7]', '[""]']) {
-      expect(orderedColumnKeys(DEFAULT_KEYS, parseColumnOrder(stored))).toEqual(DEFAULT_KEYS);
+      expect(orderedColumnKeys(DEFAULT_KEYS, parseColumnSettings(stored)?.order ?? null)).toEqual(
+        DEFAULT_KEYS,
+      );
     }
   });
 
@@ -225,43 +192,6 @@ describe("parseColumnSettings", () => {
     ["a JSON number", "7"],
   ])("reads %s as no settings", (_label, stored) => {
     expect(parseColumnSettings(stored)).toBeNull();
-  });
-});
-
-describe("initialColumnSettings", () => {
-  test("with nothing stored gives defaults", () => {
-    expect(initialColumnSettings(null, null)).toEqual({ order: [], hidden: [], hiddenBots: [] });
-    expect(initialColumnSettings(null, "not json")).toEqual({
-      order: [],
-      hidden: [],
-      hiddenBots: [],
-    });
-  });
-
-  test("folds an older order-only value into the shared shape", () => {
-    expect(initialColumnSettings(null, '["planned","needs_you"]')).toEqual({
-      order: ["planned", "needs_you"],
-      hidden: [],
-      hiddenBots: [],
-    });
-  });
-
-  test("the shared store wins over the older value", () => {
-    expect(initialColumnSettings('{"order":["done"],"hidden":["waiting"]}', '["planned"]')).toEqual(
-      {
-        order: ["done"],
-        hidden: ["waiting"],
-        hiddenBots: [],
-      },
-    );
-  });
-
-  test("an unusable shared value means defaults, not the older value", () => {
-    expect(initialColumnSettings("not json", '["planned"]')).toEqual({
-      order: [],
-      hidden: [],
-      hiddenBots: [],
-    });
   });
 });
 
@@ -440,7 +370,7 @@ describe("hidden bots in the shared settings", () => {
       hidden: ["waiting"],
       hiddenBots: [],
     });
-    expect(initialColumnSettings(null, '["planned"]')).toEqual({
+    expect(parseColumnSettings('{"order":["planned"]}')).toEqual({
       order: ["planned"],
       hidden: [],
       hiddenBots: [],

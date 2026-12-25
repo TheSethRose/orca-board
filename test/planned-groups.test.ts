@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   buildBoard,
   type Item,
-  initialColumnSettings,
   parseColumnSettings,
   partitionPlanned,
   plannedBlocked,
@@ -249,9 +248,11 @@ describe("Blocked-open setting", () => {
     );
     expect(parsed).toEqual({ order: ["planned", "done"], hidden: ["done"], hiddenBots: ["ember"] });
     expect(parsed?.plannedBlockedOpen).toBeUndefined();
-    expect(
-      initialColumnSettings('{"order":["done"],"hidden":[],"hiddenBots":["nova"]}', null),
-    ).toEqual({ order: ["done"], hidden: [], hiddenBots: ["nova"] });
+    expect(parseColumnSettings('{"order":["done"],"hidden":[],"hiddenBots":["nova"]}')).toEqual({
+      order: ["done"],
+      hidden: [],
+      hiddenBots: ["nova"],
+    });
   });
 
   test("only an exact true opens the group; malformed values fall back to closed", () => {

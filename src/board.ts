@@ -1470,29 +1470,6 @@ export const COLUMNS: { key: ColumnKey; title: string }[] = [
 ];
 
 /**
- * Reads a saved column order: a JSON list of column ids. Nothing stored, malformed JSON, a
- * non-list value, or any entry that is not a non-empty string reads as null, so the default
- * order shows. A repeated id keeps its first place. Ids with no matching column stay in the
- * list; ordering ignores them.
- */
-export function parseColumnOrder(value: string | null): string[] | null {
-  if (!value) return null;
-  let data: unknown;
-  try {
-    data = JSON.parse(value);
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(data)) return null;
-  const checked: string[] = [];
-  for (const entry of data) {
-    if (typeof entry !== "string" || entry.trim() === "") return null;
-    checked.push(entry.trim());
-  }
-  return [...new Set(checked)];
-}
-
-/**
  * The display order for `defaultKeys` under a saved order: saved ids that match a current
  * key come first in saved sequence, then every other current key in default order. Saved
  * ids with no current key are ignored. Neither input is changed.
@@ -1580,23 +1557,6 @@ export function parseColumnSettings(value: string | null): ColumnSettings | null
     // Anything but an exact true reads as closed: absent, or a malformed value, falls back.
     ...(data.plannedBlockedOpen === true ? { plannedBlockedOpen: true } : {}),
   };
-}
-
-/**
- * The column settings to start with: the shared store when it is present (an unusable
- * value there means defaults), else the older order-only saved value folded into the
- * shared shape, else defaults.
- */
-export function initialColumnSettings(
-  stored: string | null,
-  legacyStored: string | null,
-): ColumnSettings {
-  if (stored !== null)
-    return parseColumnSettings(stored) ?? { order: [], hidden: [], hiddenBots: [] };
-  const legacy = parseColumnOrder(legacyStored);
-  return legacy
-    ? { order: legacy, hidden: [], hiddenBots: [] }
-    : { order: [], hidden: [], hiddenBots: [] };
 }
 
 /**
