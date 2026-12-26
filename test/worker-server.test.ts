@@ -391,6 +391,7 @@ describe("worker data through the load cycle", () => {
     }
     // Board cycle (4 progress reads) plus this detail (1): one per running load, capped.
     expect(countCalls(lines, "orchestration worker-show")).toBe(5);
-    expect(countCalls(lines, "bot work list --bot atlas")).toBe(2);
+    // The detail reuses the work list the board cycle read.
+    expect(countCalls(lines, "bot work list --bot atlas")).toBe(1);
   });
 });

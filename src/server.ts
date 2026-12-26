@@ -41,6 +41,7 @@ import {
   resolveDependencyChain,
   WORKER_STATE_LABELS,
   type WorkerSummary,
+  type WorkListRead,
 } from "./board";
 import index from "./client/index.html";
 import {
@@ -192,6 +193,25 @@ function withFixtureUploads(uid: string, detail: ItemDetail): ItemDetail {
 const WORKER_PROGRESS_LIMIT = 10;
 /** How long one worker read may take before that read alone gives up. */
 const WORKER_FETCH_TIMEOUT_MS = 5_000;
+/** How long one bot's work list is kept before it is read again. */
+const WORK_LIST_CACHE_MS = Number(process.env.ORCA_WORK_LIST_CACHE_MS ?? 30_000);
+
+interface KeptWorkList {
+  at: number;
+  list: WorkListRead;
+}
+const workListCache = new Map<string, KeptWorkList>();
+
+/** One bot's work list. A failed or partial read, or one a save overtook, is never kept. */
+async function readWorkList(bot: string): Promise<KeptWorkList> {
+  const kept = workListCache.get(bot);
+  if (kept && Date.now() - kept.at < WORK_LIST_CACHE_MS) return kept;
+  const generation = readGeneration;
+  const at = Date.now();
+  const list = await fetchBotWorkList(run, bot, AbortSignal.timeout(WORKER_FETCH_TIMEOUT_MS));
+  if (!list.partial && generation === readGeneration) workListCache.set(bot, { at, list });
+  return { at, list };
+}
 
 /**
  * Completed enrichment kept by dispatch id, so a note that landed after the base payload
@@ -258,7 +278,7 @@ function logWorkerFailure(stage: "list" | "progress", error: unknown) {
 
 /**
  * Fills worker summaries from read-only CLI reads, inside the existing load cycle and
- * caches: one work-list read per bot already being loaded, then a progress read only for
+ * caches: one work list per bot already being loaded, then a progress read only for
  * running workers (deduped by latest dispatch, capped). Work-list rows only fill empty
  * fields; link reports and reasons already on the summaries win, while a progress read
  * that shows the dispatch settled since the list read wins the state (and failure
@@ -282,9 +302,8 @@ async function enrichWorkerSummaries(
   if (orphanCompare) orphanCheckPending = true;
   try {
     const workRows = new Map<string, BotWorkRow>();
-    const lists = await Promise.allSettled(
-      bots.map((bot) => fetchBotWorkList(run, bot, AbortSignal.timeout(WORKER_FETCH_TIMEOUT_MS))),
-    );
+    const lists = await Promise.allSettled(bots.map(readWorkList));
+    let oldestRead = Date.now();
     const perBot: BotWorkList[] = [];
     // Seeded with bots whose card read was partial this cycle: their cards may
     // miss a linked dispatch, so their coverage is incomplete before any
@@ -293,9 +312,11 @@ async function enrichWorkerSummaries(
     lists.forEach((list, index) => {
       const bot = bots[index] as string;
       if (list.status === "fulfilled") {
-        perBot.push({ bot, rows: list.value.rows });
-        for (const row of list.value.rows) workRows.set(row.dispatchId, row);
-        if (list.value.partial) {
+        const { at, list: work } = list.value;
+        oldestRead = Math.min(oldestRead, at);
+        perBot.push({ bot, rows: work.rows });
+        for (const row of work.rows) workRows.set(row.dispatchId, row);
+        if (work.partial) {
           failedBots.push(bot);
           console.error("[orca-board] worker_failed stage=list code=partial");
         }
@@ -309,11 +330,11 @@ async function enrichWorkerSummaries(
     // a partial card read, or a partial work-list reply marks the report incomplete,
     // which suppresses its count conclusion. The detail path passes no comparison, so
     // its single-bot read never publishes a global report. Only the newest check owns
-    // the retained slot, and it stamps when it finished.
+    // the retained slot, stamped with the age of its oldest work list.
     if (orphanCompare && compareSeq === orphanCompareSeq) {
       retainedOrphanReport = {
         ...findOrphanWorkers(orphanCompare.linkedIds, perBot, failedBots),
-        comparedAt: Date.now(),
+        comparedAt: oldestRead,
       };
       orphanCheckPending = false;
     }
@@ -487,6 +508,7 @@ let readGeneration = 0;
 
 function invalidateReads() {
   readGeneration++;
+  workListCache.clear();
   cached = null;
   inFlight = null;
 }

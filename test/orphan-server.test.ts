@@ -215,6 +215,8 @@ exit 1
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && key !== "ORCA_BOARD_FIXTURE") env[key] = value;
   }
+  // These tests change the work lists between refreshes, so none may be kept.
+  env.ORCA_WORK_LIST_CACHE_MS = "0";
   env.PORT = String(PORT);
   env.ORCA_CLI = scriptPath;
   server = Bun.spawn(["bun", "src/server.ts"], { env, stdout: "pipe", stderr: "inherit" });
