@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const PORT = 47_000 + Math.floor(Math.random() * 1_000);
+const CACHE_MS = 500;
 let server: ReturnType<typeof Bun.spawn>;
 let stubDir: string;
 
@@ -169,6 +170,7 @@ exit 1
   }
   env.PORT = String(PORT);
   env.ORCA_CLI = scriptPath;
+  env.ORCA_BOARD_CACHE_MS = String(CACHE_MS);
   server = Bun.spawn(["bun", "src/server.ts"], { env, stdout: "pipe", stderr: "inherit" });
   const reader = (server.stdout as ReadableStream<Uint8Array>).getReader();
   let out = "";
@@ -187,7 +189,6 @@ afterAll(async () => {
 
 describe("retained worker enrichment precedence", () => {
   test("fresh link outcome wins over a retained Running snapshot; note still fills", async () => {
-    const started = Date.now();
     // Phase A: running link, enrichment lands a note and retention snapshots it.
     let worker = await boardWorker();
     const deadline = Date.now() + 8_000;
@@ -197,7 +198,7 @@ describe("retained worker enrichment precedence", () => {
     }
     expect(worker).toMatchObject({ state: "running", note: "Retained note" });
 
-    // Phase B: the list now says this dispatch failed, with its reason. Past the 5s
+    // Phase B: the list now says this dispatch failed, with its reason. Past the
     // cache window, the first fresh payload must show the fresh outcome, not the
     // retained Running snapshot, while the retained note still fills the note field
     // the fresh link does not carry.
@@ -211,8 +212,7 @@ describe("retained worker enrichment precedence", () => {
         }),
       ),
     );
-    const waitMs = 5_600 - (Date.now() - started);
-    if (waitMs > 0) await Bun.sleep(waitMs);
+    await Bun.sleep(CACHE_MS + 100);
     worker = await boardWorker();
     expect(worker).toMatchObject({
       state: "failed",
@@ -250,7 +250,7 @@ describe("retained worker enrichment precedence", () => {
         },
       }),
     );
-    await Bun.sleep(5_600);
+    await Bun.sleep(CACHE_MS + 100);
     const phaseDeadline = Date.now() + 8_000;
     worker = await boardWorker();
     while (worker.state !== "failed" && Date.now() < phaseDeadline) {

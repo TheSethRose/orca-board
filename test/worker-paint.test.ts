@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const PORT = 46_000 + Math.floor(Math.random() * 1_000);
+/** Longer than the 2s worker read, so its note still lands on a cached reply. */
+const CACHE_MS = 2_500;
 let server: ReturnType<typeof Bun.spawn>;
 let stubDir: string;
 
@@ -114,11 +116,11 @@ beforeAll(async () => {
       ],
     },
   });
-  // The worker-show read is deliberately slow (3s); everything else answers at once.
+  // The worker-show read is deliberately slow (2s); everything else answers at once.
   const script = `#!/bin/sh
 dir=$(dirname "$0")
 if [ "$1 $2" = "bot list" ]; then cat "$dir/bots.json"; exit 0; fi
-if [ "$1" = "orchestration" ]; then sleep 3; cat "$dir/progress.json"; exit 0; fi
+if [ "$1" = "orchestration" ]; then sleep 2; cat "$dir/progress.json"; exit 0; fi
 if [ "$1 $2" = "bot work" ]; then
   case "$*" in *"--bot atlas"*) cat "$dir/work-atlas.json" ;; *"--bot nova"*) cat "$dir/work-nova.json" ;; *) echo '{"ok":true,"result":{"items":[],"workspaces":[]}}' ;; esac
   exit 0
@@ -141,6 +143,7 @@ exit 1
   }
   env.PORT = String(PORT);
   env.ORCA_CLI = scriptPath;
+  env.ORCA_BOARD_CACHE_MS = String(CACHE_MS);
   server = Bun.spawn(["bun", "src/server.ts"], { env, stdout: "pipe", stderr: "inherit" });
   const reader = (server.stdout as ReadableStream<Uint8Array>).getReader();
   let out = "";
@@ -163,9 +166,9 @@ describe("paint-first worker enrichment", () => {
     const first = JSON.parse((await get("/api/items")).body);
     const elapsed = Date.now() - started;
     expect(first.ok).toBe(true);
-    // The stubbed worker-show sleeps 3s; a blocking enrichment would hold this read
+    // The stubbed worker-show sleeps 2s; a blocking enrichment would hold this read
     // past that. Paint-first serves the link-derived summary immediately instead.
-    expect(elapsed).toBeLessThan(2_000);
+    expect(elapsed).toBeLessThan(1_500);
     const item = first.items.find((entry: { id: string }) => entry.id === "itm_stub1");
     expect(item.workers[0]).toMatchObject({ dispatchId: "ctx_stub_run", state: "running" });
     expect(item.workers[0].note).toBeNull();
@@ -182,10 +185,9 @@ describe("paint-first worker enrichment", () => {
     }
     expect(landed).toBe(true);
 
-    // Past the 5s items cache window, the next poll's first payload already carries
+    // Past the items cache window, the next poll's first payload already carries
     // the landed note (retained enrichment), before the delayed re-read lands again.
-    const waitMs = 6_500 - (Date.now() - started);
-    if (waitMs > 0) await Bun.sleep(waitMs);
+    await Bun.sleep(CACHE_MS + 100);
     const afterWindow = JSON.parse((await get("/api/items")).body);
     expect(
       afterWindow.items.find((entry: { id: string }) => entry.id === "itm_stub1")?.workers?.[0]
@@ -196,10 +198,10 @@ describe("paint-first worker enrichment", () => {
   test("the detail payload arrives without waiting for a delayed worker read", async () => {
     const started = Date.now();
     const { item } = JSON.parse((await get("/api/items/itm_stub1")).body);
-    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(Date.now() - started).toBeLessThan(1_500);
     expect(item.workers[0]).toMatchObject({ dispatchId: "ctx_stub_run", state: "running" });
 
-    // Enrichment lands on the cached detail; past the 3s detail cache window a fresh
+    // Enrichment lands on the cached detail; past the detail cache window a fresh
     // read still shows the landed note on its first response (retention).
     const deadline = Date.now() + 10_000;
     let landed = false;
@@ -209,7 +211,7 @@ describe("paint-first worker enrichment", () => {
       if (!landed) await Bun.sleep(150);
     }
     expect(landed).toBe(true);
-    await Bun.sleep(3_500);
+    await Bun.sleep(CACHE_MS + 100);
     const fresh = JSON.parse((await get("/api/items/itm_stub1")).body);
     expect(fresh.item.workers[0].note).toBe("Delayed stub note");
   }, 20_000);

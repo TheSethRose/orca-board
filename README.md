@@ -80,6 +80,7 @@ Do not start the board with `nohup` or `bun run start` while the service is load
 | `ORCA_BOARD_FIXTURE`        | unset                                           | Path to a JSON array of `orca bot item list --json` pages. Skips the CLI.            |
 | `ORCA_BOARD_WAKE_URL_FILE`  | `~/.config/orca-board/wake-url`                 | File read on each new card to get Chief's wake URL. Tests point this at a temp file. |
 | `ORCA_BOARD_LAYOUT_FILE`    | `~/.config/orca-board/layout.json`              | The one shared board layout file. Tests point this at a temp file.                   |
+| `ORCA_BOARD_CACHE_MS`       | `5000` for lists, `3000` for card details       | How long reads are shared. Setting it changes both. Tests use a short time.          |
 | `ORCA_BOARD_DETAIL_FIXTURE` | `item-detail.json` next to `ORCA_BOARD_FIXTURE` | Path to fake item details, keyed by item id. Used only with `ORCA_BOARD_FIXTURE`.    |
 | `PORT`                      | `4317`                                          | Port to listen on.                                                                   |
 

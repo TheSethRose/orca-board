@@ -621,6 +621,7 @@ describe("detail resolution against the shared list read", () => {
         ...process.env,
         PORT: String(port),
         ORCA_BOARD_FIXTURE: "",
+        ORCA_BOARD_CACHE_MS: "500",
         ORCA_CLI: cli,
       },
       stdout: "pipe",
@@ -658,7 +659,7 @@ describe("detail resolution against the shared list read", () => {
       // After the board read refreshes past the cache window, a detail opened
       // afterwards shows the new Done status from that same snapshot.
       await writeFile(doneState, "done");
-      await Bun.sleep(5_500);
+      await Bun.sleep(600);
       const list2 = await (await fetch(`${base}/api/items`)).json();
       expect(list2.items.find((i: { id: string }) => i.id === "itm_eng_37").status).toBe("done");
       const detail2 = await (await fetch(`${base}/api/items/itm_eng_38`)).json();
