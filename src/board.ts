@@ -756,8 +756,8 @@ export interface OrphanReport {
   /** Bots whose work list could not be read this cycle, deduped. Empty when complete. */
   incompleteBots: string[];
   /**
-   * When this comparison finished, stamped by the server as it publishes the
-   * report. Absent on a comparison that has not been published with a time, so
+   * When the oldest work list in this comparison was read, stamped by the server
+   * as it publishes the report. Absent on a comparison that has not been published with a time, so
    * the client shows no checked time rather than inventing one.
    */
   comparedAt?: number;

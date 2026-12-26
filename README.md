@@ -77,6 +77,7 @@ Do not start the board with `nohup` or `bun run start` while the service is load
 | `ORCA_CLI`                  | `$ORCA_CLI_COMMAND`, then `orca`                | Path or name of the Orca CLI.                                                        |
 | `ORCA_CLI_TIMEOUT_MS`       | `20000`                                         | How long one CLI call may take before the board shows an error.                      |
 | `ORCA_READ_TIMEOUT_MS`      | `25000`                                         | How long a full read (bot list and every page) may take before it is stopped.        |
+| `ORCA_WORK_LIST_CACHE_MS`   | `30000`                                         | How long each bot's list of workers is kept before it is read again.                 |
 | `ORCA_BOARD_FIXTURE`        | unset                                           | Path to a JSON array of `orca bot item list --json` pages. Skips the CLI.            |
 | `ORCA_BOARD_WAKE_URL_FILE`  | `~/.config/orca-board/wake-url`                 | File read on each new card to get Chief's wake URL. Tests point this at a temp file. |
 | `ORCA_BOARD_LAYOUT_FILE`    | `~/.config/orca-board/layout.json`              | The one shared board layout file. Tests point this at a temp file.                   |
