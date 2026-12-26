@@ -65,7 +65,12 @@ import {
 } from "./detail";
 import { readFixture } from "./fixture";
 import { createLayoutStore, defaultLayout, type LayoutResponse, type LayoutStore } from "./layout";
-import { fetchRecentMessages, MessagesFetchError, readMessagesFixture } from "./messages";
+import {
+  createChatNameCache,
+  fetchRecentMessages,
+  MessagesFetchError,
+  readMessagesFixture,
+} from "./messages";
 import {
   CreateFailedError,
   CreateUncertainError,
@@ -613,11 +618,13 @@ async function loadAutomation(id: string): Promise<AutomationDetail> {
   return fetchAutomationDetail(run, id, { deadlineMs: TIMEOUT_MS });
 }
 
+const chatNames = createChatNameCache();
+
 async function loadMessagesList(): Promise<BotMessage[]> {
   if (FIXTURE && MESSAGES_FIXTURE) {
     return readMessagesFixture(await Bun.file(MESSAGES_FIXTURE).text(), Date.now());
   }
-  return fetchRecentMessages(run, { deadlineMs: TIMEOUT_MS });
+  return fetchRecentMessages(run, { deadlineMs: TIMEOUT_MS, chatNames });
 }
 
 interface MessagesReply {

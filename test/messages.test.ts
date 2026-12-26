@@ -16,6 +16,7 @@ import {
   splitMessageLines,
 } from "../src/board";
 import {
+  createChatNameCache,
   fetchRecentMessages,
   MESSAGES_LIMIT,
   MessagesFetchError,
@@ -858,6 +859,64 @@ describe("fetchRecentMessages", () => {
     const named = await resolveMessageChatNames(chatsFail, parseInbox(handleReply));
     expect(named.find((item) => item.id === "m-known")?.toName).toBeUndefined();
   });
+
+  const chatReads = (seen: string[][]) => seen.filter((args) => args[1] === "chats").length;
+
+  test("chat names are kept for 10 minutes, then read again", async () => {
+    const seen: string[][] = [];
+    const chatNames = createChatNameCache();
+    const run = namingRunner(seen);
+    const first = await fetchRecentMessages(run, { chatNames });
+    expect(chatReads(seen)).toBe(2);
+    // One chat in the reply belongs to no bot. It must not cause a reread by itself.
+    expect(await fetchRecentMessages(run, { chatNames })).toEqual(first);
+    expect(chatReads(seen)).toBe(2);
+    expect(seen.filter((args) => args[1] === "list")).toHaveLength(1);
+    chatNames.readAt -= 10 * 60_000;
+    expect(await fetchRecentMessages(run, { chatNames })).toEqual(first);
+    expect(chatReads(seen)).toBe(4);
+  });
+
+  test("an unknown chat rereads the names at once", async () => {
+    const seen: string[][] = [];
+    const chatNames = createChatNameCache();
+    const run = namingRunner(seen);
+    const messages = parseInbox(handleReply);
+    const engOnly = messages.map((message) => ({
+      ...message,
+      from: `orca_session_id:${ENG_SESSION}`,
+      to: null,
+    }));
+    await resolveMessageChatNames(run, engOnly, undefined, chatNames);
+    expect(chatReads(seen)).toBe(2);
+    await resolveMessageChatNames(run, messages, undefined, chatNames);
+    expect(chatReads(seen)).toBe(4);
+  });
+
+  for (const [label, bad] of [
+    ["fails", { stdout: "", stderr: "boom", code: 1 }],
+    ["is malformed", { stdout: "{}", stderr: "", code: 0 }],
+  ] as const) {
+    test(`a chat read that ${label} is tried again on the next call`, async () => {
+      const seen: string[][] = [];
+      const chatNames = createChatNameCache();
+      const good = namingRunner(seen);
+      const chiefBad: Runner = async (args) => {
+        const reply = await good(args);
+        return args[1] === "chats" && args.includes("Chief") ? bad : reply;
+      };
+      const toName = (messages: BotMessage[]) =>
+        messages.find((message) => message.id === "m-chats")?.toName;
+      expect(toName(await fetchRecentMessages(chiefBad, { chatNames }))).toBeUndefined();
+      expect(toName(await fetchRecentMessages(good, { chatNames }))).toBe("Chief");
+      expect(chatReads(seen)).toBe(4);
+      // A later failure keeps the names already known and still retries.
+      chatNames.readAt = 0;
+      expect(toName(await fetchRecentMessages(chiefBad, { chatNames }))).toBe("Chief");
+      await fetchRecentMessages(good, { chatNames });
+      expect(chatReads(seen)).toBe(8);
+    });
+  }
 });
 
 /** One request with an exact Host header (fetch would rewrite it). */

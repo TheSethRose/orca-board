@@ -140,13 +140,13 @@ function sessionIdOf(handle: string | null): string | null {
   return id === "" ? null : id;
 }
 
-/** Chat ids in one `bot chats --bot <name> --json` reply. A malformed reply names no chats. */
-function chatIdsOf(stdout: string): string[] {
+/** Chat ids in one `bot chats --bot <name> --json` reply, or null when the reply is malformed. */
+function chatIdsOf(stdout: string): string[] | null {
   let data: unknown;
   try {
     data = JSON.parse(stdout);
   } catch {
-    return [];
+    return null;
   }
   if (
     !isObject(data) ||
@@ -154,12 +154,26 @@ function chatIdsOf(stdout: string): string[] {
     !isObject(data.result) ||
     !Array.isArray(data.result.chats)
   ) {
-    return [];
+    return null;
   }
   return data.result.chats.flatMap((chat) => {
     const id = isObject(chat) ? str(chat.id) : null;
     return id ? [id] : [];
   });
+}
+
+/** How long chat names are kept before they are read again. */
+const CHAT_NAMES_MS = 10 * 60_000;
+
+/** Chat names from the last read where every bot answered. */
+export interface ChatNameCache {
+  readAt: number;
+  /** Bot name by chat id, or null for a chat that read found no bot for. */
+  names: Map<string, string | null>;
+}
+
+export function createChatNameCache(): ChatNameCache {
+  return { readAt: 0, names: new Map() };
 }
 
 /**
@@ -171,12 +185,15 @@ function chatIdsOf(stdout: string): string[] {
  * no session handle skip every extra read, and any failure — a bot that cannot be
  * listed, one bot's chats failing, a malformed reply — leaves the messages exactly
  * as read: naming never fails, delays past the caller's deadline, or changes a
- * message the inbox read itself produced.
+ * message the inbox read itself produced. With a `cache`, the reads are skipped while
+ * it is under 10 minutes old and covers every chat in `messages`. Only a read where
+ * every bot answered fills it, so a failed read is tried again on the next call.
  */
 export async function resolveMessageChatNames(
   run: Runner,
   messages: readonly BotMessage[],
   signal?: AbortSignal,
+  cache: ChatNameCache = createChatNameCache(),
 ): Promise<BotMessage[]> {
   const wanted = new Set<string>();
   for (const message of messages) {
@@ -186,33 +203,61 @@ export async function resolveMessageChatNames(
     }
   }
   if (!wanted.size) return [...messages];
+  const fresh = Date.now() - cache.readAt < CHAT_NAMES_MS;
+  if (!fresh || [...wanted].some((id) => !cache.names.has(id))) {
+    const read = await readChatNames(run, wanted, signal);
+    if (read.complete) {
+      cache.readAt = Date.now();
+      cache.names = read.names;
+    } else {
+      return withChatNames(messages, new Map([...cache.names, ...read.names]));
+    }
+  }
+  return withChatNames(messages, cache.names);
+}
+
+/** Reads every bot's chats. `complete` is false when any part of the read failed. */
+async function readChatNames(
+  run: Runner,
+  wanted: ReadonlySet<string>,
+  signal?: AbortSignal,
+): Promise<{ names: Map<string, string | null>; complete: boolean }> {
+  const names = new Map<string, string | null>();
   let bots: string[];
   try {
     const listed = await run(["bot", "list", "--json"], signal);
-    if (listed.code !== 0) return [...messages];
+    if (listed.code !== 0) return { names, complete: false };
     bots = parseBotList(listed.stdout);
   } catch {
-    return [...messages];
+    return { names, complete: false };
   }
   const settled = await Promise.allSettled(
     bots.map(async (bot) => {
       const chats = await run(["bot", "chats", "--bot", bot, "--json"], signal);
-      return chats.code === 0 ? chatIdsOf(chats.stdout).map((id) => [id, bot] as const) : [];
+      return { bot, ids: chats.code === 0 ? chatIdsOf(chats.stdout) : null };
     }),
   );
-  const bySession = new Map<string, string>();
+  let complete = true;
   for (const entry of settled) {
-    if (entry.status !== "fulfilled") continue;
-    for (const [id, bot] of entry.value) {
-      if (wanted.has(id) && !bySession.has(id)) bySession.set(id, bot);
+    if (entry.status !== "fulfilled" || entry.value.ids === null) {
+      complete = false;
+      continue;
     }
+    for (const id of entry.value.ids) if (!names.has(id)) names.set(id, entry.value.bot);
   }
-  if (!bySession.size) return [...messages];
+  if (complete) for (const id of wanted) if (!names.has(id)) names.set(id, null);
+  return { names, complete };
+}
+
+function withChatNames(
+  messages: readonly BotMessage[],
+  names: ReadonlyMap<string, string | null>,
+): BotMessage[] {
   return messages.map((message) => {
     const fromId = sessionIdOf(message.from);
     const toId = sessionIdOf(message.to);
-    const fromName = message.fromName ?? (fromId ? bySession.get(fromId) : undefined);
-    const toName = message.toName ?? (toId ? bySession.get(toId) : undefined);
+    const fromName = message.fromName ?? (fromId ? names.get(fromId) : undefined);
+    const toName = message.toName ?? (toId ? names.get(toId) : undefined);
     if (!fromName && !toName) return message;
     return {
       ...message,
@@ -286,7 +331,10 @@ function safeCode(error: unknown): string {
  */
 export async function fetchRecentMessages(
   run: Runner,
-  { deadlineMs = MESSAGES_DEADLINE_MS }: { deadlineMs?: number } = {},
+  {
+    deadlineMs = MESSAGES_DEADLINE_MS,
+    chatNames,
+  }: { deadlineMs?: number; chatNames?: ChatNameCache } = {},
 ): Promise<BotMessage[]> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), deadlineMs);
@@ -312,7 +360,7 @@ export async function fetchRecentMessages(
       throw new MessagesFetchError(controller.signal.aborted ? "timeout" : "bad_reply");
     }
     try {
-      return await resolveMessageChatNames(run, messages, controller.signal);
+      return await resolveMessageChatNames(run, messages, controller.signal, chatNames);
     } catch {
       // Naming is best effort only: the inbox read already succeeded, so its
       // messages stand unnamed rather than failing over a display label.
