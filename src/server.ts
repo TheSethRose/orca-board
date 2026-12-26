@@ -133,9 +133,9 @@ const layoutStore: LayoutStore = createLayoutStore(
 const TIMEOUT_MS = Number(process.env.ORCA_CLI_TIMEOUT_MS ?? 20_000);
 const READ_TIMEOUT_MS = Number(process.env.ORCA_READ_TIMEOUT_MS ?? READ_DEADLINE_MS);
 /** Several open tabs share one CLI read inside this window. */
-const CACHE_MS = 5_000;
+const CACHE_MS = Number(process.env.ORCA_BOARD_CACHE_MS ?? 5_000);
 /** Repeat opens of the same card share one CLI read inside this window. */
-const DETAIL_CACHE_MS = 3_000;
+const DETAIL_CACHE_MS = Number(process.env.ORCA_BOARD_CACHE_MS ?? 3_000);
 
 const PRODUCTION = process.env.NODE_ENV === "production";
 const run = spawnRunner(CLI, TIMEOUT_MS);

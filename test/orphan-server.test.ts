@@ -219,6 +219,8 @@ exit 1
   env.ORCA_WORK_LIST_CACHE_MS = "0";
   env.PORT = String(PORT);
   env.ORCA_CLI = scriptPath;
+  // Short enough to refresh quickly, long enough that one check fits in one cache window.
+  env.ORCA_BOARD_CACHE_MS = "1000";
   server = Bun.spawn(["bun", "src/server.ts"], { env, stdout: "pipe", stderr: "inherit" });
   const reader = (server.stdout as ReadableStream<Uint8Array>).getReader();
   let out = "";
